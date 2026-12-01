@@ -1,9 +1,11 @@
 {
-  "lastChangelogVersion": "1.6.0",
+  "lastChangelogVersion": "1.7.0",
   "defaultProvider": "openai-codex",
   "defaultModel": "gpt-6.2-sol",
   "defaultThinkingLevel": "low",
-  "defaultTools": ["+codemode"],
+  "defaultTools": [
+    "+codemode"
+  ],
   "packages": [
     "~/dotfiles/pi/picosystem/pdf-reader",
     "~/dotfiles/pi/picosystem/firecrawl",
@@ -25,8 +27,12 @@
   "enableInstallTelemetry": false,
   "compaction": {
     "modelOverrides": {
-      "openai-codex/gpt-6.2-sol": { "reserveTokens": 340000 },
-      "openai-codex/gpt-6.2-astra": { "reserveTokens": 112000 }
+      "openai-codex/gpt-6.2-sol": {
+        "reserveTokens": 340000
+      },
+      "openai-codex/gpt-6.2-astra": {
+        "reserveTokens": 112000
+      }
     }
   },
   "subagents": {
