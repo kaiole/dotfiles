@@ -70,6 +70,8 @@ only says where things live and how they connect.
 | `hyprcast/` | `~/.config/hyprcast` | `overlay.toml` generated | — |
 | `satty/` | `~/.config/satty` | `config.toml`; `overrides.css` generated; opened by the Edit action on `hypr/scripts/screenshot` notifications | — |
 | `git/` | `~/.config/git` | `config` (global; replaces `~/.gitconfig`, which git would read too): identity, signing, zdiff3 conflicts, rerere, histogram diffs, `git mergetool` → nvimdiff (`LOCAL,MERGED,REMOTE`); `ignore` is the global gitignore; defines the `claude-settings` clean filter | — |
+| `systemd/` | `~/.config/systemd/user/<unit>`, one link per unit (Linux) | User units; `media-clean.timer` runs `media-clean` (`scripts/media-clean/`) daily; `install` doesn't run systemctl: after linking a new unit, `systemctl --user daemon-reload && systemctl --user enable --now <timer>` | — |
+| `scripts/media-clean/` | `~/.local/bin/media-clean` (Linux) | Bash; deletes files in `~/media/obs` (OBS recordings) older than seven days; run by `systemd/media-clean.timer`; `save` in `zsh/media-save.zsh` keeps a recording by moving it to `~/media/saved` | — |
 | `pacman/` | `~/.config/pacman` (Linux) | `makepkg.conf`: user overrides sourced after `/etc/makepkg.conf` (`MAKEFLAGS` for AUR builds) | — |
 | `pz/` | `~/.config/pz` | `config.toml`: sync folder and picker keys; plain config, not themed | — |
 | `sioyek/`, `fontconfig/`, `user-dirs.dirs` | `~/.config/<name>` | Plain app configs, not themed | — |

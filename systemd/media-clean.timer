@@ -1,0 +1,11 @@
+[Unit]
+Description=Clean temporary OBS recordings daily
+
+[Timer]
+OnCalendar=daily
+Persistent=true
+RandomizedDelaySec=10min
+Unit=media-clean.service
+
+[Install]
+WantedBy=timers.target

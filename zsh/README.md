@@ -7,6 +7,7 @@ Two entry points share one preferences file.
 | `.zshenv` | host, every zsh including non-interactive ones (`~/.zshenv`) | PATH that scripts and git hooks need: user bins, Cargo, Homebrew |
 | `.zshrc` | host (`~/.zshrc`) | Cargo PATH, opam environment (default switch), secrets, `~/.zshrc.local` (→ `.zshrc.local.linux` or `.macbook`, both source `.zshrc.local.shared`), host aliases, Ctrl-F sessionizer |
 | `ros.zsh` | ROS container (its `.zshrc` sources `/run/host/home/red/dotfiles/zsh/ros.zsh`) | Ubuntu PATH, clearing inherited Python variables, ROS setup, its own history and cache paths |
+| `media-save.zsh` | host, Linux (`.zshrc.local.linux`) | `save NAME`, defined only while the cwd is `~/media`: moves the newest `obs/*.mkv` to `saved/NAME.mkv` |
 | `shared/init.zsh` | both | Oh My Zsh git plugin, editor, aliases, colors, prompt |
 
 ## Rules

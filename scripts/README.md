@@ -5,6 +5,7 @@ Standalone commands, one directory per tool.
 | Directory | Commands |
 | --- | --- |
 | `clang/` | `cfmt`, `tidy` |
+| `media-clean/` | `media-clean`: deletes OBS recordings in `~/media/obs` older than seven days; run daily by `../systemd/media-clean.timer` (Linux only) |
 | `notifi/` | `notifi`: desktop notifications for coding agents (pi, Claude Code) with a Focus action back to their tmux pane, and waybar counts of the agents running, pending (notification closed unanswered) and seen; the same agents in tmux, as a list in a popup (`prefix a`), a key to the next one (`prefix y`) and counts in the status line; see [`notifi/README.md`](notifi/README.md) (Rust; the desktop part is Linux/Hyprland only, the tmux part also builds on macOS) |
 | `scratch/` | `scratch` (completion: `zsh/completions/_scratch`) |
 | `theme/` | `theme` (see `../theme/AGENTS.md`) |
