@@ -1,0 +1,16 @@
+#compdef keep start scrap
+
+# Idea names for the commands in ../ideas.zsh, newest first.
+local root="$HOME/vault/ideas" folder file
+local -a folders names
+
+case $service in
+  start) folders=(active archive) ;;
+  *) folders=(active archive started) ;;
+esac
+for folder in $folders; do
+  for file in "$root/$folder"/*.md(N.om); do
+    names+=("${file:t:r}")
+  done
+done
+_describe 'idea' names

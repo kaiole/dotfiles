@@ -1,0 +1,11 @@
+[Unit]
+Description=Archive stale ideas daily
+
+[Timer]
+OnCalendar=daily
+Persistent=true
+RandomizedDelaySec=10min
+Unit=idea-archive.service
+
+[Install]
+WantedBy=timers.target

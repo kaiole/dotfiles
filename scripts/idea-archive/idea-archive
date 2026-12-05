@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ideas_dir="$HOME/vault/ideas"
+[[ -d $ideas_dir/active ]] || exit 0
+mkdir -p "$ideas_dir/archive"
+
+# Archive ideas not edited for 30 days (43,200 minutes). mv -n never
+# overwrites: an idea whose name is taken in archive/ stays in active/.
+find "$ideas_dir/active" -maxdepth 1 -type f -name '*.md' -mmin +43200 -print0 |
+  while IFS= read -r -d '' idea; do
+    mv -n -- "$idea" "$ideas_dir/archive/"
+    if [[ -e $idea ]]; then
+      echo "idea-archive: not moved, name is taken in archive/: ${idea##*/}" >&2
+    else
+      echo "archived: ${idea##*/}"
+    fi
+  done
