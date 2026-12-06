@@ -10,3 +10,6 @@ export PATH="$HOME/.pi/agent/bin:$PATH"
 # nvim. Homebrew is macOS-only; login shells get the rest from `brew shellenv`.
 [[ -d /opt/homebrew/bin ]] && export PATH="/opt/homebrew/bin:/opt/homebrew/sbin:$PATH"
 export PATH="$HOME/.cargo/bin:$PATH"
+
+# Arch's archlinux-java points this at the default JDK; macOS has no such path.
+[[ -d /usr/lib/jvm/default ]] && export JAVA_HOME=/usr/lib/jvm/default

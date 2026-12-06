@@ -8,6 +8,7 @@ vim.lsp.enable({
 	"neocmake",
 	"markdown_oxide",
 	"ocamllsp",
+	"jdtls",
 })
 
 -- Neovim gives .mli/.mll/.mly the `ocaml` filetype, so interfaces would parse
@@ -24,6 +25,22 @@ vim.filetype.add({
 	filename = {
 		[".ocamlformat"] = "conf",
 	},
+})
+
+-- lspconfig gives every project the same -data workspace, so a second jdtls
+-- (another project open) fails on the workspace lock and projects share
+-- index state. Keep one workspace per root instead.
+vim.lsp.config("jdtls", {
+	cmd = function(dispatchers, config)
+		local cache = (vim.env.XDG_CACHE_HOME or vim.env.HOME .. "/.cache") .. "/jdtls"
+		local root = config.root_dir or vim.fn.getcwd()
+		local workspace = cache .. "/workspace/" .. root:gsub("/", "%%")
+		return vim.lsp.rpc.start(
+			{ "jdtls", "-configuration", cache .. "/config", "-data", workspace },
+			dispatchers,
+			{ cwd = root }
+		)
+	end,
 })
 
 vim.lsp.config("neocmake", {
