@@ -13,3 +13,6 @@ export PATH="$HOME/.cargo/bin:$PATH"
 
 # Arch's archlinux-java points this at the default JDK; macOS has no such path.
 [[ -d /usr/lib/jvm/default ]] && export JAVA_HOME=/usr/lib/jvm/default
+
+# Linux: use the systemd user ssh-agent (ssh-agent.socket). macOS gets it from launchd.
+[[ $OSTYPE == linux* && -z $SSH_AUTH_SOCK && -n $XDG_RUNTIME_DIR ]] && export SSH_AUTH_SOCK="$XDG_RUNTIME_DIR/ssh-agent.socket"
