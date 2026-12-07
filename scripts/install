@@ -51,7 +51,7 @@ links=(
   'all    skills/brainstorm                 .claude/skills/brainstorm'
   'all    skills/socratic-tutor             .claude/skills/socratic-tutor'
   'all    skills/save-idea                  .claude/skills/save-idea'
-  'all    claude/explore.settings.json      explore/.claude/settings.json'
+  'all    claude/cfc.settings.json          cfc/.claude/settings.json'
   'all    pi/config/settings.json           .pi/agent/settings.json'
   'all    pi/config/keybindings.json        .pi/agent/keybindings.json'
   'all    pi/config/global.md               .pi/agent/AGENTS.md'
