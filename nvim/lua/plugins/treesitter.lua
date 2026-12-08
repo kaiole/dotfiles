@@ -22,6 +22,7 @@ local treesitter_languages = {
 	"ocaml_interface",
 	"ocamllex",
 	"menhir",
+	"java",
 }
 
 require("nvim-treesitter").setup({
@@ -46,6 +47,7 @@ local project_languages = {
 	{ markers = { "Cargo.toml" }, languages = { "rust" } },
 	{ markers = { "tsconfig.json" }, languages = { "typescript", "tsx" } },
 	{ markers = { "pyproject.toml" }, languages = { "python" } },
+	{ markers = { "pom.xml", "build.gradle", "build.gradle.kts" }, languages = { "java" } },
 }
 
 vim.api.nvim_create_autocmd("UIEnter", {

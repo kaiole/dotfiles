@@ -12,6 +12,8 @@ source "${${(%):-%x}:A:h}/shared/init.zsh"
 [[ -f ~/.zshrc.local ]] && source ~/.zshrc.local
 alias qpi="pi --no-session --provider openai-codex --model gpt-6.2-sol --thinking low"
 alias wb="g++ -std=c++20 -O2 -Wall main.cpp -o test"
+alias v='(cd ~/vault && nvim)'
+alias cfc='cd ~/cfc && claude'
 # Run directly instead of inserting a command into the current input buffer.
 _tmux_sessionizer() {
   zle -I

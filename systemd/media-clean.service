@@ -1,0 +1,6 @@
+[Unit]
+Description=Delete OBS recordings older than seven days
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/media-clean
