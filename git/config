@@ -21,3 +21,9 @@
 	# Claude Code writes /model and effort choices into the symlinked
 	# settings.json; keep them local (see dotfiles .gitattributes).
 	clean = jq -S --indent 2 'del(.model, .modelSettings)'
+[credential "https://github.com"]
+	helper = 
+	helper = !gh auth git-credential
+[credential "https://gist.github.com"]
+	helper = 
+	helper = !gh auth git-credential
