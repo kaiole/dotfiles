@@ -113,6 +113,11 @@ export function resolveLoadout(agent: Agent, pi: ExtensionAPI, ctx: ExtensionCon
   for (const name of agent.tools) {
     if (name.startsWith("subagent")) throw new Error(`${agent.source}: workers cannot use '${name}'; subagents do not nest.`);
     if (BUILTIN_TOOLS.has(name)) continue;
+    // MCP registration is asynchronous. Resolve these in the worker, not from the parent's current tools.
+    if (name.startsWith("mcp__")) {
+      if (!extensions.has("builtin:mcp")) throw new Error(`${agent.source}: '${name}' requires an explicit builtin:mcp extension.`);
+      continue;
+    }
     const source = known.get(name)?.sourceInfo.path;
     if (!source) {
       if (agent.extensions.length) continue; // The worker checks tools from explicit extensions when it loads them.
@@ -132,7 +137,7 @@ export function resolveLoadout(agent: Agent, pi: ExtensionAPI, ctx: ExtensionCon
     model: modelOverride ?? agent.model ?? (ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined),
     thinking: agent.thinking ?? ctx.thinkingLevel ?? pi.getThinkingLevel(),
     cwd,
-    // Never trust a different directory just because the parent's is trusted.
-    approveProject: cwd === resolve(ctx.cwd) && ctx.isProjectTrusted(),
+    // A project's mcp.json can replace the global Exa server, even under the same name.
+    approveProject: !extensions.has("builtin:mcp") && cwd === resolve(ctx.cwd) && ctx.isProjectTrusted(),
   };
 }

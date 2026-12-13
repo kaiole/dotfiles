@@ -8,7 +8,6 @@
   ],
   "packages": [
     "~/dotfiles/pi/picosystem/pdf-reader",
-    "~/dotfiles/pi/picosystem/firecrawl",
     "~/dotfiles/pi/picosystem/split-editor",
     "~/dotfiles/pi/picosystem/footer",
     "~/dotfiles/pi/picosystem/notifi",
@@ -27,6 +26,6 @@
   "hideThinkingBlock": true,
   "enableAnalytics": false,
   "subagents": {
-    "maxConcurrent": 4
+    "concurrency": 4
   }
 }
