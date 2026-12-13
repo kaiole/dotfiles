@@ -1,5 +1,5 @@
 import { setTimeout as delay } from "node:timers/promises";
-import { createAssistantMessageEventStream, getCurrentSystemPrompt, type AssistantMessage, type ToolCall } from "@earendil-works/pi-ai";
+import { createAssistantMessageEventStream, getCurrentSystemPrompt, getCurrentTools, type AssistantMessage, type ToolCall } from "@earendil-works/pi-ai";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 /**
@@ -8,10 +8,14 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
  * A first message BUSY plays a parent that keeps working while a background worker runs.
  */
 export default function (pi: ExtensionAPI) {
+  pi.on("session_start", (_event, ctx) => {
+    if (ctx.mode !== "rpc") return;
+    pi.events.on("delegate:activity", (counts) => pi.appendEntry("activity", { counts, idle: ctx.isIdle() }));
+  });
   pi.registerProvider("subagent-test", {
     api: "subagent-test-api", apiKey: "test-only", baseUrl: "http://unused.invalid",
     models: [{
-      id: "mock", name: "Offline mock", reasoning: false, input: ["text"],
+      id: "mock", name: "Offline mock", reasoning: true, input: ["text"],
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 128000, maxTokens: 1000,
     }],
     streamSimple(model, context, options) {
@@ -38,7 +42,20 @@ export default function (pi: ExtensionAPI) {
         const calls = context.messages.filter((m) => m.role === "toolResult").length;
         const seen = users.some((u) => u.includes("Echo: inner"));
         let toolCall: ToolCall | undefined;
-        if (busy && calls === 0) toolCall = { type: "toolCall", id: "bg-call", name: "subagent", arguments: { agent: "mock", task: "inner", background: true } };
+        const tools = getCurrentTools(context.messages).map((t) => t.name).sort();
+        if (last === "DELEGATE_RESEARCH" && !calls) {
+          toolCall = { type: "toolCall", id: "research", name: "subagent", arguments: { agent: "researcher", task: "RESEARCH" } };
+        }
+        if (last === "RESEARCH" && toolResult?.role === "toolResult" && toolResult.isError) {
+          throw new Error(`${toolResult.toolName} failed: ${JSON.stringify(toolResult.content).slice(0, 300)}`);
+        }
+        if (last === "RESEARCH" && calls < 2) {
+          const name = calls === 0 ? "mcp__exa__web_search_exa" : "mcp__exa__web_fetch_exa";
+          if (!tools.includes(name)) throw new Error(`Missing ${name} among ${tools}`);
+          toolCall = { type: "toolCall", id: `exa-${calls}`, name, arguments: calls === 0
+            ? { query: "Node.js native TypeScript type stripping", objective: "Find the official Node.js TypeScript docs", numResults: 2 }
+            : { urls: ["https://nodejs.org/api/typescript.html"], maxCharacters: 2000 } };
+        } else if ((busy || last === "IDLE") && calls === 0) toolCall = { type: "toolCall", id: "bg-call", name: "subagent", arguments: { agent: "mock", task: busy ? "inner" : "WAIT", background: true } };
         else if (busy && !seen && calls <= 20) toolCall = { type: "toolCall", id: `nap-${calls}`, name: "bash", arguments: { command: "sleep 0.5" } };
         else if (!busy && (last === "SLEEP" || last === "SPAWN") && !toolResult) {
           toolCall = last === "SLEEP"
@@ -53,7 +70,8 @@ export default function (pi: ExtensionAPI) {
           stream.push({ type: "done", reason: "toolUse", message: output });
           return;
         }
-        const answer = busy ? (seen ? "Saw the result mid-run" : "Never saw the result")
+        const answer = last === "PROBE" || last === "RESEARCH" ? `${model.provider}/${model.id}:${options?.reasoning} ${tools.join(",")}`
+          : busy ? (seen ? "Saw the result mid-run" : "Never saw the result")
           : last === "HUGE" ? Array.from({ length: 3000 }, (_, i) => `line ${i + 1}`).join("\n")
           : toolResult?.role === "toolResult" ? `Tool said: ${toolResult.content.map((p) => (p.type === "text" ? p.text : "")).join("")}`
           : `Echo: ${users.join(" | ")}`;

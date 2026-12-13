@@ -2,7 +2,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
-import { DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES, truncateHead } from "@earendil-works/pi-coding-agent";
+import { DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES, truncateHead, type JsonAgentSessionEvent, type UsageRecord } from "@earendil-works/pi-coding-agent";
 import type { AssistantMessage, Usage } from "@earendil-works/pi-ai";
 import { NAME, type Loadout } from "./agents.ts";
 import { renderPreloadedSkills } from "./skills.ts";
@@ -14,8 +14,13 @@ export type Status = "queued" | "running" | "done" | "failed" | "cancelled";
 export interface Meta { name: string; loadout: Loadout; sessionId: string; status: Status }
 export interface Task { name: string; dir: string; meta: Meta; child?: ChildProcess; cause?: string }
 export interface Outcome { ok: boolean; text: string; usage: Usage; details: Record<string, unknown> }
-export interface Hooks { signal?: AbortSignal; onUpdate?: (text: string) => void }
-interface Entry { task: Task; message: string; hooks: Hooks; resolve: (outcome: Outcome) => void }
+interface Hooks {
+  signal?: AbortSignal;
+  onUpdate?: (text: string) => void;
+  onUsage?: (record: UsageRecord) => void;
+  onFinish: (outcome: Outcome) => void;
+}
+interface Entry { task: Task; message: string; hooks: Hooks }
 
 /** The same pi that runs the parent, also when it was started as `node cli.js`. */
 export function piInvocation(args: string[]): string[] {
@@ -30,6 +35,7 @@ export function piInvocation(args: string[]): string[] {
 export function workerArgs(dir: string, l: Loadout, sessionId: string, message: string): string[] {
   return [
     "--mode", "json", "--no-extensions", ...l.extensions.flatMap((e) => ["-e", e]), "--no-prompt-templates",
+    ...(l.extensions.includes("builtin:mcp") ? [] : ["--no-mcp"]),
     "--tools", l.tools.join(","), "--thinking", l.thinking, ...(l.model ? ["--model", l.model] : []),
     "--session-dir", join(dir, "session"), "--session-id", sessionId,
     "--append-system-prompt", join(dir, "prompt.md"), l.approveProject ? "--approve" : "--no-approve",
@@ -41,10 +47,11 @@ export function workerArgs(dir: string, l: Loadout, sessionId: string, message: 
 /** SIGTERM the worker's group; pi's handler then kills its detached bash children. SIGKILL if it hangs. */
 function kill(child: ChildProcess): void {
   const pid = child.pid;
-  if (!pid) return;
+  if (!pid || child.exitCode !== null || child.signalCode !== null) return;
   const send = (signal: NodeJS.Signals) => { try { process.kill(-pid, signal); } catch { /* already gone */ } };
   send("SIGTERM");
-  setTimeout(() => send("SIGKILL"), 5000).unref();
+  const timer = setTimeout(() => send("SIGKILL"), 5000).unref();
+  child.once("exit", () => clearTimeout(timer));
 }
 
 function emptyUsage(): Usage {
@@ -53,7 +60,9 @@ function emptyUsage(): Usage {
 
 function addUsage(sum: Usage, usage: Usage | undefined): void {
   if (!usage) return;
-  for (const key of ["input", "output", "cacheRead", "cacheWrite", "totalTokens"] as const) sum[key] += usage[key] ?? 0;
+  for (const key of ["input", "output", "cacheRead", "cacheWrite", "totalTokens", "reasoning", "cacheWrite1h"] as const) {
+    if (usage[key] !== undefined) sum[key] = (sum[key] ?? 0) + usage[key];
+  }
   for (const key of ["input", "output", "cacheRead", "cacheWrite", "total"] as const) sum.cost[key] += usage.cost?.[key] ?? 0;
 }
 
@@ -127,16 +136,17 @@ export class Runner {
     });
   }
 
-  start(task: Task, message: string, hooks: Hooks = {}): Promise<Outcome> {
-    return new Promise((resolve) => {
-      const abort = () => this.cancel(task.name);
-      task.cause = undefined;
-      this.setStatus(task, "queued");
-      this.queue.push({ task, message, hooks, resolve: (outcome) => { hooks.signal?.removeEventListener("abort", abort); resolve(outcome); } });
-      if (hooks.signal?.aborted) abort();
-      else hooks.signal?.addEventListener("abort", abort, { once: true });
-      this.pump();
-    });
+  start(task: Task, message: string, hooks: Hooks): void {
+    const abort = () => this.cancel(task.name);
+    task.cause = undefined;
+    this.setStatus(task, "queued");
+    this.queue.push({ task, message, hooks: { ...hooks, onFinish: (outcome) => {
+      hooks.signal?.removeEventListener("abort", abort);
+      hooks.onFinish(outcome);
+    } } });
+    if (hooks.signal?.aborted) return void abort();
+    hooks.signal?.addEventListener("abort", abort, { once: true });
+    this.pump();
   }
 
   /** A queued task is just removed; a running one is killed. */
@@ -149,21 +159,27 @@ export class Runner {
     }
     const task = [...this.live.keys()].find((t) => t.name === name);
     if (!task?.child) return false;
-    task.cause ??= CANCELLED;
-    kill(task.child);
+    if (!task.cause) {
+      task.cause = CANCELLED;
+      kill(task.child);
+    }
     return true;
   }
 
-  dispose(): void {
+  async dispose(): Promise<void> {
     this.disposed = true;
-    this.onChange = () => {};
     for (const entry of this.queue.splice(0)) this.finish(entry, CANCELLED);
-    for (const task of this.live.keys()) this.cancel(task.name);
+    // Wait for final metadata writes before a reload can continue the same task.
+    await Promise.all([...this.live.keys()].map((task) => new Promise<void>((resolve) => {
+      task.child!.once("close", () => resolve());
+      this.cancel(task.name);
+    })));
     process.off("exit", this.onExit);
   }
 
   private pump(): void {
-    while (!this.disposed && this.live.size < this.concurrency && this.queue.length) this.launch(this.queue.shift()!);
+    if (this.disposed) return;
+    while (this.live.size < this.concurrency && this.queue.length) this.launch(this.queue.shift()!);
     this.queue.forEach((entry, i) => entry.hooks.onUpdate?.(`queued (${i} ahead)`));
     this.onChange(this.live.size, this.queue.length);
   }
@@ -171,9 +187,15 @@ export class Runner {
   private launch(entry: Entry): void {
     const { task, message, hooks } = entry;
     const [command, ...args] = piInvocation(workerArgs(task.dir, task.meta.loadout, task.meta.sessionId, message));
-    const child = spawn(command!, args, {
-      cwd: task.meta.loadout.cwd, detached: true, stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, PI_SUBAGENT: "1" },
-    });
+    let child: ChildProcess;
+    try {
+      child = spawn(command!, args, {
+        cwd: task.meta.loadout.cwd, detached: true, stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, PI_SUBAGENT: "1" },
+      });
+    } catch (error) {
+      this.finish(entry, `could not start pi: ${error}`);
+      return;
+    }
     task.child = child;
     this.live.set(task, entry);
     this.setStatus(task, "running");
@@ -192,13 +214,27 @@ export class Runner {
         kill(child);
       }, this.inactivityMs);
     };
+    // Account per response, including work completed before cancellation or a model switch.
+    const record = (part: Usage | undefined, source: Pick<AssistantMessage, "provider" | "model"> | undefined) => {
+      if (!part) return;
+      addUsage(usage, part);
+      if (this.disposed || !hooks.onUsage) return;
+      const [provider, ...id] = (task.meta.loadout.model ?? "").split("/");
+      hooks.onUsage({ kind: "subagent", note: task.name, provider: source?.provider ?? provider, model: source?.model ?? id.join("/"), usage: part });
+    };
     const onLine = (line: string) => {
-      let event: { type?: string; [key: string]: any };
+      let event: JsonAgentSessionEvent;
       try { event = JSON.parse(line); } catch { return; } // stdout is JSONL; skip anything else
       arm();
-      if (event.type === "message_end" && event.message?.role === "assistant") {
+      if (event.type === "message_end" && event.message.role === "assistant") {
         last = event.message;
-        addUsage(usage, event.message.usage);
+        record(last.usage, last);
+      } else if (event.type === "message_end" && event.message.role === "toolResult") {
+        record(event.message.usage, last);
+      } else if (event.type === "compaction_end") {
+        record(event.result?.usage, last);
+      } else if (event.type === "entry_appended" && event.entry.type === "usage") {
+        record(event.entry.usage, event.entry);
       } else if (event.type === "agent_settled") {
         aborted = event.aborted;
       } else if (event.type === "tool_execution_start") {
@@ -259,7 +295,8 @@ export class Runner {
     const cut = truncateHead(full, { maxLines: DEFAULT_MAX_LINES, maxBytes: DEFAULT_MAX_BYTES });
     const body = cut.truncated ? `${cut.content}\n\n[Truncated to ${cut.outputLines} of ${cut.totalLines} lines. Full result: ${resultFile}]` : full;
     this.setStatus(task, status);
-    entry.resolve({
+    // Synchronous: enqueue background results in Pi before pump() publishes an idle runner.
+    entry.hooks.onFinish({
       ok: !cause,
       usage,
       text: `${body}\n\n[subagent ${task.name} · ${status} · ${usage.totalTokens} tokens · $${usage.cost.total.toFixed(4)}]`,

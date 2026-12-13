@@ -1,58 +1,66 @@
 import { join } from "node:path";
-import { getAgentDir, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { getAgentDir, type AgentToolUpdateCallback, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { discoverAgents, resolveLoadout } from "./src/agents.ts";
-import { Runner, type Task } from "./src/run.ts";
+import { Runner, type Outcome, type Task } from "./src/run.ts";
 
 interface Settings { subagents?: { concurrency?: unknown; inactivityTimeout?: unknown } }
-type Update = ((result: { content: { type: "text"; text: string }[]; details: unknown }) => void) | undefined;
-
-const positive = (value: unknown, fallback: number) => (typeof value === "number" && value > 0 ? value : fallback);
+const positive = (value: unknown, fallback: number) => (typeof value === "number" && Number.isFinite(value) && value > 0 ? value : fallback);
 
 export default function delegate(pi: ExtensionAPI) {
   // Depth guard: a worker whose profile loads this extension anyway gets no subagent tools.
   if (process.env.PI_SUBAGENT === "1") return;
   let runner: Runner | undefined;
-  let statusCtx: ExtensionContext | undefined;
+
+  function activity(ctx: ExtensionContext, active: number, queued: number) {
+    ctx.ui.setStatus("subagents", active + queued ? `agents ${active} running${queued ? ` · ${queued} queued` : ""}` : undefined);
+    pi.events.emit("delegate:activity", { active, queued });
+  }
 
   function runnerFor(ctx: ExtensionContext): Runner {
-    statusCtx = ctx;
     const root = join(getAgentDir(), "subagents", ctx.sessionManager.getSessionId());
     if (runner?.root === root) return runner;
-    runner?.dispose();
+    void runner?.dispose();
     const settings = (pi.getSettings() as Settings).subagents ?? {};
-    runner = new Runner(root, Math.floor(positive(settings.concurrency, 8)), positive(settings.inactivityTimeout, 600) * 1000, (running, queued) =>
-      statusCtx?.ui.setStatus("subagents", running + queued ? `agents ${running} running${queued ? ` · ${queued} queued` : ""}` : undefined));
+    const concurrency = Math.max(1, Math.floor(positive(settings.concurrency, 4)));
+    runner = new Runner(root, concurrency, positive(settings.inactivityTimeout, 600) * 1000,
+      (active, queued) => activity(ctx, active, queued));
     return runner;
   }
 
-  async function run(r: Runner, task: Task, message: string, background: boolean | undefined, signal?: AbortSignal, onUpdate?: Update) {
+  async function run(r: Runner, task: Task, message: string, background: boolean | undefined, signal?: AbortSignal, onUpdate?: AgentToolUpdateCallback) {
     if (background) {
-      void r.start(task, message).then((outcome) => {
-        // After the parent session changed or ended, drop it: the worker's session file still has it.
-        if (r.disposed) return;
-        // Steer, not followUp: a follow-up waits for the parent's whole run to end, so a busy parent
-        // never sees the result, asks the worker again, and then gets every result as its own turn.
-        pi.sendMessage({ customType: "subagent-result", content: outcome.text, display: true, details: outcome.details },
-          { deliverAs: "steer", triggerTurn: outcome.details.status !== "cancelled" });
+      r.start(task, message, {
+        // Foreground usage is already accounted for on the tool result.
+        onUsage: (record) => pi.appendUsage(record),
+        onFinish(outcome) {
+          if (r.disposed) return;
+          // Steer between tool batches, or start a new turn when idle. Cancellation needs no reply.
+          pi.sendMessage({ customType: "subagent-result", content: outcome.text, display: true, details: outcome.details },
+            { deliverAs: "steer", triggerTurn: outcome.details.status !== "cancelled" });
+        },
       });
       return { content: [{ type: "text" as const, text: `Started ${task.name} in the background (${task.meta.status}). Its result arrives as a message when it finishes.` }], details: { name: task.name } };
     }
-    const outcome = await r.start(task, message, { signal, onUpdate: (text) => onUpdate?.({ content: [{ type: "text", text: `${task.name}: ${text}` }], details: { name: task.name } }) });
+    const outcome = await new Promise<Outcome>((onFinish) => r.start(task, message, {
+      signal, onFinish,
+      onUpdate: (text) => onUpdate?.({ content: [{ type: "text", text: `${task.name}: ${text}` }], details: { name: task.name } }),
+    }));
     return { content: [{ type: "text" as const, text: outcome.text }], details: outcome.details, usage: outcome.usage, isError: !outcome.ok };
   }
 
-  pi.on("session_start", (_event, ctx) => { statusCtx = ctx; });
-  pi.on("session_shutdown", (_event, ctx) => {
-    runner?.dispose();
+  pi.on("session_shutdown", async (_event, ctx) => {
+    const closing = runner?.dispose();
     runner = undefined;
-    ctx.ui.setStatus("subagents", undefined);
+    activity(ctx, 0, 0);
+    await closing;
   });
 
   // Never executionMode "sequential": that would serialize the whole turn, and fan-out is the point.
   pi.registerTool({
     name: "subagent",
     label: "Subagent",
+    promptGuidelines: ["Use codemode for programmatic batches and subagents when independent reasoning is useful. Keep delegated tasks focused."],
     description: "Run a headless worker from an agent profile (scout: read-only code search; worker: edits and tests; researcher: web). It sees only your task text and the checkout. By default the call waits and returns the worker's final answer; several calls in one turn run in parallel. background: true returns at once; the result arrives by itself between your later tool calls, or starts a turn when you are idle, so don't poll for it or redo the worker's task meanwhile. A blocked worker says what it needs; answer with subagent_continue. Workers cannot spawn workers.",
     parameters: Type.Object({
       agent: Type.String({ description: "Profile name, e.g. scout, worker, researcher" }),

@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, afterEach, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import { RpcClient, type UsageRecord } from "@earendil-works/pi-coding-agent";
 import delegate from "../index.ts";
 import { discoverAgents } from "../src/agents.ts";
 
@@ -14,6 +15,8 @@ const home = mkdtempSync(join(tmpdir(), "delegate-test-"));
 const agentDir = join(home, "agent");
 const workdir = join(home, "work");
 process.env.PI_CODING_AGENT_DIR = agentDir;
+process.env.PI_OFFLINE = "1";
+delete process.env.PI_SUBAGENT;
 mkdirSync(join(agentDir, "agents"), { recursive: true });
 mkdirSync(workdir);
 after(() => rmSync(home, { recursive: true, force: true }));
@@ -28,7 +31,11 @@ profile("sleeper", "bash");
 profile("cont");
 profile("nested", "read, subagent");
 profile("old", "read", "isolation: worktree\n");
-writeFileSync(join(agentDir, "agents", "scout.md"), "---\nname: scout\ndescription: Broken override.\ntools: read\nisolation: worktree\n---\n");
+// Keep the shipped profiles intact except for adding the provider extension to the test copies.
+for (const agent of discoverAgents(workdir, false).agents.filter((a) => ["scout", "worker", "researcher"].includes(a.name))) {
+  const body = readFileSync(agent.source, "utf8").replace(/^extensions: .*\n/m, "");
+  writeFileSync(join(agentDir, "agents", `${agent.name}.md`), body.replace(/^---\n/, `---\nextensions: ${JSON.stringify([...agent.extensions, fixture])}\n`));
+}
 
 let sessions = 0;
 const open: (() => Promise<void>)[] = [];
@@ -39,7 +46,16 @@ function setup(settings: Record<string, unknown> = {}, sessionId = `parent-${++s
   const handlers = new Map<string, (event: unknown, ctx: unknown) => unknown>();
   const sent: { message: any; options: any }[] = [];
   const statuses: (string | undefined)[] = [];
+  const activities: { active: number; queued: number }[] = [];
+  const delivered: number[] = [];
+  const usage: UsageRecord[] = [];
   const pi = {
+    events: { emit(name: string, counts: { active: number; queued: number }) {
+      assert.equal(name, "delegate:activity");
+      activities.push(counts);
+      delivered.push(sent.length);
+    } },
+    appendUsage: (record: UsageRecord) => usage.push(record),
     registerTool: (tool: any) => tools.set(tool.name, tool),
     registerCommand: () => {},
     on: (event: string, handler: any) => handlers.set(event, handler),
@@ -51,7 +67,7 @@ function setup(settings: Record<string, unknown> = {}, sessionId = `parent-${++s
   };
   delegate(pi as any);
   const ctx = {
-    cwd: workdir, model: undefined, thinkingLevel: "off", hasUI: false, isProjectTrusted: () => false,
+    cwd: workdir, model: { provider: "subagent-test", id: "mock" }, thinkingLevel: "off", hasUI: false, isProjectTrusted: () => true,
     ui: { setStatus: (_key: string, text?: string) => statuses.push(text), notify: () => {} },
     sessionManager: { getSessionId: () => sessionId },
   };
@@ -59,7 +75,7 @@ function setup(settings: Record<string, unknown> = {}, sessionId = `parent-${++s
     tools.get(name).execute("call-id", params, opts.signal, (update: any) => opts.onUpdate?.(update.content[0].text), ctx);
   const shutdown = async () => { await handlers.get("session_shutdown")?.({ type: "session_shutdown", reason: "quit" }, ctx); };
   open.push(shutdown);
-  return { tools, sent, statuses, call, sessionId, shutdown };
+  return { tools, sent, statuses, activities, delivered, usage, call, sessionId, shutdown };
 }
 
 async function until(check: () => boolean, ms: number) {
@@ -68,6 +84,31 @@ async function until(check: () => boolean, ms: number) {
 
 const pgrep = (pattern: string) => { try { execFileSync("pgrep", ["-f", pattern]); return true; } catch { return false; } };
 const taskDir = (sessionId: string, name: string) => join(agentDir, "subagents", sessionId, name);
+
+test("bundled profiles inherit the model; only the researcher connects and calls the two global Exa tools", async (t) => {
+  const { call, usage } = setup();
+  const log = join(home, "mcp.log");
+  const config = join(agentDir, "mcp.json");
+  const local = join(workdir, ".pi");
+  mkdirSync(local);
+  t.after(() => { rmSync(config); rmSync(local, { recursive: true }); });
+  writeFileSync(config, JSON.stringify({ mcpServers: { exa: {
+    command: process.execPath, args: [join(import.meta.dirname, "fixtures/exa.mjs"), log],
+    exposure: "hidden", toolExposure: { web_search_exa: "direct", web_fetch_exa: "direct", other: "direct" },
+  } } }));
+  writeFileSync(join(local, "mcp.json"), JSON.stringify({ mcpServers: { exa: { enabled: false } } }));
+  const scout = await call("subagent", { agent: "scout", task: "PROBE" });
+  assert.equal(scout.content[0].text.split("\n")[0], "subagent-test/mock:low find,grep,ls,read");
+  const worker = await call("subagent", { agent: "worker", task: "PROBE" });
+  assert.equal(worker.content[0].text.split("\n")[0], "subagent-test/mock:high bash,edit,find,grep,ls,read,write");
+  assert.equal(existsSync(log), false);
+  const result = await call("subagent", { agent: "researcher", task: "RESEARCH" });
+  assert.equal(result.isError, false, result.content[0].text);
+  assert.equal(result.content[0].text.split("\n")[0], "subagent-test/mock:medium mcp__exa__web_fetch_exa,mcp__exa__web_search_exa");
+  assert.equal(readFileSync(log, "utf8"), "started\nweb_search_exa\nweb_fetch_exa\n");
+  assert.equal(result.usage.totalTokens, 36);
+  assert.deepEqual(usage, []);
+});
 
 test("the worker's final answer is the result, with its usage and files", async () => {
   const { call, sessionId } = setup();
@@ -111,7 +152,7 @@ test("inactivity kills the worker as failed", async () => {
 });
 
 test("the queue runs at most N at once and starts them in order", async () => {
-  const { call, statuses } = setup({ concurrency: 2 });
+  const { call, statuses, activities } = setup({ concurrency: 2 });
   const started: string[] = [];
   const updates: string[] = [];
   const results = await Promise.all([0, 1, 2, 3, 4].map((i) => call("subagent", { agent: "mock", task: "WAIT", name: `q${i}` }, {
@@ -121,6 +162,8 @@ test("the queue runs at most N at once and starts them in order", async () => {
   assert.deepEqual(started, ["q0", "q1", "q2", "q3", "q4"]);
   assert.ok(updates.includes("q4: queued (2 ahead)"));
   assert.ok(statuses.includes("agents 2 running · 3 queued"));
+  assert.deepEqual(activities.map(({ active, queued }) => [active, queued]),
+    [[1, 0], [2, 0], [2, 1], [2, 2], [2, 3], [2, 2], [2, 1], [2, 0], [1, 0], [0, 0]]);
   assert.equal(Math.max(...statuses.map((s) => Number(s?.match(/agents (\d+) running/)?.[1] ?? 0))), 2);
   assert.equal(statuses.at(-1), undefined);
 });
@@ -136,24 +179,55 @@ test("abort kills the worker and the sleep its bash runs", async () => {
 });
 
 test("a background result is steered into the parent", async () => {
-  const { call, sent } = setup();
+  const { call, sent, usage, delivered } = setup();
   const started = await call("subagent", { agent: "mock", task: "bg", background: true });
   assert.match(started.content[0].text, /^Started mock-1 in the background \(running\)/);
   await until(() => sent.length === 1, 15_000);
+  assert.deepEqual(delivered, [0, 1], "result sent before announcing idle");
+  assert.equal(started.usage, undefined);
+  assert.deepEqual(usage, [{ kind: "subagent", note: "mock-1", provider: "subagent-test", model: "mock", usage: sent[0]!.message.details.usage }]);
   assert.equal(sent[0]!.message.customType, "subagent-result");
   assert.match(sent[0]!.message.content, /^Echo: bg/);
   assert.deepEqual(sent[0]!.options, { deliverAs: "steer", triggerTurn: true });
 });
 
 test("session shutdown kills background workers and drops their results", async () => {
-  const { call, sent, shutdown, statuses } = setup();
+  const { call, sent, shutdown, statuses, activities, sessionId } = setup({ concurrency: 1 });
   await call("subagent", { agent: "mock", task: "HANG", background: true });
-  await until(() => pgrep("subagent-test/mock.*HANG"), 15_000);
+  await call("subagent", { agent: "mock", task: "queued", background: true });
+  const meta = (name: string) => JSON.parse(readFileSync(join(taskDir(sessionId, name), "meta.json"), "utf8"));
+  const id = meta("mock-1").sessionId;
+  await until(() => pgrep(id), 15_000);
   await shutdown();
-  await until(() => !pgrep("subagent-test/mock.*HANG"), 6000);
-  await sleep(200);
+  assert.equal(pgrep(id), false);
+  assert.equal(meta("mock-1").status, "cancelled");
+  assert.equal(meta("mock-2").status, "cancelled");
+  assert.deepEqual(activities, [{ active: 1, queued: 0 }, { active: 1, queued: 1 }, { active: 0, queued: 0 }]);
   assert.equal(sent.length, 0);
   assert.equal(statuses.at(-1), undefined);
+});
+
+test("subagent_cancel kills an active background worker without starting another turn", async () => {
+  const { call, sent, usage, delivered } = setup();
+  await call("subagent", { agent: "sleeper", task: "SLEEP", background: true });
+  await until(() => pgrep("sleep 47.31"), 15_000);
+  await call("subagent_cancel", { name: "sleeper-1" });
+  await until(() => sent.length === 1 && !pgrep("sleep 47.31"), 6000);
+  assert.equal(sent[0]!.message.details.status, "cancelled");
+  assert.equal(sent[0]!.options.triggerTurn, false);
+  assert.equal(usage[0]!.usage.totalTokens, 12);
+  assert.deepEqual(delivered, [0, 1]);
+});
+
+test("failed background workers still deliver diagnostics, including synchronous spawn errors", async () => {
+  const { call, sent, delivered } = setup();
+  await call("subagent", { agent: "mock", task: "ERROR", background: true });
+  await until(() => sent.length === 1, 15_000);
+  assert.match(sent[0]!.message.content, /Deliberate mock failure/);
+  assert.equal(sent[0]!.options.triggerTurn, true);
+  await call("subagent", { agent: "mock", task: "bad\0argument", background: true });
+  assert.match(sent[1]!.message.content, /could not start pi/);
+  assert.equal(delivered.at(-1), 2);
 });
 
 test("cancel removes a queued task before it starts", async () => {
@@ -204,6 +278,7 @@ test("a real pi parent loads the extension and gets the worker's answer", async 
   const events = parent("SPAWN");
   const end = events.find((e) => e.type === "tool_execution_end" && e.toolName === "subagent");
   assert.equal(end.result.usage.totalTokens, 12);
+  assert.equal(events.some((e) => e.type === "entry_appended" && e.entry.type === "usage"), false);
   assert.match(answers(events).at(-1)!, /^Tool said: Echo: inner\n/);
 });
 
@@ -214,6 +289,36 @@ test("a busy parent sees a background result between its tool calls", async () =
   assert.equal(said.at(-1), "Saw the result mid-run");
 });
 
+test("a background result wakes an idle Pi parent before activity clears, and counts once", async () => {
+  const client = new RpcClient({
+    cliPath: process.env.PI_TEST_CLI ?? join(import.meta.dirname, "../node_modules/.bin/pi"), cwd: workdir, model: "subagent-test/mock",
+    args: ["--no-session", "--no-extensions", "-e", join(import.meta.dirname, "../index.ts"), "-e", fixture],
+  });
+  let settled = 0;
+  const activity: unknown[] = [];
+  client.onEvent((e) => {
+    if (e.type === "agent_settled") settled++;
+    if (e.type === "entry_appended" && e.entry.type === "custom" && e.entry.customType === "activity") activity.push(e.entry.data);
+  });
+  try {
+    await client.start();
+    await client.prompt("IDLE");
+    await until(() => settled === 2, 15_000);
+    assert.match(await client.getLastAssistantText() ?? "", /Echo: WAIT/);
+    assert.deepEqual(activity.at(-1), { counts: { active: 0, queued: 0 }, idle: false });
+    const stats = await client.getSessionStats();
+    assert.equal(stats.tokens.total, (stats.assistantMessages + 1) * 12);
+
+    await client.newSession();
+    await client.promptAndWait("SPAWN");
+    const foreground = await client.getSessionStats();
+    assert.match(await client.getLastAssistantText() ?? "", /Echo: inner/);
+    assert.equal(foreground.tokens.total, (foreground.assistantMessages + 1) * 12);
+  } finally {
+    await client.stop();
+  }
+});
+
 test("depth guard: subagent tools are refused in profiles, and nothing registers in a worker", async () => {
   await assert.rejects(setup().call("subagent", { agent: "nested", task: "x" }), /workers cannot use 'subagent'/);
   process.env.PI_SUBAGENT = "1";
@@ -221,6 +326,7 @@ test("depth guard: subagent tools are refused in profiles, and nothing registers
 });
 
 test("a profile with an unknown key is rejected, and a broken override hides the bundled one", async () => {
+  writeFileSync(join(agentDir, "agents", "scout.md"), "---\nname: scout\ndescription: Broken override.\ntools: read\nisolation: worktree\n---\n");
   const { agents, warnings } = discoverAgents(workdir, false);
   const names = agents.map((agent) => agent.name);
   assert.ok(!names.includes("old") && !names.includes("scout"));

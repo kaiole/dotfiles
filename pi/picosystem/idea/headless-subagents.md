@@ -1,6 +1,7 @@
 # Headless subagents (`delegate`)
 
-Replaces `sub-agents/`. Workers run headless and return their answer as the
+Original design, updated with the shipped runtime and verification details.
+Replaces the retired tmux implementation. Workers run headless and return their answer as the
 tool result, the way Claude Code's Agent tool does. Nobody watches or steers
 them.
 
@@ -87,13 +88,14 @@ pi --mode json --no-extensions -e <ext providing each tool>... \
 ```
 
 - `--no-extensions` also turns off built-in MCP. `-e` loads only the extensions
-  that provide the profile's tools (e.g. firecrawl for `web_search`). So no
-  notifi, woke, log or footer in workers, and never this extension.
+  needed by the profile. Only the researcher explicitly loads `builtin:mcp`,
+  with the two global Exa tools. No notifi, woke, footer or delegate in workers.
 - `--tools` is an allowlist, so codemode is off unless the profile lists it.
 - Skills and context files (`AGENTS.md`) are still discovered, as in a normal
   session.
 - `--approve` only when the worker's cwd is the parent's and the parent's
-  project is trusted.
+  project is trusted. MCP workers always use `--no-approve` so project servers
+  cannot replace global ones.
 - Spawn with `detached: true`, so the worker leads its own process group, and
   `stdio: ["ignore", "pipe", "pipe"]`. Env: the parent's, plus
   `PI_SUBAGENT=1`.
@@ -120,7 +122,7 @@ A worker with `bash` can still run `pi -p` itself. Accepted.
 
 ## Queue
 
-- `subagents.concurrency` in settings, default 8. Calls past the limit wait,
+- `subagents.concurrency` in settings, default 4. Calls past the limit wait,
   FIFO. A spawn is never refused.
 - A queued synchronous call shows "queued (n ahead)" through `onUpdate`.
 - Status line: `agents 3 running · 5 queued` while any run.
@@ -146,7 +148,10 @@ Read stdout as JSONL events (`docs/json.md`).
 - **Size:** cap the returned text at 2000 lines or 50 KB, like pi's bash
   output. Always save the full text to `<task>/result.md` and give its path
   when cut.
-- Include the worker's token use and cost in the result details.
+- Include the worker's token use and cost in the result details. Foreground
+  results carry `usage`; background work uses `pi.appendUsage` as it arrives.
+  Publish the result before clearing `delegate:activity` so lifecycle listeners
+  don't report idle before the next turn starts.
 
 ## Cancelling and parent exit
 
@@ -180,7 +185,7 @@ on the fresh copy. Parallel workers do one refresh between them.
 
 ## Tests
 
-Use the mock provider from `sub-agents/test/fixtures/mock-provider.ts`.
+Use the mock provider from `delegate/test/fixtures/mock-provider.ts`.
 
 - Success, an error stop reason with exit code 0, a non-zero exit, and
   inactivity each give the right result.
@@ -195,19 +200,5 @@ Use the mock provider from `sub-agents/test/fixtures/mock-provider.ts`.
   registers when `PI_SUBAGENT=1` is set.
 - A profile with an unknown key (`isolation`) is rejected.
 
-## Rollout
-
-- In-repo package at `pi/picosystem/delegate/`, not a submodule.
-- It uses the same tool names as `sub-agents`, so only one can be loaded.
-  Swap it for `sub-agents` in `packages` in `config/settings.json`. To go
-  back, swap again.
-- Update the extensions table in `pi/AGENTS.md`.
-- Once you stop missing the old one, remove the `sub-agents` submodule and its
-  `subagents.maxConcurrent` setting.
-
-## Check while building
-
-- Can a tool result carry `usage`, so worker tokens count in the parent's
-  `/session` totals? If not, report them only in the result.
-- Does headless pi with `--no-approve` in an untrusted project run or exit?
-  Make sure it never waits on a prompt.
+Run `pi-check` for the offline checks, including profile tool discovery, a
+local MCP fixture, and real Pi sessions that check usage and delivery.
