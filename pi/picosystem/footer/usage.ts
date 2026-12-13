@@ -1,0 +1,100 @@
+import type { ExtensionAPI, readStoredCredential } from "@earendil-works/pi-coding-agent";
+
+export type UsageLimit = { reset: Date; percentUsed: number };
+export type UsageLimits = { primary?: UsageLimit; secondary?: UsageLimit };
+
+type Window = { used_percent?: unknown; reset_at?: unknown; resets_at?: unknown };
+const FALLBACK_INTERVAL = 5 * 60_000;
+
+function asNumber(value: unknown): number | undefined {
+	if (typeof value === "string" && value.trim()) value = Number(value);
+	return typeof value === "number" && Number.isFinite(value) ? value : undefined;
+}
+
+function limit(window?: Window): UsageLimit | undefined {
+	const percent = asNumber(window?.used_percent);
+	const seconds = asNumber(window?.reset_at ?? window?.resets_at);
+	if (percent === undefined || seconds === undefined) return;
+	const reset = new Date(seconds * 1000);
+	if (!(reset.getTime() > Date.now())) return;
+	return { reset, percentUsed: Math.max(0, Math.min(100, percent)) };
+}
+
+// Prefer the limits already on Codex responses. Pi exposes credentials but no
+// subscription quota API; use the dashboard only to seed or fill stale data.
+export function watchCodexUsage(
+	pi: ExtensionAPI,
+	readCredential: typeof readStoredCredential,
+	changed: (limits: UsageLimits) => void,
+): () => void {
+	let limits: UsageLimits = {};
+	let request: AbortController | undefined;
+	let nextCheck = 0;
+
+	function update(primary?: Window, secondary?: Window) {
+		const first = limit(primary);
+		const second = limit(secondary);
+		if (!first && !second) return;
+		limits = { primary: first ?? limits.primary, secondary: second ?? limits.secondary };
+		nextCheck = Date.now() + FALLBACK_INTERVAL;
+		changed(limits);
+	}
+
+	const offHeaders = pi.on("after_provider_response", ({ headers }) => {
+		const window = (name: string) => ({
+			used_percent: headers[`x-codex-${name}-used-percent`],
+			reset_at: headers[`x-codex-${name}-reset-at`],
+		});
+		update(window("primary"), window("secondary"));
+	});
+	// WebSocket turns have no HTTP response hook.
+	const offStream = pi.on("provider_stream_event", ({ provider, data }) => {
+		const event = data as { type?: string; rate_limits?: { primary?: Window; secondary?: Window } };
+		if (provider === "openai-codex" && event?.type === "codex.rate_limits") {
+			update(event.rate_limits?.primary, event.rate_limits?.secondary);
+		}
+	});
+
+	async function refresh() {
+		if (process.env.PI_OFFLINE || request || Date.now() < nextCheck) return;
+		const previous = limits;
+		try {
+			// Reading stored OAuth must not renew tokens or execute API-key commands.
+			const auth = readCredential("openai-codex");
+			if (auth?.type !== "oauth" || !auth.access || typeof auth.accountId !== "string" || !auth.accountId) return;
+			if (!(auth.expires > Date.now())) return;
+
+			// Pi may only have renewed an expired credential during the first turn.
+			nextCheck = Date.now() + FALLBACK_INTERVAL;
+			request = new AbortController();
+			const signal = AbortSignal.any([request.signal, AbortSignal.timeout(5000)]);
+			const response = await fetch("https://chatgpt.com/backend-api/wham/usage", {
+				headers: {
+					Authorization: `Bearer ${auth.access}`,
+					"ChatGPT-Account-Id": auth.accountId,
+					"User-Agent": "codex-cli",
+				},
+				redirect: "error",
+				signal,
+			});
+			if (!response.ok) return;
+			const payload = await response.json() as { rate_limit?: { primary_window?: Window; secondary_window?: Window } };
+			// Don't overwrite a newer response received while this request was in flight.
+			if (signal.aborted || limits !== previous) return;
+			update(payload.rate_limit?.primary_window, payload.rate_limit?.secondary_window);
+		} catch {
+			// Keep any unexpired values if the dashboard is unreachable or changes shape.
+		} finally {
+			request = undefined;
+		}
+	}
+
+	void refresh();
+	const offSettled = pi.on("agent_settled", () => { void refresh(); });
+	return () => {
+		offHeaders();
+		offStream();
+		offSettled();
+		request?.abort();
+	};
+}
