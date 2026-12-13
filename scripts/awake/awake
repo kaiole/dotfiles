@@ -1,0 +1,93 @@
+#!/usr/bin/env zsh
+# Keeps this machine from idle-suspending until told otherwise, for working on
+# it remotely. Machine-wide: it outlives the pane, tmux session or SSH
+# connection that turned it on, and lasts until `awake` again or a reboot.
+#   awake                 toggle
+#   awake status          print on or off; exit 0 when on
+#   awake status --tmux   " ☕" when on, else nothing (tmux status-left)
+#
+# Only sleep is blocked: the screen still blanks and locks on idle, and closing
+# the lid still suspends. Linux holds a logind block inhibitor, which
+# hypridle's suspend waits on (hypr/hypridle.conf); macOS runs `caffeinate -i`.
+# status asks whether the lock itself is held, not a flag kept beside it, so a
+# holder that dies takes the tmux indicator with it.
+#
+# Linux: the holder is the transient user unit awake.service, outside the
+# caller's pane, session and SSH scopes, so closing them leaves it alone and
+# tmux-orphans doesn't list it; stopping the unit, or its systemd-inhibit
+# exiting, ends systemd-inhibit and its child together. It lives as long as
+# the user manager, as tmux's panes do: while you have a login session, or
+# always with linger on.
+# macOS: a distinct argv[0] identifies just our caffeinate, even if other
+# sessions are running `caffeinate -i` too. No pid file to go stale.
+emulate -L zsh
+setopt no_unset
+
+die() { print -u2 -- "awake: $*"; exit 1; }
+
+case $OSTYPE in
+  linux*)
+    unit=awake.service
+    (( $+commands[systemd-run] && $+commands[systemd-inhibit] && $+commands[jq] )) ||
+      die "needs systemd-run, systemd-inhibit and jq"
+    # Match the unit's actual sleep lock, not another app's inhibitor.
+    held() {
+      local pid
+      pid=$(systemctl --user show -P MainPID $unit 2>/dev/null)
+      [[ $pid == <1-> ]] || return 1
+      systemd-inhibit --list --json=short 2>/dev/null | jq -e \
+        --argjson pid $pid \
+        'any(.[]; .pid == $pid and .who == "awake" and .what == "sleep" and .mode == "block")' \
+        >/dev/null
+    }
+    hold() {
+      systemd-run --user --quiet --collect --unit=$unit \
+        --description="awake: keep this machine from sleeping" \
+        systemd-inhibit --what=sleep --mode=block --who=awake \
+        --why="Kept awake until 'awake' is run again" sleep infinity ||
+        die "couldn't start $unit"
+    }
+    release() { systemctl --user stop $unit; }
+    ;;
+  darwin*)
+    selector=(-u $UID -f -x 'awake:caffeinate -i')
+    held() { pgrep $selector >/dev/null; }
+    hold() {
+      # Ignore hangup and close the caller's streams so SSH can disconnect.
+      ( trap '' HUP; exec -a awake:caffeinate /usr/bin/caffeinate -i ) </dev/null >/dev/null 2>&1 &!
+    }
+    release() { pkill $selector; }
+    ;;
+  *) die "unsupported system: $OSTYPE" ;;
+esac
+
+if (( $# == 2 )) && [[ $1 == status && $2 == --tmux ]]; then
+  held && print -n -- " ☕"
+  exit 0
+elif (( $# == 1 )) && [[ $1 == status ]]; then
+  held && { print -- "awake: on"; exit 0; }
+  print -- "awake: off"
+  exit 1
+elif (( $# )); then
+  print -u2 -- "usage: awake [status [--tmux]]"
+  exit 2
+fi
+
+# The process can start before it takes the lock. Confirm the new state
+# before reporting success to the shell or tmux.
+if held; then
+  release || die "couldn't release the sleep lock"
+  for _ in {1..20}; do
+    held || { print -- "awake: off"; exit 0; }
+    sleep 0.05
+  done
+  die "still on"
+else
+  hold
+  for _ in {1..20}; do
+    held && { print -- "awake: on"; exit 0; }
+    sleep 0.05
+  done
+  release 2>/dev/null
+  die "couldn't take the sleep lock"
+fi

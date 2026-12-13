@@ -40,7 +40,8 @@ are live after a reload.
   `loginctl lock-session`; running `hyprlock` directly skips the guard.
 - **Idle suspend** waits out blocking sleep inhibitors (`condition_cmd` in
   `hypridle.conf`, needs hypridle 0.1.8+). `../claude/keep-awake.sh` holds one
-  while Claude Code works; without the wait the suspend is refused once and
+  while Claude Code works, and `awake` (`../scripts/awake/`) until toggled
+  off; without the wait the suspend is refused once and
   never retried. The same check holds off while any transcript under
   `~/.claude/projects` is under 10 minutes old, because a turn continued by a
   Stop hook (`/goal`) runs without the lock.

@@ -62,6 +62,7 @@ links=(
   'all    pi/picosystem/immortalize         .pi/agent/extensions/immortalize'
   'all    pi/picosystem/tmux-sessionizer    .pi/agent/extensions/tmux-sessionizer'
   'all    pi/config/split-editor.json       .pi/agent/extensions/split-editor.json'
+  'all    scripts/awake/awake               .local/bin/awake'
   'all    scripts/clang/cfmt                .local/bin/cfmt'
   'all    scripts/clang/tidy                .local/bin/tidy'
   'all    scripts/pi-check/pi-check.mjs     .local/bin/pi-check'

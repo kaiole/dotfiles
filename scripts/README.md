@@ -4,6 +4,7 @@ Standalone commands, one directory per tool.
 
 | Directory | Commands |
 | --- | --- |
+| `awake/` | `awake`: toggles a machine-wide lock against idle sleep (not screen blanking or locking) that outlives the pane, tmux and SSH, until toggled off or a reboot; `awake status` reports it; `prefix A` in tmux toggles it and the status line shows ☕ after the session name while the lock is held (Linux: a logind inhibitor in the user unit `awake.service`; macOS: `caffeinate -i`) |
 | `clang/` | `cfmt`, `tidy` |
 | `idea-archive/` | `idea-archive`: moves ideas in `~/vault/ideas/active` not edited for 30 days to `~/vault/ideas/archive`; run daily by `../systemd/idea-archive.timer` (Linux only) |
 | `media-clean/` | `media-clean`: deletes OBS recordings in `~/media/obs` older than seven days; run daily by `../systemd/media-clean.timer` (Linux only) |
@@ -15,6 +16,20 @@ Standalone commands, one directory per tool.
 | `tmux-sessionizer/` | `tmux-sessionizer`, its config, presets and tests; ROS workflow in [`tmux-sessionizer/ROS.md`](tmux-sessionizer/ROS.md) |
 | `wall_select/` | `wall_select`, the Super+W wallpaper picker (Rust; Linux/Hyprland only) |
 | `waybar_media/` | `waybar_media`: what an MPRIS player is playing, for waybar's music module; scrolls a title wider than the module (Rust; Linux only) |
+
+## Check awake
+
+Start with `awake status` off. In tmux press `prefix A`: the session name
+should gain ☕ within a second or two. Check from another session or SSH
+connection that `awake status` says on and the lock is sleep-only:
+
+- Linux: `systemd-inhibit --list --who=awake` lists a blocking `sleep` lock.
+- macOS: `pmset -g assertions` lists `PreventUserIdleSystemSleep` for the PID
+  from `pgrep -u "$UID" -fx 'awake:caffeinate -i'`.
+
+Run `awake` there. The indicator and that lock should disappear, leaving
+unrelated locks alone. With no other idle inhibitors, the display still
+blanks and locks on the usual schedule while `awake` is on.
 
 ## Install
 
@@ -58,7 +73,8 @@ on each machine.
 
 Commands are Zsh scripts, except `pi-check` (Node.js), `tmux-sessionizer` (Bash), and `notifi`,
 `wall_select` and `waybar_media` (Rust, built with cargo). They use clang-format,
-clang-tidy, fzf, and `$EDITOR` (default nvim). `notifi` needs tmux at runtime,
+clang-tidy, fzf, and `$EDITOR` (default nvim). `awake` needs systemd
+(`systemd-run --user`, `systemd-inhibit`) and jq on Linux. `notifi` needs tmux at runtime,
 and for its desktop part `notify-send`, Ghostty, Hyprland and dunst. `wall_select` needs Hyprland,
 `awww`, CaskaydiaCove Nerd Font and fontconfig (`fc-match`) at runtime. Its
 colors come from a theme template, and `WALL_SELECT_TRACE=1` logs startup
