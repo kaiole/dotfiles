@@ -19,7 +19,7 @@ interface Box {
 	readonly scrollContentLines?: readonly string[];
 }
 
-/** TuiAltScreen as of pi 1.6.0, including the private members browse reads. */
+/** TuiAltScreen as of pi 1.10.0, including the private members browse reads. */
 interface AltScreen extends TUI {
 	currentLayout?: { readonly root: Box };
 	selectionAnchor?: SelectionPoint;

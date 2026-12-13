@@ -8,6 +8,7 @@ Standalone commands, one directory per tool.
 | `idea-archive/` | `idea-archive`: moves ideas in `~/vault/ideas/active` not edited for 30 days to `~/vault/ideas/archive`; run daily by `../systemd/idea-archive.timer` (Linux only) |
 | `media-clean/` | `media-clean`: deletes OBS recordings in `~/media/obs` older than seven days; run daily by `../systemd/media-clean.timer` (Linux only) |
 | `notifi/` | `notifi`: desktop notifications for coding agents (pi, Claude Code) with a Focus action back to their tmux pane, and waybar counts of the agents running, pending (notification closed unanswered) and seen; the same agents in tmux, as a list in a popup (`prefix a`), a key to the next one (`prefix y`) and counts in the status line; see [`notifi/README.md`](notifi/README.md) (Rust; the desktop part is Linux/Hyprland only, the tmux part also builds on macOS) |
+| `pi-check/` | `pi-check`: check Pi offline after upgrades; `--live` adds a real model prompt and Exa search/fetch. See [Pi setup and checks](../pi/AGENTS.md#verify). |
 | `scratch/` | `scratch` (completion: `zsh/completions/_scratch`) |
 | `theme/` | `theme` (see `../theme/AGENTS.md`) |
 | `tmux-orphans/` | `tmux-orphans`: lists processes that outlived their tmux pane (each pane is a systemd scope); `-k` stops them; skips `wl-copy`, which must outlive the copy (Linux/systemd only) |
@@ -55,7 +56,7 @@ on each machine.
 
 ## Dependencies
 
-Commands are Zsh scripts, except `tmux-sessionizer` (Bash), and `notifi`,
+Commands are Zsh scripts, except `pi-check` (Node.js), `tmux-sessionizer` (Bash), and `notifi`,
 `wall_select` and `waybar_media` (Rust, built with cargo). They use clang-format,
 clang-tidy, fzf, and `$EDITOR` (default nvim). `notifi` needs tmux at runtime,
 and for its desktop part `notify-send`, Ghostty, Hyprland and dunst. `wall_select` needs Hyprland,

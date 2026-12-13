@@ -64,6 +64,7 @@ links=(
   'all    pi/config/split-editor.json       .pi/agent/extensions/split-editor.json'
   'all    scripts/clang/cfmt                .local/bin/cfmt'
   'all    scripts/clang/tidy                .local/bin/tidy'
+  'all    scripts/pi-check/pi-check.mjs     .local/bin/pi-check'
   'all    scripts/scratch/scratch           .local/bin/scratch'
   'all    scripts/theme/theme               .local/bin/theme'
   'all    scripts/tmux-sessionizer/tmux-sessionizer  .local/bin/tmux-sessionizer'

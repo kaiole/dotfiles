@@ -51,10 +51,13 @@ Adwaita Mono covers glyphs it lacks, such as tmux's `⸸`: Arch's
 `font-codepoint-map = U+2E38=Adwaita Mono` in `mac.ghostty` (a full
 fallback would also restyle the prompt's `➜`/`✗`).
 
+For Pi, see [Pi prerequisites and checks](pi/AGENTS.md#verify), including
+Poppler and qpdf for the PDF reader.
+
 ## Install
 
 ```bash
-git clone https://github.com/kyleqbnguyen/dotfiles ~/dotfiles
+git clone --recurse-submodules https://github.com/kyleqbnguyen/dotfiles ~/dotfiles
 ~/dotfiles/scripts/install          # link configs and commands, render theme files
 ```
 

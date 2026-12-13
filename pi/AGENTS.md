@@ -1,68 +1,81 @@
 # AGENTS.md — pi config
 
-Config and extensions for the pi coding agent. pi's runtime home is
-`~/.pi/agent/`, which holds untracked state (auth, sessions, models). Only the
-links below point into this repo; `scripts/install` makes them.
+Pi's runtime home is `~/.pi/agent/`. `../scripts/install` links the resources
+below; auth, sessions and model catalogs stay local. Edits are live. Start a
+fresh Pi to pick up new defaults; `/reload` refreshes extensions and resources.
 
 ## Wiring
 
-| Live path | Repo source | Role |
+| Under `~/.pi/agent/` | Repo source | Role |
 | --- | --- | --- |
-| `~/.pi/agent/settings.json` | `config/settings.json` | Default model, `packages`, `skills`, `theme` |
-| `~/.pi/agent/keybindings.json` | `config/keybindings.json` | TUI key overrides |
-| `~/.pi/agent/themes` | `themes/` | Generated `palette.json`; pi watches it, so `theme set` reloads pi live |
-| `~/.pi/agent/prompts` | `prompts/` | Prompt templates: direct `.md` children become `/` commands |
-| `~/.pi/agent/extensions/immortalize` | `picosystem/immortalize/` | Loaded as a bare extension, not a package |
-| `~/.pi/agent/extensions/tmux-sessionizer` | `picosystem/tmux-sessionizer/` | Bare extension: `ctrl+f` → `~/.local/bin/tmux-sessionizer` |
-| `~/.pi/agent/extensions/split-editor.json` | `config/split-editor.json` | Settings for the split-editor package |
-| `~/.pi/agent/AGENTS.md` | `config/global.md` | User's global instructions for pi, not pi docs; pi-only; Claude Code's are `../claude/CLAUDE.md` |
+| `settings.json` | `config/settings.json` | Codex GPT-6.3 Astra, medium thinking (adjust manually), native compaction, default tools plus codemode, packages, skills, theme |
+| `mcp.json` | `config/mcp.json` | Native MCP: only keyless Exa search and fetch are exposed, directly and through codemode |
+| `keybindings.json` | `config/keybindings.json` | TUI key overrides |
+| `AGENTS.md` | `config/global.md` | Pi global instructions, separate from `../claude/CLAUDE.md` |
+| `themes` | `themes/` | Generated `palette.json`; edit `../theme/templates/pi/themes/palette.json` per `../theme/AGENTS.md`, not the output |
+| `prompts` | `prompts/` | Direct `.md` children become `/` commands |
+| `extensions/immortalize` | `picosystem/immortalize/` | Bare extension: `/immortalize [name]` promotes a `qpi` (`pi --no-session`) conversation to a saved session |
+| `extensions/tmux-sessionizer` | `picosystem/tmux-sessionizer/` | Bare extension: `ctrl+f` → `~/.local/bin/tmux-sessionizer` |
+| `extensions/split-editor.json` | `config/split-editor.json` | Settings for the split-editor package |
 
-pi loads code in two ways:
+`settings.json` lists individual `../skills/` directories. `brainstorm` and
+`save-idea` can be picked automatically; `/skill:handoff [scope]` is manual.
+Both Pi and Claude append arguments when there is no placeholder. Keep
+`socratic-tutor` Claude-only; don't link or discover the entire skills tree.
 
-- **Packages** are listed in `config/settings.json` → `packages`. Each is a
-  directory whose `package.json` has a `pi.extensions` (and optionally
-  `pi.skills`) entry pointing at its TypeScript sources.
-- **Bare extensions** are directories symlinked into `~/.pi/agent/extensions/`.
+## Packages in `picosystem/`
 
-## `picosystem/` (extensions)
+| Dir | Purpose |
+| --- | --- |
+| `pdf-reader/` | Submodule. Four PDF tools with reading/citation guidance, `/pdf-index` for search maintenance, `/pdf-tools` for optional OCR/images. See its README. |
+| `split-editor/` | Submodule. Edit the prompt in a tmux split with nvim. |
+| `browse/` | `ctrl+b` for Vim-style transcript navigation and copying. Fullscreen TUI private dependencies live in `viewport.ts`. |
+| `footer/` | Project, model, reasoning, context, `⸸` for ephemeral sessions and extension statuses. `usage.ts` reads Codex limits from responses; the dashboard fallback uses stored OAuth, never waits on a turn and is disabled with `PI_OFFLINE=1`. |
+| `delegate/` | Headless workers. `/subagents` lists tasks, `/subagents cancel <name>` stops one. Profiles in `agents/`, task dirs in `~/.pi/agent/subagents/`. |
+| `notifi/` | Running, attention, completion and failure via `notifi` (tmux on both platforms, desktop on Hyprland). See `../scripts/notifi/README.md`. |
+| `woke/` | Inhibits idle sleep while work remains (Linux logind or macOS caffeinate); `/woke` reports status. |
 
-| Dir | Loaded as | Purpose | In-repo or submodule |
-| --- | --- | --- | --- |
-| `firecrawl/` | package | Web search and page fetch tools | in-repo |
-| `footer/` | package | Custom TUI footer | in-repo |
-| `log/` | package | Logs conversations to Markdown | in-repo |
-| `browse/` | package | Vim-style keyboard browse/copy of the fullscreen transcript (`ctrl+b`); `viewport.ts` reaches TuiAltScreen privates | in-repo |
-| `woke/` | package | Inhibits sleep while pi works (systemd, hypridle) | in-repo |
-| `immortalize/` | bare extension | Session snapshot / branch persistence | in-repo |
-| `tmux-sessionizer/` | bare extension | `ctrl+f` sessionizer launcher | in-repo |
-| `notifi/` | package | Desktop notification when pi finishes, and a record that it runs until then; calls the `notifi` command (`../scripts/notifi/README.md`), which does the work | in-repo |
-| `pdf-reader/` | package | Read, search, render and OCR PDFs; ships its own skills | submodule |
-| `split-editor/` | package | Edit the prompt in a tmux split (`nvim`) | submodule |
-| `delegate/` | package | Headless subagents (`subagent`, `subagent_continue`, `subagent_cancel`, `/subagents`): each worker is a `pi --mode json` process whose final answer is the tool result; profiles in `agents/`; settings `subagents.concurrency` (8) and `subagents.inactivityTimeout` (seconds, 600); task dirs in `~/.pi/agent/subagents/` | in-repo |
-| `sub-agents/` | not loaded | The tmux subagents `delegate/` replaced; same tool names, so load only one | submodule |
+`activity.ts` gives notifi and woke the same lifecycle: final `agent_settled`,
+blocking UI prompts, compaction, shutdown and `delegate:activity` worker counts.
+Workers inherit the parent model by default: scout (read-only, low), worker
+(edits/tests, high), researcher (medium). `subagents.concurrency` is 4;
+`subagents.inactivityTimeout` defaults to 600 seconds. Only the researcher
+reloads `builtin:mcp` under `--no-extensions`, without project MCP overrides.
+[Exa](https://docs.exa.ai/reference/exa-mcp) is rate-limited. If unavailable,
+the parent can retrieve public primary sources directly over HTTP.
 
-pi loads every skill in the top-level `../skills/` (submodule, shared with
-other harnesses): `brainstorm` (also linked into Claude Code), `cpp`, and
-`socratic-tutor` (Socratic lessons to mastery; also linked into Claude Code).
-
-## Conventions
-
-- **Add an extension:** create `picosystem/<name>/` with `index.ts` and a
-  `package.json` (`"pi": { "extensions": ["./index.ts"] }`, peer dependency on
-  `@earendil-works/pi-coding-agent`), then add it to `packages` in
-  `config/settings.json`. Prefer packages over bare-extension symlinks.
-- **Submodules** (`pdf-reader`, `split-editor`, `sub-agents`, `../skills`)
-  are their own repos: commit and push there, then commit the pointer here.
-- **Theme:** `themes/palette.json` is generated from
-  `theme/templates/pi/themes/palette.json`; never edit it. pi finds it through
-  the `~/.pi/agent/themes` link and reloads when it changes. See
-  `../theme/AGENTS.md`.
-- **nvim integration** is the separate `~/personal/wingman` plugin, loaded by
+- Prefer packages over bare extensions. Create `picosystem/<name>/index.ts`
+  and a `package.json` with `"pi": { "extensions": ["./index.ts"] }` and
+  Pi peer dependencies. Add to `settings.json` and the `pi-check` inventory.
+- `pdf-reader`, `split-editor` and `../skills` are independent repos. Commit
+  and push there first, then commit the pointer here.
+- Nvim integration is the separate `~/personal/wingman` plugin, loaded by
   `../nvim/lua/plugins/wingman.lua`.
 
 ## Verify
 
-- Run `/reload` in a running pi, or restart it.
-- Packages with tests: `npm test` in `browse/`, `delegate/`, `firecrawl/`,
-  `notifi/`, `woke/`, `sub-agents/`; `npm run check` in `immortalize/`.
-  `typecheck` also exists in `delegate/`, `firecrawl/` and `sub-agents/`.
+Tested with Pi 1.10.0. Use the Node.js Pi distribution (Node 22.19+), npm,
+tmux, nvim, fzf, ripgrep and the dotfiles commands. Install Poppler and qpdf
+for PDFs (`brew install poppler qpdf` or Arch `pacman -S poppler qpdf`).
+Tesseract plus language data is optional. Once per checkout, and after lockfile
+updates, prepare the test dependencies separately:
+
+```sh
+cd ~/dotfiles/pi
+for pkg in delegate immortalize pdf-reader; do
+  (cd "picosystem/$pkg" && npm ci --ignore-scripts) || break
+done
+pi-check
+```
+
+`../scripts/pi-check/pi-check.mjs` runs offline: links, installed schemas,
+local model catalog, binaries, discovery, host types and package tests. Real
+Pi processes use a mock model, temporary session storage, a local MCP fixture
+and a stub notification command. The fullscreen check uses a fake terminal and
+clipboard. No automatic installs. Failures exit nonzero; optional omissions are
+warnings. To check native UI integration manually, use a fresh tmux pane and
+try `ctrl+b`, `/notifi test`, `/woke` and `/immortalize` in `qpi`.
+
+`pi-check --live` additionally spends one small Codex prompt and runs a public
+search and fetch through an isolated researcher with real Exa and a mock
+model. This is a connectivity check, not a behavioral evaluation.
