@@ -34,7 +34,7 @@ In tmux, with or without that desktop (the binds are in `tmux/tmux.conf`):
   each by its session (and window, where two share a session), its
   harness, what it stopped with and for how long. A ⸸ marks the agent in
   the pane the popup opened over, if it is one. The popup is as tall as
-  the list. `j`/`k` or the arrows move, Enter goes to the selected agent
+  the list, and 60 columns or the screen's width if that is less. `j`/`k` or the arrows move, Enter goes to the selected agent
   and a digit to that row, `x` forgets the selected one and leaves the list
   open, `q` or Esc closes.
 - **prefix y** goes to the next waiting agent of this tmux server

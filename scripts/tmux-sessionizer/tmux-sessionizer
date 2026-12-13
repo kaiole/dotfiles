@@ -249,8 +249,14 @@ fzf_select() (
         local option
         for option in "${options[@]}"; do printf -v command '%s %q' "$command" "$option"; done
         printf -v command '%s < %q > %q' "$command" "$temp/input" "$temp/output"
+        # tmux refuses a popup larger than the client (a phone over SSH), so
+        # shrink it to fit; display-popup takes no formats to do this itself.
+        local width=${TS_FZF_POPUP_WIDTH:-75} height=${TS_FZF_POPUP_HEIGHT:-16} cols rows
+        read -r cols rows < <(tmux display-message -p '#{client_width} #{client_height}')
+        [[ ! $width =~ ^[0-9]+$ || ! $cols =~ ^[0-9]+$ ]] || (( width <= cols )) || width=$cols
+        [[ ! $height =~ ^[0-9]+$ || ! $rows =~ ^[0-9]+$ ]] || (( height <= rows )) || height=$rows
         tmux display-popup -B -x C -y "${TS_FZF_POPUP_Y:-0}" \
-            -w "${TS_FZF_POPUP_WIDTH:-75}" -h "${TS_FZF_POPUP_HEIGHT:-16}" -E "$command" || return
+            -w "$width" -h "$height" -E "$command" || return
         [[ ! -f "$temp/output" ]] || printf '%s' "$(<"$temp/output")"
     fi
 )

@@ -103,4 +103,23 @@ TS_SEARCH_PATHS=("$tmp/missing")
     [[ $(wc -l < "$tmp/scans") == 1 ]]
     [[ ! -e "$tmp/picker" ]]
 )
+
+# In tmux the popup shrinks to a client smaller than it (a phone), since tmux
+# refuses to open one that doesn't fit, and keeps its size on a larger one.
+(
+    find_dirs() { printf '%s\n' "$tmp/tree/a"; }
+    session_candidates() { cat; }
+    tmux() {
+        case $1 in
+            display-message) printf '%s\n' "$client" ;;
+            display-popup) printf '%s\n' "$*" > "$tmp/popup" ;;
+        esac
+    }
+    client='45 12'
+    TMUX=x fzf_select
+    [[ $(< "$tmp/popup") == *' -w 45 -h 12 '* ]]
+    client='200 50'
+    TMUX=x fzf_select
+    [[ $(< "$tmp/popup") == *' -w 75 -h 16 '* ]]
+)
 printf 'Discovery tests passed\n'
