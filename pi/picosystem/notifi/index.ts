@@ -1,8 +1,6 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { execFile } from "node:child_process";
-
-// pi's side of the `notifi` command (scripts/notifi), which does the work:
-// this only says when pi starts, when it finished and when it went away.
+import { watchActivity, type Phase } from "../activity.ts";
 
 const STATE_ENTRY = "notifi-state";
 
@@ -14,43 +12,43 @@ const notifi = (...args: string[]) =>
 		);
 	});
 
-const eventOf = (messages: unknown[]): string => {
-	const last = messages.findLast((message) => (message as { role?: string })?.role === "assistant");
-	const reason = (last as { stopReason?: string } | undefined)?.stopReason;
-	return reason === "error" || reason === "aborted" ? reason : "finished";
-};
-
 export default function (pi: ExtensionAPI) {
 	let enabled = true;
-
-	/** Returns notifi's outcome: `sent`, `visible`, `kept`, `blocked` or `failed: <why>`. */
-	const show = async (ctx: ExtensionContext, event: string, force = false): Promise<string> => {
-		const outcome = await notifi("show", "--app", "pi", "--event", event, "-v", ...(force ? ["--force"] : []));
-		if (outcome.startsWith("failed")) ctx.ui.notify(`notifi ${outcome}`, "warning");
-		return outcome;
-	};
-	const dismiss = () => notifi("dismiss", "--app", "pi");
-
-	pi.on("session_start", async (_event, ctx) => {
-		for (const entry of ctx.sessionManager.getEntries()) {
-			const custom = entry as { type?: string; customType?: string; data?: { enabled?: unknown } };
-			if (custom.type === "custom" && custom.customType === STATE_ENTRY && typeof custom.data?.enabled === "boolean") {
-				enabled = custom.data.enabled;
+	let phase: Phase | undefined;
+	// UI prompt and event bus handlers aren't awaited. Keep writes to the
+	// pane in order, including the final dismiss before a reload or exit.
+	let tail = Promise.resolve("");
+	function send(ctx: ExtensionContext, ...args: string[]) {
+		tail = tail.then(() => notifi(...args));
+		return tail.then(outcome => {
+			if (outcome.startsWith("failed") && ctx.hasUI && phase !== "shutdown") {
+				ctx.ui.notify(`notifi ${outcome}`, "warning");
 			}
+			return outcome;
+		});
+	}
+	async function publish(ctx: ExtensionContext) {
+		if (phase === "shutdown" || !enabled || !ctx.hasUI) {
+			await send(ctx, "dismiss", "--app", "pi");
+		} else if (phase === "running") {
+			await send(ctx, "start", "--app", "pi");
+		} else if (phase) {
+			await send(ctx, "show", "--app", "pi", "--event", phase, "-v");
+		}
+	}
+
+	pi.on("session_start", (_event, ctx) => {
+		for (const entry of ctx.sessionManager.getEntries()) {
+			if (entry.type !== "custom" || entry.customType !== STATE_ENTRY) continue;
+			const state = entry.data as { enabled?: unknown } | undefined;
+			if (typeof state?.enabled === "boolean") enabled = state.enabled;
 		}
 	});
 
-	// You're back at pi, so the notification is stale, and pi is at work
-	// until `agent_end` says otherwise, which it only does with these.
-	pi.on("agent_start", async (_event, ctx) => {
-		await (ctx.hasUI && enabled ? notifi("start", "--app", "pi") : dismiss());
-	});
-	pi.on("session_shutdown", async () => void (await dismiss()));
-
-	pi.on("agent_end", async (event, ctx) => {
-		// Queued steering/follow-up messages mean pi isn't idle yet.
-		if (!ctx.hasUI || !enabled || ctx.hasPendingMessages()) return;
-		await show(ctx, eventOf(event.messages));
+	watchActivity(pi, (next, ctx) => {
+		if (phase === next) return;
+		phase = next;
+		if (next === "running" || next === "shutdown" || (ctx.hasUI && enabled)) return publish(ctx);
 	});
 
 	pi.registerCommand("notifi", {
@@ -58,13 +56,13 @@ export default function (pi: ExtensionAPI) {
 		handler: async (args, ctx) => {
 			const subcommand = args.trim().toLowerCase() || "status";
 			if (subcommand === "on" || subcommand === "off") {
+				const changed = enabled !== (subcommand === "on");
 				enabled = subcommand === "on";
 				pi.appendEntry(STATE_ENTRY, { enabled });
-				// No `agent_end` will end what a run under way was recorded as.
-				if (!enabled) await dismiss();
+				if (!enabled || (changed && (phase === "running" || phase === "attention"))) await publish(ctx);
 				ctx.ui.notify(`notifi ${enabled ? "enabled" : "disabled"}`, "info");
 			} else if (subcommand === "test") {
-				const outcome = await show(ctx, "finished", true);
+				const outcome = await send(ctx, "show", "--app", "pi", "--event", "finished", "-v", "--force");
 				ctx.ui.notify(`notifi test: ${outcome}`, "info");
 			} else {
 				ctx.ui.notify(`notifi is ${enabled ? "enabled" : "disabled"}; desktop delivery ${await notifi("status")}`, "info");

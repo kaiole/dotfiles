@@ -9,18 +9,23 @@ export class IdleInhibitor {
 	active = false;
 
 	private readonly onFailure: (message: string) => void;
+	private readonly macOS: boolean;
 
-	constructor(onFailure: (message: string) => void) {
+	constructor(onFailure: (message: string) => void, platform = process.platform) {
 		this.onFailure = onFailure;
+		this.macOS = platform === "darwin";
 	}
 
 	acquire(): Promise<void> {
 		if (this.pending) return this.pending;
 		if (this.child) return Promise.resolve();
-		const child = spawn("systemd-inhibit", [
+		const args = this.macOS ? ["-i"] : [
 			"--what=idle", "--mode=block", "--who=woke", "--no-ask-password",
-			"--why=pi is working", "--", "/bin/sh", "-c", HOLDER,
-		], { stdio: ["pipe", "pipe", "pipe"] });
+			"--why=pi is working", "--",
+		];
+		const child = spawn(this.macOS ? "caffeinate" : "systemd-inhibit", [...args, "/bin/sh", "-c", HOLDER], {
+			stdio: ["pipe", "pipe", "pipe"],
+		});
 		this.child = child;
 		let stderr = "";
 		child.stderr.on("data", (data: Buffer) => { stderr = (stderr + data.toString()).slice(-4096); });
@@ -69,7 +74,7 @@ export class IdleInhibitor {
 		this.child = undefined;
 		this.pending = undefined;
 		this.active = false;
-		// EOF makes the shell exit, then systemd-inhibit closes its lock FD.
+		// Both inhibitors release their assertion when the shell exits on EOF.
 		child?.stdin.destroy();
 	}
 }

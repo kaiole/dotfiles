@@ -2,7 +2,7 @@
   "name": "pi-woke",
   "version": "1.0.0",
   "private": true,
-  "description": "Prevent automatic sleep while pi is working on Linux with systemd and hypridle.",
+  "description": "Inhibit idle sleep while pi works on Linux and macOS.",
   "type": "module",
   "keywords": ["pi-package"],
   "pi": { "extensions": ["./index.ts"] },

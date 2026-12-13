@@ -371,7 +371,7 @@ they fail on a tmux that stops doing it.
 | Agent | Where | Shows | Starts | Dismisses |
 | --- | --- | --- | --- | --- |
 | Claude Code | `hooks` in `claude/settings.json` | `Stop` → `finished`, `StopFailure` → `error`, `PermissionRequest` → `attention` | `UserPromptSubmit`, `PostToolUse`, `PostToolUseFailure`, all with `--hook` | `SessionEnd` |
-| pi | `pi/picosystem/notifi/` | `agent_end` → `finished`, `error` or `aborted` by stop reason | `agent_start` | `session_shutdown` |
+| pi | `pi/picosystem/notifi/` | `agent_settled` after compaction and worker delivery → `finished`, `error` or `aborted`; blocking UI prompt → `attention` | Agent or compaction starts, prompt closes | `session_shutdown` |
 
 Claude Code notes, measured on v2.1.321:
 
@@ -428,8 +428,8 @@ older one was tried. The macOS
 build is the tmux part only: `show` answers `kept` or `visible` and never
 notifies, and `go`, `next` without `--tmux` and `dismiss --focused` have no
 Hyprland to work with. It compiles for `aarch64-apple-darwin`
-(`cargo check --target aarch64-apple-darwin`); it has not been run on a Mac
-yet. Without `$XDG_RUNTIME_DIR`, as there, the records are in
+(`cargo check --target aarch64-apple-darwin`). The pi adapter was checked
+on macOS with tmux 3.8 (running, pending, interruption and cleanup). Without `$XDG_RUNTIME_DIR`, as there, the records are in
 `/tmp/notifi-<uid>/notifi/`.
 
 ## Tests
