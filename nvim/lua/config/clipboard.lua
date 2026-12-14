@@ -18,7 +18,13 @@ elseif vim.env.WAYLAND_DISPLAY and vim.fn.executable("wl-copy") == 1 then
 end
 
 local function run(cmd, text)
-	vim.system(cmd, { stdin = text, stdout = false, stderr = false, detach = true })
+	-- Finish writing before an immediate paste or :quit. Don't let a stuck
+	-- or missing clipboard tool prevent the other destination from working.
+	local ok, job = pcall(vim.system, cmd, { stdin = text, stdout = false, stderr = false, detach = true })
+	local result = ok and job:wait(2000)
+	if not result or result.code ~= 0 or result.signal ~= 0 then
+		vim.notify("Clipboard copy failed: " .. cmd[1], vim.log.levels.WARN)
+	end
 end
 
 local function copy(lines)
