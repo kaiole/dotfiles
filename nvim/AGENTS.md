@@ -41,6 +41,7 @@ Only `:Whitebox` changes cwd.
 
 | Behavior | Owning source / connections |
 | --- | --- |
+| System clipboard in tmux | `lua/config/clipboard.lua`: `"+`/`"*` copies go to the attached terminal (`tmux load-buffer -w`, OSC 52; Ghostty or Termius) and the host clipboard; pastes read the host clipboard (`wl-paste`/`pbpaste`), else the newest tmux buffer; never an OSC 52 read (Ghostty prompts, Termius doesn't answer); outside tmux Neovim picks its provider |
 | Options, typing indentation, search, undo persistence | `lua/config/set.lua`: two-space defaults, four-space C/C++ overrides, spaces rather than tabs; persistent undo in Neovim's default `stdpath("state")/undo` |
 | Explicit formatting | `lua/plugins/conform.lua`: normal/visual `gw` → filetype formatter, LSP fallback; synchronous, no format-on-save |
 | Formatter selection and arguments | Same file: C/C++ → clang-format (`-style=file`, LLVM fallback); JS/TS/Markdown/JSON/HTML/CSS/YAML → Prettier; CMake → cmake-format; Rust → rustfmt; OCaml (`.ml`/`.mli`) → ocamlformat (conform passes `--enable-outside-detected-project`); dune files → `dune format-dune-file`; Lua → StyLua; Python → ruff format (80 columns from user-level `~/dotfiles/ruff/ruff.toml` unless the project configures ruff); sh/Bash → shfmt; Java has no entry, so `gw` uses jdtls's formatter |

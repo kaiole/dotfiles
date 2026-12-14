@@ -3,6 +3,7 @@ vim.g.mapleader = " "
 require("statusline")
 
 require("config.set")
+require("config.clipboard")
 require("config.pack")
 require("config.cmds")
 require("config.cpp")

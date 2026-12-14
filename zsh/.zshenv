@@ -5,6 +5,11 @@ typeset -U path PATH
 export PATH="$HOME/bin:$HOME/.local/bin:$HOME/.npm-global/bin:$PATH"
 export PATH="$HOME/.pi/agent/bin:$PATH"
 
+# Pi copies with OSC 52 too even where it sees no SSH (a pane made at the
+# desk, attached later from the phone); tmux sends it on to the attached
+# terminal (set-clipboard on in tmux/tmux.conf).
+export PI_CLIPBOARD_OSC52=1
+
 # Toolchains too: a git hook run over ssh (`ssh host 'git pull'`) starts
 # scripts/install in a shell that reads only this file, and it needs cargo and
 # nvim. Homebrew is macOS-only; login shells get the rest from `brew shellenv`.
