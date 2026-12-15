@@ -4,7 +4,7 @@ vim.o.swapfile = false
 vim.o.hidden = true
 
 local cpp = require("config.cpp")
-local root = vim.fn.tempname()
+local root = vim.fn.resolve(vim.fn.tempname()) -- macOS: /var is a symlink
 vim.fn.mkdir(root, "p")
 local original_input, original_confirm = vim.ui.input, vim.fn.confirm
 local original_clients, original_notify = vim.lsp.get_clients, vim.notify

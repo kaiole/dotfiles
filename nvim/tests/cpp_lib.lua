@@ -8,7 +8,7 @@ require("config.cmds")
 
 local ls = require("luasnip")
 local lib = require("config.actions.cpp_lib")
-local root = vim.fn.tempname()
+local root = vim.fn.resolve(vim.fn.tempname()) -- macOS: /var is a symlink
 local original_stdpath, original_notify = vim.fn.stdpath, vim.notify
 local original_cwd = vim.fn.getcwd()
 local project, notices, source_config
