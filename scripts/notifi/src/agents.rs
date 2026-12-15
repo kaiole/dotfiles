@@ -1,6 +1,6 @@
 //! The agents on record, and going to them or forgetting them.
 
-use std::cmp::{Ordering, Reverse};
+use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom};
@@ -91,8 +91,8 @@ fn toast_up(state: &State, daemon: &mut Daemon) -> bool {
 }
 
 /// Forgets the record at `path`, closing its notification if that is up.
-/// Returns the record if there was one: the bar and the record's pane
-/// (`state::publish`) are then to be told, which is left to the caller, who
+/// Returns the record if there was one: the record's pane
+/// (`state::publish`) is then to be told, which is left to the caller, who
 /// may be about to write another.
 ///
 /// Call it locked.
@@ -131,7 +131,6 @@ pub fn dismiss(app: &str) {
         let _lock = state::lock();
         if let Some(state) = close(&path, &mut Daemon::default()) {
             state::publish(&state, true).finish();
-            state::refresh_bar();
         }
     }
 }
@@ -196,28 +195,28 @@ pub struct Asked {
     servers: Vec<(String, Running)>,
 }
 
-/// None without a record, the usual case: waybar asks every 30 s. With
-/// `stay`, the tmux that asks a server waits to show a pane on it.
+/// None without a record. With `stay`, the tmux that asks a server waits
+/// to show a pane on it.
 pub fn ask(stay: bool) -> Option<Asked> {
     if state::paths().is_empty() {
         return None;
     }
-    Some(gather(None, stay))
+    Some(gather(None, stay, false))
 }
 
 /// The agents of the tmux server at `socket` alone, which is asked even
 /// with none on record: what a key bind in tmux lists and goes to, on the
 /// server that it was pressed in.
-pub fn ask_on(socket: &str, stay: bool) -> Asked {
-    gather(Some(socket), stay)
+pub fn ask_on(socket: &str, browser: bool) -> Asked {
+    gather(Some(socket), true, browser)
 }
 
-fn gather(only: Option<&str>, stay: bool) -> Asked {
+fn gather(only: Option<&str>, stay: bool, browser: bool) -> Asked {
     let lock = state::lock();
     let mut records = Vec::new();
     let mut servers: Vec<(String, Running)> = Vec::new();
     if let Some(socket) = only {
-        servers.push((socket.into(), tmux::survey(socket, stay)));
+        servers.push((socket.into(), tmux::survey(socket, stay, browser)));
     }
     for path in state::paths() {
         let state = state::read(&path).unwrap_or_default();
@@ -226,7 +225,7 @@ fn gather(only: Option<&str>, stay: bool) -> Asked {
             continue;
         }
         if !socket.is_empty() && servers.iter().all(|(asked, _)| asked != socket) {
-            servers.push((socket.into(), tmux::survey(socket, stay)));
+            servers.push((socket.into(), tmux::survey(socket, stay, browser)));
         }
         records.push((path, state));
     }
@@ -245,8 +244,8 @@ fn text<'a>(state: &'a State, key: &str) -> &'a str {
 /// servers answered. Holds the lock on the records.
 pub struct Found {
     _lock: Lock,
-    agents: Vec<Agent>,
-    servers: HashMap<String, Server>,
+    pub agents: Vec<Agent>,
+    pub servers: HashMap<String, Server>,
 }
 
 impl Asked {
@@ -259,7 +258,7 @@ impl Asked {
             let server = tmux::read(&socket, asked);
             servers.insert(socket, server);
         }
-        let (mut agents, mut changed) = (Vec::new(), false);
+        let mut agents = Vec::new();
         for (path, mut state) in self.records {
             let notified = toast_up(&state, daemon);
             let pane = servers
@@ -275,7 +274,6 @@ impl Asked {
                 state.insert("seen".into(), state::now().into());
                 state::write(&path, &state);
                 state::publish(&state, false).finish();
-                changed = true;
             }
             let running = state.contains_key("running");
             let event = if running {
@@ -300,7 +298,6 @@ impl Asked {
                     notified,
                 });
             } else if !notified {
-                changed = true;
                 let _ = fs::remove_file(path);
                 // A dead pane says nothing any more; a live one, of a
                 // record that makes no sense, is not to say it for good.
@@ -308,9 +305,6 @@ impl Asked {
                     drop(state::publish(&state, true));
                 }
             }
-        }
-        if changed {
-            state::refresh_bar();
         }
         Found {
             _lock: self.lock,
@@ -341,15 +335,6 @@ impl Found {
         waiting
     }
 
-    /// The pane that the client on `session` used last shows, as `visit`
-    /// picks that client: the one a key was pressed in. None if no client
-    /// of the server is on that session.
-    pub fn shown(&self, socket: &str, session: &str) -> Option<&str> {
-        let server = self.servers.get(socket)?;
-        let client = tmux::latest(&server.clients, session)?;
-        (client.session_id == session).then_some(client.pane_id.as_str())
-    }
-
     /// The agents at work, the one that has been longest first.
     pub fn running(&self) -> Vec<&Agent> {
         let mut running: Vec<&Agent> = self.agents.iter().filter(|agent| agent.running).collect();
@@ -357,42 +342,36 @@ impl Found {
         running
     }
 
-    /// Has tmux show the agent in `pane`, and nothing else: to the client
-    /// that a key was pressed in, the one on `session` used last. An agent
-    /// that stopped is seen from then on and loses its notification; one at
-    /// work stays as it is. Returns its title, or None if it has gone.
-    ///
-    /// For the agents of one server (`ask_on`), asked to stay.
-    pub fn visit(&mut self, pane: &str, session: &str, daemon: &mut Daemon) -> Option<String> {
-        let agent = self.agents.iter().find(|agent| agent.pane.id == pane)?;
-        let (path, pane, stopped) = (agent.path.clone(), agent.pane.clone(), !agent.running);
-        let server = self.servers.get_mut(&pane.socket)?;
-        let client = tmux::latest(&server.clients, session);
-        tmux::show(&mut server.asked, &pane, client, stopped);
-        if stopped {
-            let mut state = state::read(&path).unwrap_or_default();
+    /// Show the selected pane to the invoking client. Only a stopped
+    /// agent is marked seen; running and fresh, idle panes stay as they are.
+    pub fn visit(&mut self, pane: &Pane, session: &str, tty: Option<&str>, daemon: &mut Daemon) {
+        let stopped = self
+            .agents
+            .iter()
+            .find(|a| a.pane.id == pane.id && !a.running);
+        let Some(server) = self.servers.get_mut(&pane.socket) else {
+            return;
+        };
+        let client = match tty {
+            Some(tty) => server.clients.iter().find(|c| c.tty == tty),
+            None => tmux::latest(&server.clients, session),
+        };
+        let Some(client) = client else { return };
+        tmux::show(&mut server.asked, pane, Some(client), stopped.is_some());
+        if let Some(agent) = stopped {
+            let path = &agent.path;
+            let mut state = state::read(path).unwrap_or_default();
             end_toast(&state, daemon);
             state.remove("toast");
             state.insert("seen".into(), state::now().into());
-            state::write(&path, &state);
-            state::refresh_bar();
+            state::write(path, &state);
         }
         std::mem::take(&mut server.asked).finish();
-        Some(pane.title)
-    }
-
-    /// Forgets the agent in `pane`, at work or not.
-    pub fn forget(&self, pane: &str, daemon: &mut Daemon) {
-        let agent = self.agents.iter().find(|agent| agent.pane.id == pane);
-        if let Some(state) = agent.and_then(|agent| close(&agent.path, daemon)) {
-            state::publish(&state, true).finish();
-            state::refresh_bar();
-        }
     }
 }
 
 /// Which waiting agents `next` takes: all of them, pending first, or only
-/// the pending or only the seen ones, as their waybar modules do.
+/// the pending or only the seen ones.
 #[derive(Clone, Copy, PartialEq)]
 pub enum Which {
     Any,
@@ -412,7 +391,7 @@ pub fn next(asked: Option<Asked>, daemon: &mut Daemon, which: Which) -> Option<S
         Which::Pending => agent.seen.is_none(),
         Which::Seen => agent.seen.is_some(),
     };
-    let agent = found.waiting().into_iter().find(|agent| taken(&agent))?;
+    let agent = found.waiting().into_iter().find(taken)?;
     let (path, pane) = (agent.path.clone(), agent.pane.clone());
     let Some(hypr) = hypr else {
         die("notifi: no Hyprland to focus a window in");
@@ -427,7 +406,6 @@ pub fn next(asked: Option<Asked>, daemon: &mut Daemon, which: Which) -> Option<S
     state.remove("toast");
     state.insert("seen".into(), state::now().into());
     state::write(&path, &state);
-    state::refresh_bar();
     shown.finish();
     Some(pane.title)
 }
@@ -441,7 +419,12 @@ pub fn next_running(asked: Option<Asked>, daemon: &mut Daemon) -> Option<String>
     let asked = asked?;
     let hypr = hyprland::snapshot(); // while tmux answers
     let mut found = asked.finish(daemon);
-    let turn = |agent: &&Agent| (agent.visited.is_some(), agent.visited.unwrap_or(agent.since));
+    let turn = |agent: &&Agent| {
+        (
+            agent.visited.is_some(),
+            agent.visited.unwrap_or(agent.since),
+        )
+    };
     let mut running = found.running();
     running.sort_by(|a, b| turn(a).partial_cmp(&turn(b)).unwrap_or(Ordering::Equal));
     let agent = *running.first()?;
@@ -450,7 +433,6 @@ pub fn next_running(asked: Option<Asked>, daemon: &mut Daemon) -> Option<String>
         die("notifi: no Hyprland to focus a window in");
     };
     let shown = desktop::focus(&pane, &hypr, found.servers.get_mut(&pane.socket)?, false);
-    // The counts are as they were: waybar needs no telling.
     let mut state = state::read(&path).unwrap_or_default();
     state.insert("visited".into(), state::now().into());
     state::write(&path, &state);
@@ -468,10 +450,10 @@ pub fn next_here() {
         die("notifi: next --tmux is for a tmux key bind");
     };
     let mut daemon = Daemon::default();
-    let mut found = ask_on(&socket, true).finish(&mut daemon);
-    let first = found.stopped().first().map(|agent| agent.pane.id.clone());
+    let mut found = ask_on(&socket, false).finish(&mut daemon);
+    let first = found.stopped().first().map(|agent| agent.pane.clone());
     if let Some(pane) = first {
-        found.visit(&pane, &session, &mut daemon);
+        found.visit(&pane, &session, None, &mut daemon);
     } else if let Some(server) = found.servers.get_mut(&socket) {
         if let Some(client) = tmux::latest(&server.clients, &session) {
             tmux::say(&mut server.asked, client, NONE_WAITING);
@@ -492,67 +474,4 @@ pub fn go() -> Option<String> {
     drop(asked);
     daemon.act();
     None
-}
-
-/// Forgets the agent in the focused window, at work or not; returns the
-/// titles.
-///
-/// That is the agent in the active pane of the tmux window that the focused
-/// Hyprland window shows or, if that pane has none, every agent in that
-/// tmux window.
-pub fn dismiss_focused() -> Vec<String> {
-    let Some(asked) = ask(false) else {
-        return Vec::new();
-    };
-    let Some(hypr) = hyprland::snapshot() else {
-        die("notifi: no Hyprland to find the focused window in");
-    };
-    let mut daemon = Daemon::default();
-    let found = asked.finish(&mut daemon);
-
-    let mut shown = Vec::new();
-    for (socket, server) in &found.servers {
-        if found
-            .agents
-            .iter()
-            .all(|agent| agent.pane.socket != *socket)
-        {
-            continue;
-        }
-        for attached in desktop::attached(&hypr, &server.clients) {
-            let focused = |window: &&hyprland::Window| window.history == 0 && hypr.shows(window);
-            if attached.windows.iter().any(focused) {
-                shown.push((attached.client, socket));
-            }
-        }
-    }
-    // A single-instance Ghostty has every client in one process, so several
-    // may match the focused window: take the one used last.
-    let latest = shown
-        .into_iter()
-        .min_by_key(|(client, _)| Reverse(client.activity));
-    let Some((client, socket)) = latest else {
-        return Vec::new();
-    };
-    let mut here: Vec<&Agent> = found.agents.iter().collect();
-    here.retain(|agent| {
-        agent.pane.socket == *socket
-            && agent.pane.session_id == client.session_id
-            && agent.pane.window_id == client.window_id
-    });
-    if here.iter().any(|agent| agent.pane.id == client.pane_id) {
-        here.retain(|agent| agent.pane.id == client.pane_id);
-    }
-    let mut closed = false;
-    for agent in &here {
-        if let Some(state) = close(&agent.path, &mut daemon) {
-            // Not waited for: this is a key, and nothing follows it.
-            drop(state::publish(&state, true));
-            closed = true;
-        }
-    }
-    if closed {
-        state::refresh_bar();
-    }
-    here.iter().map(|agent| agent.pane.title.clone()).collect()
 }

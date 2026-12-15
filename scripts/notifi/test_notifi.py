@@ -3,10 +3,9 @@
 
 Builds notifi first. Everything external is a disposable tmux server on a
 private socket, with real attached clients in a pty, a stub on PATH or, for
-Hyprland and the session bus, a socket answered from here; this process
-stands in for waybar. So there are no real notifications, Hyprland
-dispatches, terminals, bus calls or signals to waybar, and no running server
-is touched.
+Hyprland and the session bus, a socket answered from here. So there are no
+real notifications, Hyprland dispatches, terminals or bus calls, and no
+running server is touched.
 """
 
 import json
@@ -30,9 +29,6 @@ ROOT = Path(tempfile.mkdtemp(prefix="notifi-test-"))
 BIN, LOGS, STATE = ROOT / "bin", ROOT / "logs", ROOT / "run" / "notifi"
 # Where notifi looks for Hyprland instances: one directory each.
 HYPR = ROOT / "run" / "hypr"
-# notifi signals the bar it finds by this name, which this process takes.
-BAR = f"bar-{os.getpid()}"
-BAR_SIGNAL = signal.SIGRTMIN + 8
 
 STUBS = {
     # Prints an id, then either the chosen action or nothing until killed.
@@ -63,8 +59,8 @@ def base_env() -> dict[str, str]:
     return env | {
         "PATH": f"{BIN}:{os.environ['PATH']}",
         "TERM": "xterm-256color",
+        "HOME": str(ROOT),
         "NOTIFI_TEST_DIR": str(LOGS),
-        "NOTIFI_BAR": BAR,
         "XDG_RUNTIME_DIR": str(ROOT / "run"),
         "DBUS_SESSION_BUS_ADDRESS": f"unix:path={ROOT / 'bus'}",
     }
@@ -124,7 +120,7 @@ def notifi(
 ) -> str:
     """Runs notifi as an agent in the server's first pane would.
 
-    Without a server it runs outside tmux, as a key bind or waybar would.
+    Without a server it runs outside tmux, as a desktop key bind would.
     The timeout also checks that `show` returns while its notification is
     still up, without holding the caller's pipes open.
     """
@@ -153,7 +149,9 @@ def until(condition, timeout: float = 3) -> None:
         time.sleep(0.02)
 
 
-def attach(session: str, server: Server | None = None) -> int:
+def attach(
+    session: str, server: Server | None = None, stdout=subprocess.DEVNULL
+) -> int:
     """Attaches a real tmux client, standing in for a Ghostty window.
 
     To the local server, unless another is given. Its terminal has focus,
@@ -165,7 +163,7 @@ def attach(session: str, server: Server | None = None) -> int:
         ["script", "-qfc", command, "/dev/null"],
         env=base_env(),
         stdin=subprocess.PIPE,
-        stdout=subprocess.DEVNULL,
+        stdout=stdout,
         stderr=subprocess.DEVNULL,
     )
     clients.append(client)
@@ -187,7 +185,7 @@ def blur(server: Server) -> None:
 
 
 def marks(server: Server) -> dict[str, str]:
-    """What each pane of a server says its agent is, for tmux's status line."""
+    """What each pane of a server says its agent is, for tmux's tree."""
     panes = tmux(server, "list-panes", "-a", "-F", "#{pane_id}=#{@notifi}")
     said = (pane.partition("=") for pane in panes.split("\n"))
     return {pane: mark for pane, _, mark in said if mark}
@@ -353,18 +351,6 @@ def bus_calls(method: str) -> list[str]:
     return [call for call in bus_log if call.startswith(method)]
 
 
-# A byte for each signal this process gets, written by Python itself.
-signals, signalled = os.pipe()
-
-
-def bar_refreshes() -> int:
-    """How often notifi has signalled the bar since this was last asked."""
-    try:
-        return os.read(signals, 4096).count(BAR_SIGNAL)
-    except BlockingIOError:
-        return 0
-
-
 def read(name: str) -> str:
     return (LOGS / name).read_text() if (LOGS / name).exists() else ""
 
@@ -389,28 +375,6 @@ def close_notifications() -> None:
         with suppress(OSError):
             os.kill(pid, signal.SIGTERM)
     until(lambda: not showing())
-
-
-def module(state: str) -> tuple[int, str]:
-    """One of waybar's agent modules: its count and its tooltip."""
-    shown = json.loads(notifi(None, state, "--waybar"))
-    if shown["text"] == "0":
-        none = {"text": "0", "class": "none"}
-        assert shown == none | {"tooltip": f"No agent {state}"}, shown
-        return 0, ""
-    assert shown["class"] == state, shown
-    return int(shown["text"]), shown["tooltip"]
-
-
-def bar() -> tuple[int, int]:
-    """How many agents waybar shows as pending and as seen."""
-    return module("pending")[0], module("seen")[0]
-
-
-def working() -> tuple[str, str] | None:
-    """What waybar shows of the agents at work: the count and the tooltip."""
-    count, tooltip = module("running")
-    return (str(count), tooltip) if count else None
 
 
 TRANSCRIPT = ROOT / "transcript.jsonl"
@@ -468,11 +432,8 @@ def setUpModule() -> None:
     )
     for directory in (BIN, LOGS, HYPR / "live", HYPR / "stale"):
         directory.mkdir(parents=True)
-    Path("/proc/self/comm").write_text(BAR)
-    for end in (signals, signalled):
-        os.set_blocking(end, False)
-    signal.signal(BAR_SIGNAL, lambda *_: None)
-    signal.set_wakeup_fd(signalled)
+    (ROOT / ".local/bin").mkdir(parents=True)
+    (ROOT / ".local/bin/notifi").symlink_to(NOTIFI)
     bus = socket.socket(socket.AF_UNIX)
     bus.bind(str(ROOT / "bus"))
     bus.listen()
@@ -530,7 +491,6 @@ class NotifiTest(unittest.TestCase):
         TRANSCRIPT.unlink(missing_ok=True)
         daemon.update(owner=None, displayed=0)
         bus_log.clear()
-        bar_refreshes()
 
     def test_local_server_allows_delivery_despite_stale_ssh_variables(self):
         outcome = notifi(
@@ -578,7 +538,9 @@ class NotifiTest(unittest.TestCase):
         self.assertEqual(marks(self.remote), {pane: "pending"})
         blur(self.remote)
         self.assertEqual(notifi(self.remote, "show", "-v"), "kept")
-        self.assertEqual(bar(), (1, 0))
+        self.assertEqual(
+            notifi(None, "pending"), "test:0\tTask Finished\tpending"
+        )
 
         self.assertEqual(deliveries(), [])
         self.assertEqual(notifi(self.remote, "status"), "blocked")
@@ -626,12 +588,14 @@ class NotifiTest(unittest.TestCase):
 
     def test_focus_aware_events_are_skipped_while_the_window_is_on_screen(self):
         hyprland(attach("test"))
-        for event in ("finished", "attention"):
+        for event, body in (
+            ("finished", "Task Finished"),
+            ("attention", "Needs Input"),
+        ):
             outcome = notifi(self.local, "show", "--event", event, "-v")
             self.assertEqual(outcome, "visible")
             # It stopped in view: nothing to go to, but it still waits.
-            self.assertEqual(bar(), (0, 1))
-            self.assertGreaterEqual(bar_refreshes(), 1)
+            self.assertEqual(notifi(None, "seen"), f"test:0\t{body}")
         self.assertEqual(deliveries(), [])
         self.assertEqual(notifi(None, "pending"), "test:0\tNeeds Input\tseen")
         notifi(self.local, "show", "--event", "error")
@@ -723,19 +687,16 @@ class NotifiTest(unittest.TestCase):
     def test_closing_the_notification_leaves_the_agent_pending(self):
         notifi(self.local, "show", "--event", "attention")
         self.assertEqual(notifi(None, "pending"), "")
-        self.assertEqual(bar_refreshes(), 0)
         close_notifications()
         self.assertEqual(
             notifi(None, "pending"), "test:0\tNeeds Input\tpending"
         )
-        self.assertEqual(bar(), (1, 0))
-        self.assertEqual(bar_refreshes(), 1)
+        self.assertEqual(notifi(None, "seen"), "")
 
         notifi(self.local, "dismiss")
         self.assertEqual(records(), [])
-        self.assertEqual(bar(), (0, 0))
+        self.assertEqual(notifi(None, "pending"), "")
         self.assertEqual(bus_calls("CloseNotification"), [])
-        self.assertEqual(bar_refreshes(), 1)
 
     def test_a_new_notification_ends_the_pending_state(self):
         notifi(self.local, "show")
@@ -776,10 +737,10 @@ class NotifiTest(unittest.TestCase):
         notifi(self.local, "show", "--event", "error", TMUX_PANE=other)
         notifi(self.local, "show")
         close_notifications()
-        self.assertEqual(
-            notifi(None, "pending"),
-            "other:0\tTask Failed\tpending\ntest:0\tTask Finished\tpending",
+        waiting = (
+            "other:0\tTask Failed\tpending\ntest:0\tTask Finished\tpending"
         )
+        self.assertEqual(notifi(None, "pending"), waiting)
 
         # Nowhere to focus: it fails and forgets nothing.
         done = subprocess.run(
@@ -790,7 +751,7 @@ class NotifiTest(unittest.TestCase):
         )
         self.assertEqual(done.returncode, 1)
         self.assertIn("Hyprland", done.stderr)
-        self.assertEqual(bar(), (2, 0))
+        self.assertEqual(notifi(None, "pending"), waiting)
 
         hyprland(attach("test"))
         self.assertEqual(notifi(None, "next"), "other:0")
@@ -802,20 +763,31 @@ class NotifiTest(unittest.TestCase):
             notifi(None, "pending"),
             "test:0\tTask Finished\tpending\nother:0\tTask Failed\tseen",
         )
-        self.assertEqual(bar(), (1, 1))
-        self.assertEqual(module("pending"), (1, "test:0\tTask Finished"))
-        self.assertEqual(module("seen"), (1, "other:0\tTask Failed"))
         self.assertEqual(notifi(None, "seen"), "other:0\tTask Failed")
         self.assertEqual(notifi(None, "next"), "test:0")
         self.assertEqual(client_sessions(), "test")
-        self.assertEqual(bar(), (0, 2))
+        self.assertEqual(
+            notifi(None, "seen"), "other:0\tTask Failed\ntest:0\tTask Finished"
+        )
 
         # Both were gone to: it keeps going round them.
         for title in ("other:0", "test:0", "other:0"):
             self.assertEqual(notifi(None, "next"), title)
-        # Only the agent's own dismiss, or the user's, ends it.
         notifi(self.local, "dismiss", TMUX_PANE=other)
         self.assertEqual(notifi(None, "pending"), "test:0\tTask Finished\tseen")
+
+    def test_next_can_take_only_pending_or_only_seen_agents(self):
+        notifi(self.local, "show", TMUX_PANE=pane_of(self.local, "other:"))
+        notifi(self.local, "show")
+        close_notifications()
+        hyprland(attach("test"))
+        self.assertEqual(notifi(None, "next", "--seen"), "")
+        self.assertEqual(notifi(None, "next", "--pending"), "other:0")
+        self.assertEqual(notifi(None, "next", "--seen"), "other:0")
+        self.assertEqual(notifi(None, "next", "--pending"), "test:0")
+        self.assertEqual(notifi(None, "next", "--pending"), "")
+        self.assertEqual(notifi(None, "next", "--seen"), "other:0")
+        self.assertEqual(notifi(None, "next", "--seen"), "test:0")
 
     def test_go_runs_the_action_on_screen_or_else_goes_to_the_next(self):
         notifi(self.local, "show")
@@ -827,7 +799,9 @@ class NotifiTest(unittest.TestCase):
             bus_calls("NotificationAction"), ["NotificationAction 0"]
         )
         self.assertEqual(read("dispatch.log"), "")
-        self.assertEqual(bar(), (1, 0))
+        self.assertEqual(
+            notifi(None, "pending"), "test:0\tTask Finished\tpending"
+        )
 
         daemon["displayed"] = 0
         self.assertEqual(notifi(None, "go"), "test:0")
@@ -837,12 +811,12 @@ class NotifiTest(unittest.TestCase):
         nowhere = f"unix:path={ROOT / 'none'}"
         out = notifi(None, "go", DBUS_SESSION_BUS_ADDRESS=nowhere)
         self.assertEqual(out, "test:0")
-        self.assertEqual(bar(), (0, 1))
+        self.assertEqual(notifi(None, "seen"), "test:0\tTask Finished")
 
     def test_the_focus_action_leaves_the_agent_seen(self):
         hyprland(attach("other"))
         notifi(self.local, "show", NOTIFI_TEST_ACTION="focus")
-        until(lambda: bar() == (0, 1))
+        until(lambda: notifi(None, "seen") == "test:0\tTask Finished")
         self.assertEqual(client_sessions(), "test")
 
         # So does one whose notification expires.
@@ -852,48 +826,14 @@ class NotifiTest(unittest.TestCase):
         )
         until(lambda: notifi(None, "pending") == "test:0\tTask Aborted\tseen")
 
-    def test_dismiss_focused_forgets_the_agent_in_the_focused_window(self):
-        tmux(self.local, "split-window", "-d", "-t", "test:0", "/bin/sh")
-        beside = pane_of(self.local, "test:0.1")
-        self.addCleanup(tmux, self.local, "kill-pane", "-t", beside)
-        other = pane_of(self.local, "other:")
-        for pane in (self.local.pane_id, beside, other):
-            notifi(self.local, "show", "--event", "error", TMUX_PANE=pane)
-        close_notifications()
-        self.assertEqual(bar(), (3, 0))
-        hyprland(None)  # no window at all
-        self.assertEqual(notifi(None, "dismiss", "--focused"), "")
-
-        # Its active pane, when that has an agent.
-        client = attach("test")
-        hyprland(client, workspace=2)  # focused last, but not on screen
-        self.assertEqual(notifi(None, "dismiss", "--focused"), "")
-        hyprland(client)
-        self.assertEqual(notifi(None, "dismiss", "--focused"), "test:0")
-        self.assertEqual(
-            sorted(record["pane"] for record in records()),
-            sorted([beside, other]),
-        )
-        # Otherwise every agent in that tmux window, whatever its state.
-        notifi(self.local, "show", "--event", "error")
-        notifi(self.local, "dismiss")
-        notifi(self.local, "show", "--event", "error", TMUX_PANE=beside)
-        self.assertEqual(notifi(None, "dismiss", "--focused"), "test:0")
-        self.assertEqual(showing(), [])
-        self.assertEqual([record["pane"] for record in records()], [other])
-        self.assertEqual(notifi(None, "dismiss", "--focused"), "")
-
     def test_an_agent_that_starts_is_running_until_it_stops(self):
         notifi(self.local, "show", "--event", "attention")
         (pid,) = showing()
         notifi(self.local, "start", "--app", "pi")  # answered
         self.assertFalse(alive(pid))
         self.assertEqual(notifi(None, "running"), "test:0\t<1m")
-        self.assertEqual(working(), ("1", "test:0\t&lt;1m"))
-        self.assertEqual(bar_refreshes(), 1)
         # Nothing to go to, and it is not waiting.
         self.assertEqual(notifi(None, "pending"), "")
-        self.assertEqual(bar(), (0, 0))
         hyprland(attach("other"))
         self.assertEqual(notifi(None, "next"), "")
         self.assertEqual(client_sessions(), "other")
@@ -904,22 +844,24 @@ class NotifiTest(unittest.TestCase):
         record.write_text(
             json.dumps(earlier | {"since": earlier["since"] - 3900})
         )
-        notifi(self.local, "start", TMUX_PANE=pane_of(self.local, "other:"))
-        self.assertEqual(working(), ("2", "test:0\t1h05m\nother:0\t&lt;1m"))
+        other = pane_of(self.local, "other:")
+        notifi(self.local, "start", TMUX_PANE=other)
+        self.assertEqual(notifi(None, "running"), "test:0\t1h05m\nother:0\t<1m")
 
         notifi(self.local, "show")
         self.assertEqual(notifi(None, "running"), "other:0\t<1m")
         close_notifications()
-        self.assertEqual(bar(), (1, 0))
+        self.assertEqual(
+            notifi(None, "pending"), "test:0\tTask Finished\tpending"
+        )
         notifi(self.local, "start")
-        self.assertEqual(bar(), (0, 0))
+        self.assertEqual(notifi(None, "pending"), "")
         notifi(self.local, "dismiss")  # it exited
         self.assertEqual(notifi(None, "running"), "other:0\t<1m")
 
-        # Super+X forgets one at work too.
-        self.assertEqual(notifi(None, "dismiss", "--focused"), "other:0")
+        notifi(self.local, "dismiss", TMUX_PANE=other)
         self.assertEqual(records(), [])
-        self.assertIsNone(working())
+        self.assertEqual(notifi(None, "running"), "")
 
     def test_next_running_goes_round_the_agents_at_work(self):
         hyprland(attach("test"))
@@ -932,7 +874,6 @@ class NotifiTest(unittest.TestCase):
         notifi(self.local, "start", TMUX_PANE=other)
         notifi(self.local, "show", "--event", "error", TMUX_PANE=other)
         notifi(self.local, "start", TMUX_PANE=other)
-        bar_refreshes()  # counted from here
 
         # The one at work longest first, then round them; they stay running.
         for title, session in (
@@ -944,7 +885,6 @@ class NotifiTest(unittest.TestCase):
             self.assertEqual(client_sessions(), session)
         self.assertEqual(notifi(None, "running"), "test:0\t1m\nother:0\t<1m")
         self.assertEqual(set(marks(self.local).values()), {"running"})
-        self.assertEqual(bar_refreshes(), 0)
         # Stopped, it is no longer among them.
         notifi(self.local, "show", TMUX_PANE=other)
         self.assertEqual(notifi(None, "next", "--running"), "test:0")
@@ -953,12 +893,11 @@ class NotifiTest(unittest.TestCase):
     def test_start_records_wherever_there_is_a_pane(self):
         notifi(None, "start", "--app", "claude")
         self.assertEqual(records(), [])
-        self.assertEqual(bar_refreshes(), 0)
         # With no desktop to notify, too.
         notifi(self.remote, "start")
         tmux(self.local, "set-option", "-s", "@notifi-desktop", "off")
         notifi(self.local, "start")
-        self.assertEqual(working()[0], "2")
+        self.assertEqual(notifi(None, "running"), "test:0\t<1m\ntest:0\t<1m")
         self.assertEqual(marks(self.remote), {self.remote.pane_id: "running"})
         self.assertEqual(marks(self.local), {self.local.pane_id: "running"})
         notifi(self.remote, "dismiss")
@@ -981,7 +920,6 @@ class NotifiTest(unittest.TestCase):
         (record,) = records()
         notifi(self.local, "start", "--hook", stdin=after_tool)
         self.assertEqual(records(), [record])  # at work already
-        self.assertEqual(bar_refreshes(), 1)
 
         # It asked, was answered, and went on.
         notifi(self.local, "show", "--event", "attention")
@@ -1014,11 +952,9 @@ class NotifiTest(unittest.TestCase):
             {"type": "api-request"},
         )
         self.assertEqual(notifi(None, "running"), "test:0\t<1m")
-        self.assertEqual(bar_refreshes(), 1)
 
         transcribe(said("user", INTERRUPTED), {"type": "system"})
-        self.assertIsNone(working())
-        self.assertEqual(bar_refreshes(), 1)
+        self.assertEqual(notifi(None, "running"), "")
         self.assertEqual(notifi(None, "pending"), "test:0\tTask Aborted\tseen")
         self.assertEqual(deliveries(), [])
 
@@ -1026,7 +962,7 @@ class NotifiTest(unittest.TestCase):
         notifi(self.local, "start", "--hook", stdin=hook("UserPromptSubmit"))
         transcribe(said("user", "x" * 100_000), *TOOL_INTERRUPTED)
         self.assertEqual(notifi(None, "running"), "")
-        self.assertEqual(bar(), (0, 1))
+        self.assertEqual(notifi(None, "seen"), "test:0\tTask Aborted")
 
         # Without a transcript it runs until it says otherwise.
         notifi(self.local, "start")
@@ -1039,7 +975,10 @@ class NotifiTest(unittest.TestCase):
         notifi(self.local, "show", TMUX_PANE=doomed)
         notifi(self.local, "show", "--event", "attention")
         close_notifications()
-        self.assertEqual(bar(), (2, 0))
+        self.assertEqual(
+            notifi(None, "pending"),
+            "test:1\tTask Finished\tpending\ntest:0\tNeeds Input\tpending",
+        )
         tmux(self.local, "kill-window", "-t", "test:1")  # no dismiss
         self.assertEqual(
             notifi(None, "pending"), "test:0\tNeeds Input\tpending"
@@ -1058,15 +997,17 @@ class NotifiTest(unittest.TestCase):
         daemon["owner"] = ":1.5"
         notifi(self.local, "show")
         (pid,) = showing()
-        self.assertEqual(bar(), (0, 0))
+        self.assertEqual(notifi(None, "pending"), "")
         daemon["owner"] = ":1.6"  # dunst restarted
-        self.assertEqual(bar(), (1, 0))
+        self.assertEqual(
+            notifi(None, "pending"), "test:0\tTask Finished\tpending"
+        )
 
         hyprland(attach("other"))
         self.assertEqual(notifi(None, "next"), "test:0")
         until(lambda: not alive(pid))  # the notify-send left behind
         self.assertEqual(bus_calls("CloseNotification"), [])
-        self.assertEqual(bar(), (0, 1))
+        self.assertEqual(notifi(None, "seen"), "test:0\tTask Finished")
 
     def test_each_pane_says_what_its_agent_is(self):
         pane = self.local.pane_id
@@ -1090,11 +1031,10 @@ class NotifiTest(unittest.TestCase):
         notifi(self.local, "start", "--hook", stdin=hook("UserPromptSubmit"))
         transcribe(said("user", INTERRUPTED))
         self.assertEqual(marks(self.local), {pane: "running"})
-        self.assertEqual(bar(), (0, 1))
+        self.assertEqual(notifi(None, "seen"), "test:0\tTask Aborted")
         self.assertEqual(marks(self.local), {pane: "seen"})
-        # Super+X does not wait for tmux to be told.
-        self.assertEqual(notifi(None, "dismiss", "--focused"), "test:0")
-        until(lambda: marks(self.local) == {})
+        notifi(self.local, "dismiss")
+        self.assertEqual(marks(self.local), {})
 
         # A notification that failed leaves nothing, on the pane either.
         failing = ROOT / "failing"
@@ -1127,7 +1067,6 @@ class NotifiTest(unittest.TestCase):
         # Another server's agent is not for this one's key.
         notifi(self.local, "show", "--event", "error")
         close_notifications()
-        bar_refreshes()
 
         attach("test", self.remote)
         # As a key bind runs it: with the session of the client, and
@@ -1141,14 +1080,17 @@ class NotifiTest(unittest.TestCase):
         )
         self.assertEqual(marks(self.remote)[other], "seen")
         self.assertEqual(marks(self.remote)[pane], "pending")
-        self.assertEqual(bar_refreshes(), 1)
         notifi(self.remote, "next", "--tmux")
         self.assertEqual(client_sessions(self.remote), "test")
         # Round the seen ones, and never to the one at work.
         for session in ("other", "test", "other"):
             notifi(self.remote, "next", "--tmux")
             self.assertEqual(client_sessions(self.remote), session)
-        self.assertEqual(bar(), (1, 2))
+        self.assertEqual(
+            notifi(None, "pending"),
+            "test:0\tTask Failed\tpending\ntest:0\tTask Finished\tseen\n"
+            "other:0\tTask Failed\tseen",
+        )
         self.assertEqual(notifi(None, "running"), "other:0\t<1m")
         self.assertEqual(read("dispatch.log"), "")
         self.assertEqual(read("ghostty.log"), "")
@@ -1159,7 +1101,9 @@ class NotifiTest(unittest.TestCase):
         self.assertEqual(notifi(self.remote, "next", "--tmux"), "")
         self.assertEqual(client_sessions(self.remote), "other")
         self.assertIn("No agent waiting", tmux(self.remote, "show-messages"))
-        self.assertEqual(bar(), (1, 0))
+        self.assertEqual(
+            notifi(None, "pending"), "test:0\tTask Failed\tpending"
+        )
 
     def test_next_in_tmux_takes_an_agent_from_its_notification(self):
         notifi(self.local, "show")
@@ -1169,7 +1113,7 @@ class NotifiTest(unittest.TestCase):
         self.assertEqual(client_sessions(), "test")
         until(lambda: not alive(sender))
         self.assertEqual(showing(), [])
-        self.assertEqual(bar(), (0, 1))
+        self.assertEqual(notifi(None, "seen"), "test:0\tTask Finished")
         self.assertEqual(read("dispatch.log"), "")
 
     def key(self, session: str) -> str:
@@ -1184,121 +1128,176 @@ class NotifiTest(unittest.TestCase):
         )
         return f"{self.local.socket},{self.local.pid},{number.lstrip('$')}"
 
-    def pick(self, session: str = "test") -> tuple[str, callable]:
-        """Opens the list in a window of the remote server, as its popup
-        would; returns its pane and what reads its screen."""
-        fields = ["-P", "-F", "#{pane_id}"]
-        command = f"exec '{NOTIFI}' pick"
-        pane = tmux(
-            self.remote,
-            "new-window",
-            "-d",
-            *fields,
-            "-t",
-            f"{session}:",
-            command,
+    def test_native_tree_filters_and_visits_only_the_chosen_agent(self):
+        server = self.remote
+        # Load just the real agent bindings, not desktop hooks or user settings.
+        repo = CRATE.parents[1]
+        tmux(server, "source-file", str(repo / "tmux/agents.conf"))
+        palette = (repo / "theme/templates/tmux/colors.conf").read_text()
+        config = [line for line in palette.splitlines() if "@agent-" in line]
+        config = "\n".join(config) + "\n"
+        for color in ("fg_muted", "warning", "fg_dim", "fg_max"):
+            config = config.replace("{{" + color + "}}", "red")
+        path = ROOT / "tree.conf"
+        path.write_text(config)
+        tmux(server, "source-file", str(path))
+        tmux(server, "new-session", "-ds", "work", "/bin/sh")
+        self.addCleanup(tmux, server, "kill-session", "-t", "work")
+        # A shell is active in the window, not either agent.
+        for _ in range(2):
+            tmux(server, "split-window", "-d", "-t", "work:0", "/bin/sh")
+        pending = pane_of(server, "work:0.1")
+        running = pane_of(server, "work:0.2")
+        notifi(server, "show", "--app", "pi", TMUX_PANE=pending)
+        notifi(server, "start", "--app", "claude", TMUX_PANE=running)
+        notifi(self.local, "start")
+        output = LOGS / "client"
+        with output.open("wb") as stream:
+            attach("test", server, stdout=stream)
+
+        def keys(*keys):
+            tmux(server, "send-keys", "-K", *keys)
+
+        def table():
+            return tmux(server, "list-clients", "-F", "#{client_key_table}")
+
+        def tree(*binding):
+            if binding:
+                keys(*binding)
+            until(lambda: table() == "agents")
+            # Changing key tables can redraw the old view before the new
+            # tree opens. Ask the client for a fresh frame once it's ready.
+            before = output.stat().st_size
+            tmux(server, "refresh-client")
+            screen = lambda: output.read_bytes()[before:].decode(
+                errors="ignore"
+            )
+            until(lambda: "view: preview" in screen())
+            return screen().split("view: preview")[0]
+
+        def borders():
+            return set(
+                tmux(
+                    server, "list-panes", "-a", "-F", "#{pane-border-status}"
+                ).split()
+            )
+
+        def close():
+            keys("q")
+            until(lambda: table() == "root")
+            self.assertFalse(tmux(server, "list-panes", "-F", "#{pane_mode}"))
+            until(lambda: borders() == {"off"})
+
+        keys("C-b", "S")
+        until(lambda: "No seen agents" in tmux(server, "show-messages"))
+        screen = tree("C-b", "g")
+        # The views head the tree once, in the pane's top border.
+        self.assertEqual(screen.count("[All]"), 1)
+        self.assertEqual(borders(), {"off", "top"})
+        self.assertIn("Running   Pending   Seen", screen)
+        self.assertIn("work", screen)
+        self.assertIn("󰂞", screen)
+        self.assertIn("󰒓", screen)
+        self.assertNotIn("(2)", screen)  # no shell-only session
+        keys("j", "r", "/", "A", "R", "P", "S")
+        until(lambda: "(search) ARPS" in output.read_text(errors="ignore"))
+        keys("Enter")
+        keys("/", "c")
+        until(lambda: "(search) c" in output.read_text(errors="ignore"))
+        keys("Escape")
+        # The switch itself must redraw the views, without the explicit
+        # refresh that tree() uses to inspect the rows.
+        before = output.stat().st_size
+        keys("R")
+        until(lambda: b"[Running]" in output.read_bytes()[before:])
+        screen = tree()
+        self.assertIn("claude", screen)
+        self.assertNotIn("󰂞", screen)
+        # Empty view: report it but keep the running tree usable.
+        before = output.stat().st_size
+        keys("S")
+        until(lambda: b"No seen agents" in output.read_bytes()[before:])
+        self.assertIn("[Running]", tree())
+        screen = tree("c")
+        self.assertIn("[All]", screen)
+        self.assertIn("󰒓", screen)
+        self.assertIn("󰂞", screen)
+        self.assertNotIn("(2)", screen)
+        screen = tree("P")
+        self.assertIn("[Pending]", screen)
+        self.assertIn("pi", screen)
+        self.assertNotIn("claude", screen)
+        self.assertEqual(marks(server)[pending], "pending")
+        keys("1")
+        until(lambda: marks(server).get(pending) == "seen")
+        self.assertEqual(client_sessions(server), "work")
+        self.assertEqual(pane_of(server, "work:"), pending)
+        self.assertEqual(marks(server)[running], "running")
+        self.assertEqual(table(), "root")
+        until(lambda: borders() == {"off"})  # left by a row shortcut
+        tree("C-b", "g")
+        screen = tree("S")
+        self.assertIn("[Seen]", screen)
+        self.assertIn("󱉲", screen)
+        self.assertNotIn("󰒓", screen)
+        self.assertIn("[All]", tree("A"))
+        close()
+
+        # The selected agent finishes during preview. Enter must still
+        # take that pane, even with a different seen agent in the window.
+        tree("C-b", "R")
+        notifi(server, "show", "--app", "claude", TMUX_PANE=running)
+        keys("1")
+        until(lambda: pane_of(server, "work:") == running)
+        self.assertEqual(marks(server)[running], "seen")
+
+        # Neither the ordinary trees nor the underlying shell uses these
+        # tables, even after leaving the agent tree by a row shortcut.
+        for binding in ("s", "w"):
+            keys("C-b", binding)
+            self.assertEqual(table(), "root")
+            keys("A", "R", "P", "S")
+            self.assertEqual(table(), "root")
+            close()
+        # A second client can close the tree without using our key table.
+        tree("C-b", "g")
+        tmux(server, "send-keys", "q")
+        keys("A", "R", "P", "S")
+        until(lambda: "ARPS" in tmux(server, "capture-pane", "-p"))
+        self.assertEqual(table(), "root")
+
+    def test_tree_detects_idle_harness_and_reconciles_interrupts(self):
+        server = self.remote
+        idle = BIN / "pi"
+        idle.symlink_to(shutil.which("sleep"))
+        tmux(server, "new-session", "-ds", "idle", str(idle), "60")
+        self.addCleanup(tmux, server, "kill-session", "-t", "idle")
+        attach("test", server)
+        until(
+            lambda: (
+                tmux(
+                    server,
+                    "display-message",
+                    "-p",
+                    "-t",
+                    "idle:",
+                    "#{pane_current_command}",
+                )
+                == "pi"
+            )
         )
-        return pane, lambda: tmux(self.remote, "capture-pane", "-p", "-t", pane)
-
-    @staticmethod
-    def listed(screen: str) -> list[str]:
-        """The list's lines, each with its words only."""
-        lines = screen.split("\n")
-        words = (" ".join(line.replace("▌", "").split()) for line in lines)
-        return [line for line in words if line]
-
-    def closed(self, pane: str) -> bool:
-        panes = tmux(self.remote, "list-panes", "-a", "-F", "#{pane_id}")
-        return pane not in panes.split("\n")
-
-    def test_pick_lists_the_agents_of_its_server_to_go_to_or_forget(self):
-        tmux(self.remote, "new-session", "-d", "-s", "other", "/bin/sh")
-        self.addCleanup(tmux, self.remote, "kill-session", "-t", "other")
-        other = pane_of(self.remote, "other:")
-        tmux(self.remote, "new-window", "-d", "-t", "other:", "/bin/sh")
-        third = pane_of(self.remote, "other:1")
-
-        # With none there is nothing to go to.
-        picker, screen = self.pick()
-        until(lambda: "No agents" in screen())
-        self.assertEqual(screen().split(), ["No", "agents"])
-        tmux(self.remote, "send-keys", "-t", picker, "Enter", "1", "x")
-        time.sleep(2.2)  # read again twice, with nothing pressed
-        self.assertFalse(self.closed(picker))
-        # It holds no lock, and reads the records again.
-        notifi(
-            self.remote,
-            "show",
-            "--event",
-            "error",
-            "--app",
-            "pi",
-            TMUX_PANE=other,
-        )
-        # By its session alone, the only agent there, with its harness.
-        until(lambda: "Task Failed" in screen())
+        notifi(server, "pick")
         self.assertEqual(
-            self.listed(screen()), ["pending", "1 other pi Task Failed <1m"]
+            tmux(server, "list-panes", "-F", "#{pane_mode}"), "tree-mode"
         )
-        tmux(self.remote, "send-keys", "-t", picker, "Escape")
-        until(lambda: self.closed(picker))
-
-        notifi(self.remote, "show", "--event", "aborted")
-        notifi(self.remote, "start", TMUX_PANE=third)
-        notifi(self.local, "show", "--event", "attention")  # not this server's
-        attach("test", self.remote)
-        picker, screen = self.pick()
-        # The pending one first, then the seen ones, then those at work.
-        # Their windows tell apart the two in one session, and a cross marks
-        # the one in the pane the client shows.
-        until(lambda: "other:1" in screen())
-        self.assertEqual(
-            self.listed(screen()),
-            ["pending", "1 other:0 pi Task Failed <1m"]
-            + ["seen", "2 ⸸ test agent Task Aborted <1m"]
-            + ["running", "3 other:1 agent Working <1m"],
-        )
-
-        # x forgets the selected one, the second here, and stays.
-        tmux(self.remote, "send-keys", "-t", picker, "k", "j", "j", "Up", "x")
-        until(lambda: "Task Aborted" not in screen())
-        self.assertEqual(
-            marks(self.remote), {other: "pending", third: "running"}
-        )
-        self.assertEqual(len(records()), 3)
-        # A number goes to that one; one at work stays at work.
-        tmux(self.remote, "send-keys", "-t", picker, "2")
-        until(lambda: self.closed(picker))
-        self.assertEqual(client_sessions(self.remote), "other")
-        window = tmux(
-            self.remote, "display-message", "-p", "-t", "other:", "#I"
-        )
-        self.assertEqual(window, "1")
-        self.assertEqual(
-            marks(self.remote), {other: "pending", third: "running"}
-        )
-
-        # Enter goes to the selected one, which is seen from then on.
-        picker, screen = self.pick("other")
-        until(lambda: "other:0" in screen())
-        # The client is over the one at work now.
-        self.assertIn("2 ⸸ other:1 agent Working", self.listed(screen())[-1])
-        tmux(self.remote, "send-keys", "-t", picker, "Enter")
-        until(lambda: self.closed(picker))
-        window = tmux(
-            self.remote, "display-message", "-p", "-t", "other:", "#I"
-        )
-        self.assertEqual(window, "0")
-        self.assertEqual(marks(self.remote), {other: "seen", third: "running"})
-        self.assertEqual(notifi(None, "seen"), "other:0\tTask Failed")
-
-        # q closes it and changes nothing.
-        picker, screen = self.pick()
-        until(lambda: "other:0" in screen())
-        tmux(self.remote, "send-keys", "-t", picker, "q")
-        until(lambda: self.closed(picker))
-        self.assertEqual(marks(self.remote), {other: "seen", third: "running"})
-        self.assertEqual(read("dispatch.log"), "")
+        tmux(server, "send-keys", "-K", "Enter")
+        until(lambda: client_sessions(server) == "idle")
+        self.assertEqual(marks(server), {})
+        notifi(server, "start", "--hook", stdin=hook("UserPromptSubmit"))
+        transcribe(said("user", INTERRUPTED))
+        notifi(server, "pick", "running")
+        self.assertEqual(marks(server), {server.pane_id: "seen"})
+        self.assertIn("No running agents", tmux(server, "show-messages"))
 
     def test_usage_errors_never_exit_with_status_2(self):
         # Claude Code treats exit status 2 from a hook as "block".
@@ -1309,10 +1308,12 @@ class NotifiTest(unittest.TestCase):
             ["show", "--event"],
             ["show", "--bogus"],
             ["show", "extra"],
-            ["next", "--waybar"],
-            ["pick", "--tmux"],
+            ["next", "--hook"],
             ["start", "--event", "error"],
             ["running", "--hook"],
+            ["pending", "--waybar"],
+            ["dismiss", "--focused"],
+            ["pick", "bogus"],
             ["seen", "--app", "pi"],
         ):
             done = subprocess.run(

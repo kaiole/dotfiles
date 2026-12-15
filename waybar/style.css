@@ -87,26 +87,9 @@ tooltip {
 #backlight,
 #custom-spotify,
 #custom-cava_mviz,
-#custom-running,
-#custom-pending,
-#custom-seen,
 #custom-tibi
 {
     padding: 5px 5px;
-}
-
-/* The agent modules sit close together. */
-#custom-running,
-#custom-pending,
-#custom-seen {
-    padding: 5px 2px;
-}
-
-/* An agent module with none: faint. */
-#custom-running.none,
-#custom-pending.none,
-#custom-seen.none {
-    color: @fg_faint;
 }
 
 /* tb session paused; the timer is frozen. */

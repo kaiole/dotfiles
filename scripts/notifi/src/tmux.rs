@@ -24,6 +24,8 @@ pub struct Pane {
     pub session_id: String,
     pub window_id: String,
     pub title: String,
+    /// Foreground harness, even before it has submitted a prompt.
+    pub command: String,
 }
 
 pub struct Client {
@@ -31,7 +33,6 @@ pub struct Client {
     pub tty: String,
     pub session_id: String,
     pub window_id: String,
-    /// The active pane of the window it shows.
     pub pane_id: String,
     pub activity: i64,
     /// Its terminal has focus, as far as the terminal tells tmux.
@@ -47,11 +48,28 @@ pub struct Server {
     pub asked: Running,
 }
 
-const PANE: &str = "P\t#{pane_id}\t#{pid}\t#{session_id}\t#{window_id}\t#S:#{window_index}";
+fn pane_format(browser: bool) -> String {
+    // Only the tree needs to look up every foreground process.
+    let command = if browser {
+        "#{pane_current_command}"
+    } else {
+        ""
+    };
+    [
+        "P",
+        "#{pane_id}",
+        "#{pid}",
+        "#{session_id}",
+        "#{window_id}",
+        command,
+        "#S:#{window_index}",
+    ]
+    .join("\t")
+}
 const CLIENT: &str = "C\t#{client_pid}\t#{client_tty}\t#{session_id}\
     \t#{window_id}\t#{pane_id}\t#{client_activity}\t#{client_flags}";
 /// The pane option that says what the pane's agent is: running, pending or
-/// seen. tmux.conf counts them in the status line, with nothing run.
+/// seen. choose-tree reads it for the status icon.
 const MARK: &str = "@notifi";
 /// The last line of an answer, which can then be read without waiting for
 /// tmux to exit.
@@ -133,8 +151,9 @@ fn ask(socket: &str, question: &[&str], stay: bool) -> Running {
 }
 
 /// Asks a server for every pane and client it has.
-pub fn survey(socket: &str, stay: bool) -> Running {
-    let panes = ["list-panes", "-a", "-F", PANE];
+pub fn survey(socket: &str, stay: bool, browser: bool) -> Running {
+    let format = pane_format(browser);
+    let panes = ["list-panes", "-a", "-F", &format];
     let clients = [";", "list-clients", "-F", CLIENT];
     ask(socket, &[&panes[..], &clients[..]].concat(), stay)
 }
@@ -216,7 +235,7 @@ pub fn say(asked: &mut Running, client: &Client, message: &str) {
     }
 }
 
-/// The panes and clients that a tmux answers with, in PANE and CLIENT.
+/// The panes and clients that a tmux answers with, in pane_format and CLIENT.
 pub fn read(socket: &str, mut asked: Running) -> Server {
     let listing = asked.answer(END).unwrap_or_default();
     let mut server = Server {
@@ -225,17 +244,18 @@ pub fn read(socket: &str, mut asked: Running) -> Server {
     };
     for line in listing.lines() {
         if let Some(pane) = line.strip_prefix("P\t") {
-            let fields: Vec<&str> = pane.splitn(5, '\t').collect();
+            let fields: Vec<&str> = pane.splitn(6, '\t').collect();
             // tmux answers for a dead pane too, with an empty id, session
             // and window.
-            if fields.len() == 5 && fields[..4].iter().all(|f| !f.is_empty()) {
+            if fields.len() == 6 && fields[..4].iter().all(|f| !f.is_empty()) {
                 let pane = Pane {
                     id: fields[0].into(),
                     socket: socket.into(),
                     server: fields[1].into(),
                     session_id: fields[2].into(),
                     window_id: fields[3].into(),
-                    title: fields[4].into(),
+                    title: fields[5].into(),
+                    command: fields[4].into(),
                 };
                 server.panes.insert(pane.id.clone(), pane);
             }
@@ -272,7 +292,7 @@ pub struct Look {
 /// the clients of its server.
 pub fn look(stay: bool) -> Option<Look> {
     let (socket, pane) = own()?;
-    let own = ["display-message", "-p", "-t", &pane, PANE];
+    let own = ["display-message", "-p", "-t", &pane, &pane_format(false)];
     let clients = [";", "list-clients", "-F", CLIENT];
     let asked = ask(&socket, &[&own[..], &clients[..]].concat(), stay);
     Some(Look {

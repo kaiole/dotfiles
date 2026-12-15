@@ -99,7 +99,7 @@ pub fn start(app: &str, hook: bool) {
         }
     }
     let _lock = state::lock();
-    let closed = agents::close(&path, &mut Daemon::default()).is_some();
+    let _ = agents::close(&path, &mut Daemon::default());
     // Outside tmux there is no pane to tell that it still runs in.
     if let Some(((socket, pane), server)) = tmux::own().zip(tmux::server()) {
         let mut state = State::new();
@@ -120,10 +120,7 @@ pub fn start(app: &str, hook: bool) {
         );
         state::write(&path, &state);
         state::publish(&state, false).finish();
-    } else if !closed {
-        return;
     }
-    state::refresh_bar();
 }
 
 /// Records that the agent in this pane stopped, and shows a notification;
@@ -161,9 +158,7 @@ pub fn show(app: &str, event: &'static Event, force: bool) -> String {
     let mut daemon = Daemon::default();
     // Whatever the agent was waiting with is stale: it has moved on, or the
     // user is looking at it. Nor is it at work any more.
-    if agents::close(&path, &mut daemon).is_some() {
-        state::refresh_bar();
-    }
+    let _ = agents::close(&path, &mut daemon);
     let now = state::now();
     let mut state = State::new();
     state.insert("app".into(), app.into());
@@ -188,7 +183,6 @@ pub fn show(app: &str, event: &'static Event, force: bool) -> String {
         }
         state::write(&path, &state);
         state::publish_by(asked, &state, false);
-        state::refresh_bar();
         return if visible { "visible" } else { "kept" }.into();
     }
     if let Some((pane, server)) = &own
@@ -200,7 +194,6 @@ pub fn show(app: &str, event: &'static Event, force: bool) -> String {
         state.insert("seen".into(), now.into());
         state::write(&path, &state);
         state::publish_by(asked, &state, false);
-        state::refresh_bar();
         return "visible".into();
     }
 
@@ -297,7 +290,6 @@ pub fn show(app: &str, event: &'static Event, force: bool) -> String {
         } else {
             let _ = fs::remove_file(&path);
         }
-        state::refresh_bar();
     }
     // notify-send had this end of its stderr until now.
     drop(stderr);

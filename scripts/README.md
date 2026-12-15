@@ -8,7 +8,7 @@ Standalone commands, one directory per tool.
 | `clang/` | `cfmt`, `tidy` |
 | `idea-archive/` | `idea-archive`: moves ideas in `~/vault/ideas/active` not edited for 30 days to `~/vault/ideas/archive`; run daily by `../systemd/idea-archive.timer` (Linux only) |
 | `media-clean/` | `media-clean`: deletes OBS recordings in `~/media/obs` older than seven days; run daily by `../systemd/media-clean.timer` (Linux only) |
-| `notifi/` | `notifi`: desktop notifications for coding agents (pi, Claude Code) with a Focus action back to their tmux pane, and waybar counts of the agents running, pending (notification closed unanswered) and seen; the same agents in tmux, as a list in a popup (`prefix a`), a key to the next one (`prefix y`) and counts in the status line; see [`notifi/README.md`](notifi/README.md) (Rust; the desktop part is Linux/Hyprland only, the tmux part also builds on macOS) |
+| `notifi/` | `notifi`: native tmux tree for pi and Claude Code (`prefix g` for all, `R/P/S` for running/pending/seen), next waiting agent (`prefix y`) and desktop notifications with a Focus action; see [notifi/README.md](notifi/README.md) (Rust; the desktop part is Linux/Hyprland only, the tmux part also builds on macOS) |
 | `pi-check/` | `pi-check`: check Pi offline after upgrades; `--live` adds a real model prompt and Exa search/fetch. See [Pi setup and checks](../pi/AGENTS.md#verify). |
 | `scratch/` | `scratch` (completion: `zsh/completions/_scratch`) |
 | `theme/` | `theme` (see `../theme/AGENTS.md`) |

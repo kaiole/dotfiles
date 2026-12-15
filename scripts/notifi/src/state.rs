@@ -2,7 +2,7 @@
 //! work (running) or what it is waiting with and, while its notification is
 //! up, how to close it. Without the notification a waiting agent is
 //! pending, or seen once the user went to it or if it stopped in view. The
-//! agent's tmux pane says the same in an option, for tmux's status line.
+//! agent's tmux pane says the same in an option, for tmux's tree.
 
 use std::env;
 use std::fs::{self, DirBuilder, File, OpenOptions};
@@ -16,11 +16,6 @@ use crate::run::{self, Running};
 use crate::{die, tmux};
 
 pub type State = Map<String, Value>;
-
-/// custom/running, custom/pending and custom/seen in waybar/config.jsonc
-/// count the agents again on SIGRTMIN+8.
-#[cfg(target_os = "linux")]
-const WAYBAR_SIGNAL: i32 = 8;
 
 pub fn directory() -> PathBuf {
     let runtime = env::var_os("XDG_RUNTIME_DIR")
@@ -139,39 +134,4 @@ pub fn sender(state: &State) -> Option<i32> {
     let started = toast.get("started")?.as_str()?;
     let same = pid > 0 && !started.is_empty() && run::start_time(pid).as_deref() == Some(started);
     same.then_some(pid)
-}
-
-/// Has waybar count the agents again. Only Linux has one; tmux's status
-/// line needs no telling, it reads the panes.
-///
-/// killall takes 3 ms to find waybar and reading /proc here takes 1, so
-/// the pids found are kept in a file and only checked from then on: for a
-/// second bar started while the first runs, remove the file.
-#[cfg(not(target_os = "linux"))]
-pub fn refresh_bar() {}
-
-#[cfg(target_os = "linux")]
-pub fn refresh_bar() {
-    let bar = env::var("NOTIFI_BAR").unwrap_or_else(|_| "waybar".into());
-    let is_bar = |pid: &i32| {
-        fs::read_to_string(format!("/proc/{pid}/comm")).is_ok_and(|name| name.trim_end() == bar)
-    };
-    // Never 0 or less, which kill takes for whole groups of processes.
-    let pids = |text: &str| -> Vec<i32> {
-        let pids = text.split_whitespace().filter_map(|pid| pid.parse().ok());
-        pids.filter(|pid| *pid > 1).collect()
-    };
-    let known = directory().join("bar");
-    let mut bars = pids(&fs::read_to_string(&known).unwrap_or_default());
-    if bars.is_empty() || !bars.iter().all(is_bar) {
-        let running = fs::read_dir("/proc").into_iter().flatten().flatten();
-        let names = running.map(|entry| entry.file_name().to_string_lossy().into_owned());
-        bars = pids(&names.collect::<Vec<_>>().join(" "));
-        bars.retain(is_bar);
-        let found: Vec<String> = bars.iter().map(i32::to_string).collect();
-        let _ = fs::write(&known, found.join(" "));
-    }
-    for pid in bars {
-        unsafe { libc::kill(pid, libc::SIGRTMIN() + WAYBAR_SIGNAL) };
-    }
 }
