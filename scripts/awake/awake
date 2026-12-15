@@ -4,7 +4,7 @@
 # connection that turned it on, and lasts until `awake` again or a reboot.
 #   awake                 toggle
 #   awake status          print on or off; exit 0 when on
-#   awake status --tmux   " ☕" when on, else nothing (tmux status-left)
+#   awake status --tmux   " 󰛐 " when on, else nothing (tmux status-left)
 #
 # Only sleep is blocked: the screen still blanks and locks on idle, and closing
 # the lid still suspends. Linux holds a logind block inhibitor, which
@@ -62,7 +62,7 @@ case $OSTYPE in
 esac
 
 if (( $# == 2 )) && [[ $1 == status && $2 == --tmux ]]; then
-  held && print -n -- " ☕"
+  held && print -n -- " 󰛐 "
   exit 0
 elif (( $# == 1 )) && [[ $1 == status ]]; then
   held && { print -- "awake: on"; exit 0; }
