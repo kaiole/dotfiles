@@ -32,9 +32,9 @@ Desktop bindings live in `hypr/config/keybindings.lua`.
 | **prefix y** | Jump to the next waiting agent in Super+Y's order |
 
 The first four open tmux's own `choose-tree`, like **prefix w**. While
-browsing, press **A** (all), **R** (running), **P** (pending) or **S**
+browsing, press **a** (all), **r** (running), **p** (pending) or **s**
 (seen) without the prefix to switch views. **c** resets to all agents,
-just like **A**. A header above the tree names the views, the active one
+just like **a**. A header above the tree names the views, the active one
 bracketed; it is the pane's top border, gone when the tree closes. Each switch opens a fresh tree; with no matches a message
 appears and both
 the tree and its highlighted view stay as they were.

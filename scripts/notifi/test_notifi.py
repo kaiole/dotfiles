@@ -1199,8 +1199,8 @@ class NotifiTest(unittest.TestCase):
         self.assertIn("󰂞", screen)
         self.assertIn("󰒓", screen)
         self.assertNotIn("(2)", screen)  # no shell-only session
-        keys("j", "r", "/", "A", "R", "P", "S")
-        until(lambda: "(search) ARPS" in output.read_text(errors="ignore"))
+        keys("j", "/", "a", "r", "p", "s")
+        until(lambda: "(search) arps" in output.read_text(errors="ignore"))
         keys("Enter")
         keys("/", "c")
         until(lambda: "(search) c" in output.read_text(errors="ignore"))
@@ -1208,14 +1208,14 @@ class NotifiTest(unittest.TestCase):
         # The switch itself must redraw the views, without the explicit
         # refresh that tree() uses to inspect the rows.
         before = output.stat().st_size
-        keys("R")
+        keys("r")
         until(lambda: b"[Running]" in output.read_bytes()[before:])
         screen = tree()
         self.assertIn("claude", screen)
         self.assertNotIn("󰂞", screen)
         # Empty view: report it but keep the running tree usable.
         before = output.stat().st_size
-        keys("S")
+        keys("s")
         until(lambda: b"No seen agents" in output.read_bytes()[before:])
         self.assertIn("[Running]", tree())
         screen = tree("c")
@@ -1223,7 +1223,7 @@ class NotifiTest(unittest.TestCase):
         self.assertIn("󰒓", screen)
         self.assertIn("󰂞", screen)
         self.assertNotIn("(2)", screen)
-        screen = tree("P")
+        screen = tree("p")
         self.assertIn("[Pending]", screen)
         self.assertIn("pi", screen)
         self.assertNotIn("claude", screen)
@@ -1236,11 +1236,11 @@ class NotifiTest(unittest.TestCase):
         self.assertEqual(table(), "root")
         until(lambda: borders() == {"off"})  # left by a row shortcut
         tree("C-b", "g")
-        screen = tree("S")
+        screen = tree("s")
         self.assertIn("[Seen]", screen)
         self.assertIn("󱉲", screen)
         self.assertNotIn("󰒓", screen)
-        self.assertIn("[All]", tree("A"))
+        self.assertIn("[All]", tree("a"))
         close()
 
         # The selected agent finishes during preview. Enter must still
@@ -1256,14 +1256,14 @@ class NotifiTest(unittest.TestCase):
         for binding in ("s", "w"):
             keys("C-b", binding)
             self.assertEqual(table(), "root")
-            keys("A", "R", "P", "S")
+            keys("a", "r", "p", "s")
             self.assertEqual(table(), "root")
             close()
         # A second client can close the tree without using our key table.
         tree("C-b", "g")
         tmux(server, "send-keys", "q")
-        keys("A", "R", "P", "S")
-        until(lambda: "ARPS" in tmux(server, "capture-pane", "-p"))
+        keys("a", "r", "p", "s")
+        until(lambda: "arps" in tmux(server, "capture-pane", "-p"))
         self.assertEqual(table(), "root")
 
     def test_tree_detects_idle_harness_and_reconciles_interrupts(self):
