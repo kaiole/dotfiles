@@ -1,5 +1,5 @@
 #!/bin/sh
-# prefix N and prefix a in tmux.conf. The mem session holds nvim on
+# prefix N and prefix v in tmux.conf. The mem session holds nvim on
 # ~/vault/mem.md (window vim) and a shell in ~/vault for an agent (window
 # agent); @mem_vim and @mem_agent name their panes. Shown, one of them floats
 # in the window it was called from, as a real pane rather than a popup's

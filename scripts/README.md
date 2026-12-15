@@ -4,7 +4,7 @@ Standalone commands, one directory per tool.
 
 | Directory | Commands |
 | --- | --- |
-| `awake/` | `awake`: toggles a machine-wide lock against idle sleep (not screen blanking or locking) that outlives the pane, tmux and SSH, until toggled off or a reboot; `awake status` reports it; `prefix A` in tmux toggles it and the status line shows ☕ after the session name while the lock is held (Linux: a logind inhibitor in the user unit `awake.service`; macOS: `caffeinate -i`) |
+| `awake/` | `awake`: toggles a machine-wide lock against idle sleep (not screen blanking or locking) that outlives the pane, tmux and SSH, until toggled off or a reboot; `awake status` reports it; `prefix a` in tmux toggles it and the status line shows ☕ after the session name while the lock is held (Linux: a logind inhibitor in the user unit `awake.service`; macOS: `caffeinate -i`) |
 | `clang/` | `cfmt`, `tidy` |
 | `idea-archive/` | `idea-archive`: moves ideas in `~/vault/ideas/active` not edited for 30 days to `~/vault/ideas/archive`; run daily by `../systemd/idea-archive.timer` (Linux only) |
 | `media-clean/` | `media-clean`: deletes OBS recordings in `~/media/obs` older than seven days; run daily by `../systemd/media-clean.timer` (Linux only) |
@@ -19,7 +19,7 @@ Standalone commands, one directory per tool.
 
 ## Check awake
 
-Start with `awake status` off. In tmux press `prefix A`: the session name
+Start with `awake status` off. In tmux press `prefix a`: the session name
 should gain ☕ within a second or two. Check from another session or SSH
 connection that `awake status` says on and the lock is sleep-only:
 
