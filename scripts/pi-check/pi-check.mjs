@@ -129,7 +129,7 @@ Offline worker
     await client.start();
     const commands = (await client.getCommands()).map(c => c.name);
     for (const name of ['immortalize', 'pdf-index', 'pdf-tools', 'subagents', 'notifi', 'woke']) assert.ok(commands.includes(name), name);
-    assert.deepEqual(commands.filter(c => c.startsWith('skill:')).sort(), ['skill:brainstorm', 'skill:handoff', 'skill:save-idea']);
+    assert.deepEqual(commands.filter(c => c.startsWith('skill:')).sort(), ['skill:brainstorm', 'skill:handoff', 'skill:save-idea', 'skill:skel']);
     const before = await client.getState();
     assert.equal(before.model.provider, 'subagent-test');
     assert.ok(!before.sessionFile);

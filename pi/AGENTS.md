@@ -19,7 +19,8 @@ fresh Pi to pick up new defaults; `/reload` refreshes extensions and resources.
 | `extensions/split-editor.json` | `config/split-editor.json` | Settings for the split-editor package |
 
 `settings.json` lists individual `../skills/` directories. `brainstorm` and
-`save-idea` can be picked automatically; `/skill:handoff [scope]` is manual.
+`save-idea` can be picked automatically; `/skill:handoff [scope]` and
+`/skill:skel [project name]` are manual.
 Both Pi and Claude append arguments when there is no placeholder. Keep
 `socratic-tutor` Claude-only; don't link or discover the entire skills tree.
 

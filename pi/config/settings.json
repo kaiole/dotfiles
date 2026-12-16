@@ -18,7 +18,8 @@
   "skills": [
     "~/dotfiles/skills/brainstorm",
     "~/dotfiles/skills/handoff",
-    "~/dotfiles/skills/save-idea"
+    "~/dotfiles/skills/save-idea",
+    "~/dotfiles/skills/skel"
   ],
   "theme": "palette",
   "tuiMode": "fullscreen",
