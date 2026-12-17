@@ -85,7 +85,15 @@ async function until(check: () => boolean, ms: number) {
 const pgrep = (pattern: string) => { try { execFileSync("pgrep", ["-f", pattern]); return true; } catch { return false; } };
 const taskDir = (sessionId: string, name: string) => join(agentDir, "subagents", sessionId, name);
 
-test("bundled profiles inherit the model; only the researcher connects and calls the two global Exa tools", async (t) => {
+test("scout and researcher pin Codex models; worker inherits the parent model", () => {
+  const { agents } = discoverAgents(workdir, false);
+  const models = new Map(agents.map((a) => [a.name, a.model]));
+  assert.equal(models.get("scout"), "openai-codex/gpt-6-luna");
+  assert.equal(models.get("researcher"), "openai-codex/gpt-6.1-terra");
+  assert.equal(models.get("worker"), undefined);
+});
+
+test("bundled profiles accept model overrides; only the researcher calls the two global Exa tools", async (t) => {
   const { call, usage } = setup();
   const log = join(home, "mcp.log");
   const config = join(agentDir, "mcp.json");
@@ -97,12 +105,12 @@ test("bundled profiles inherit the model; only the researcher connects and calls
     exposure: "hidden", toolExposure: { web_search_exa: "direct", web_fetch_exa: "direct", other: "direct" },
   } } }));
   writeFileSync(join(local, "mcp.json"), JSON.stringify({ mcpServers: { exa: { enabled: false } } }));
-  const scout = await call("subagent", { agent: "scout", task: "PROBE" });
-  assert.equal(scout.content[0].text.split("\n")[0], "subagent-test/mock:low find,grep,ls,read");
+  const scout = await call("subagent", { agent: "scout", task: "PROBE", model: "subagent-test/mock" });
+  assert.equal(scout.content[0].text.split("\n")[0], "subagent-test/mock:medium find,grep,ls,read");
   const worker = await call("subagent", { agent: "worker", task: "PROBE" });
   assert.equal(worker.content[0].text.split("\n")[0], "subagent-test/mock:high bash,edit,find,grep,ls,read,write");
   assert.equal(existsSync(log), false);
-  const result = await call("subagent", { agent: "researcher", task: "RESEARCH" });
+  const result = await call("subagent", { agent: "researcher", task: "RESEARCH", model: "subagent-test/mock" });
   assert.equal(result.isError, false, result.content[0].text);
   assert.equal(result.content[0].text.split("\n")[0], "subagent-test/mock:medium mcp__exa__web_fetch_exa,mcp__exa__web_search_exa");
   assert.equal(readFileSync(log, "utf8"), "started\nweb_search_exa\nweb_fetch_exa\n");

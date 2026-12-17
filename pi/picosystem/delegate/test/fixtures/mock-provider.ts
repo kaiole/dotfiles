@@ -44,7 +44,7 @@ export default function (pi: ExtensionAPI) {
         let toolCall: ToolCall | undefined;
         const tools = getCurrentTools(context.messages).map((t) => t.name).sort();
         if (last === "DELEGATE_RESEARCH" && !calls) {
-          toolCall = { type: "toolCall", id: "research", name: "subagent", arguments: { agent: "researcher", task: "RESEARCH" } };
+          toolCall = { type: "toolCall", id: "research", name: "subagent", arguments: { agent: "researcher", task: "RESEARCH", model: "subagent-test/mock" } };
         }
         if (last === "RESEARCH" && toolResult?.role === "toolResult" && toolResult.isError) {
           throw new Error(`${toolResult.toolName} failed: ${JSON.stringify(toolResult.content).slice(0, 300)}`);

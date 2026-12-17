@@ -38,8 +38,9 @@ Both Pi and Claude append arguments when there is no placeholder. Keep
 
 `activity.ts` gives notifi and woke the same lifecycle: final `agent_settled`,
 blocking UI prompts, compaction, shutdown and `delegate:activity` worker counts.
-Workers inherit the parent model by default: scout (read-only, low), worker
-(edits/tests, high), researcher (medium). `subagents.concurrency` is 4;
+Scout uses Codex GPT-6 Luna (read-only, medium), researcher uses Codex
+GPT-6.1 Terra (medium), and worker inherits the parent model (edits/tests,
+high). A per-call `model` overrides the profile. `subagents.concurrency` is 4;
 `subagents.inactivityTimeout` defaults to 600 seconds. Only the researcher
 reloads `builtin:mcp` under `--no-extensions`, without project MCP overrides.
 [Exa](https://docs.exa.ai/reference/exa-mcp) is rate-limited. If unavailable,
