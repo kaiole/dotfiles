@@ -35,22 +35,25 @@ blanks and locks on the usual schedule while `awake` is on.
 
 `scripts/install` applies the repo to the machine. It's safe to rerun:
 
-1. **Links.** The `links` table in `install` has one row per link: platform,
+1. **Submodules.** `git submodule update --init --recursive --checkout` checks
+   out the pinned revisions before any links or builds. If this fails, `install`
+   stops without applying the configs.
+2. **Links.** The `links` table in `install` has one row per link: platform,
    path in the repo, path under `~`. It covers every config directory and
    every command in `~/.local/bin` (already on the Zsh PATH). A missing link
    is made. A link that points elsewhere in this repo is repointed, so moving
    a component only needs its row changed. Anything else at a destination is
    a conflict: it is reported and left alone.
-2. **Build.** `notifi`, and on Linux `wall_select` and `waybar_media`, are
+3. **Build.** `notifi`, and on Linux `wall_select` and `waybar_media`, are
    built with `cargo build --release --locked`.
-3. **Theme.** `theme` renders the generated files.
+4. **Theme.** `theme` renders the generated files.
 
-A failed step doesn't stop the later ones; the exit status is 1 if a step
-failed, a conflict remains or a row's source is missing.
+The exit status is 1 if a step failed, a conflict remains or a row's source
+is missing.
 
-`scripts/install --check` changes nothing. It lists the links `install`
-would make, the conflicts and the stale generated files, and exits 1 if there
-are any.
+`scripts/install --check` changes nothing. It reports submodules that aren't
+at their pinned revisions, links `install` would make, conflicts and stale
+generated files, and exits 1 if there are any.
 
 **After a pull.** `install` links `hooks/apply` into `.git/hooks` as
 `post-merge`, `post-checkout` and `post-rewrite`, so git reruns it after a

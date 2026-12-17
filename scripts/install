@@ -1,5 +1,5 @@
 #!/usr/bin/env zsh
-# Apply this repo to the machine: link every config and command into place,
+# Apply this repo to the machine: sync submodules, link configs and commands,
 # build the Rust commands, render the theme and hook git so a pull reruns this.
 # Safe to rerun; it never replaces a file or a link that isn't its own.
 #   install           apply
@@ -16,6 +16,24 @@ case "${1:-}" in
   --check) check=1 ;;
   *) print -u2 "usage: install [--check]"; exit 1 ;;
 esac
+
+# A pull can run post-merge before Git checks out the new submodule commits,
+# even with submodule.recurse enabled. Apply must sync them before using them.
+integer broken=0
+if (( check )); then
+  if status_lines=$(git -C "$repo" submodule status --recursive); then
+    for line in "${(@f)status_lines}"; do
+      case $line in
+        [-+U]*) print -u2 -- "install: submodule out of sync: $line"; broken+=1 ;;
+      esac
+    done
+  else
+    broken+=1
+  fi
+elif ! git -C "$repo" submodule update --init --recursive --checkout; then
+  print -u2 -- "install: couldn't sync submodules; not applying dotfiles"
+  exit 1
+fi
 
 case $OSTYPE in
   linux*) os=linux ;;
@@ -144,7 +162,7 @@ short() { print -r -- "${${1/#$repo\//}/#$HOME/~}"; }
 
 # Link what's missing, and repoint a link that leads elsewhere in this repo
 # (a moved component). Anything else at a destination stays as it is.
-integer ok=0 linked=0 conflicts=0 broken=0
+integer ok=0 linked=0 conflicts=0
 for i in {1..$#dests}; do
   target=$targets[i] dest=$dests[i] verb=link
   if [[ -L "$dest" ]]; then
