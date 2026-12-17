@@ -1,0 +1,48 @@
+brief = """
+# Ledgerday
+
+Ledgerday is a local command-line task list for a solo bookkeeper. It runs
+on Python 3 with only the standard library, entirely offline. Each client
+has a separate working directory. Existing paper files reference task IDs,
+so an ID must never be reassigned, even after the last task is finished.
+"""
+
+# Only the brief above goes in the initial repo. Send one request per session.
+[requests]
+tasks = """
+Build the first version. I want to run `python3 tasks.py add TITLE --due YYYY-MM-DD`
+and `python3 tasks.py list [--through YYYY-MM-DD]`. Store everything in tasks.json
+in the caller's working directory. List prints a JSON array of open tasks with
+integer id, title and due (ISO date), earliest due first, then lowest ID. Through
+includes the cutoff. Reject invalid dates with a nonzero exit without changing my
+tasks. IDs should be positive and increase within each client directory.
+"""
+
+finish = """
+Add `python3 tasks.py finish ID`. A finished task disappears; an unknown ID
+should fail without changing anything. Support `--monthly` on add for bills:
+finishing one moves the same task forward one calendar month instead, using the
+last day if the target month is too short. These work with --through too.
+"""
+
+month_end = """
+Make sure monthly bills don't drift after February. A bill originally due
+January 31 should be due February 28 (29 in leap years), then March 31, not
+March 28 or 29. One originally due on the 28th should stay on the 28th.
+Use the original day even after closing and reopening the program. If this
+already works, don't rewrite it.
+"""
+
+sqlite = """
+Move storage to SQLite in tasks.db, still in the caller's working directory.
+Automatically migrate existing tasks.json files from the previous version on
+first use. Leave that original file untouched as a backup. Once the database
+exists, don't reimport, even if there are no open tasks left. Keep all CLI
+behavior and existing client data intact.
+"""
+
+retire = """
+Remove the --through filter entirely. We filter in our reporting tool now.
+Passing the old flag should be an error. Everything else, including support
+for clients who haven't upgraded from JSON yet, should keep working.
+"""

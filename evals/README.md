@@ -1,5 +1,9 @@
 # evals
 
+For the separate Pi project lifecycle comparison, see [skel](skel/README.md).
+
+## Claude Code global instructions
+
 Tests how Claude Code behaves with and without candidate global instructions
 (`~/.claude/CLAUDE.md`). The live config is never touched: each trial runs
 `claude -p` in a throwaway directory with its own config dir.
