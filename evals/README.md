@@ -1,52 +1,82 @@
-# evals
+# Personal agent experiments
 
-For the separate Pi project lifecycle comparison, see [skel](skel/README.md).
+From `evals/`, `./run` **plans offline**. No login, live usage query or model
+call until `--live`. See [global instructions](suites/global-instructions/README.md)
+and [skel](suites/skel/README.md) for what to compare and how to review it.
 
-## Claude Code global instructions
+```sh
+./run global-instructions --arms current,v3 --cases 'w*'
+./run global-instructions --agent pi --model openai-codex/gpt-6.3-astra --pilot
+./run skel --agent claude --model claude-fable-5-2 --pilot
+./run skel --pilot --live                      # spend one pair, 11 sessions
+./run skel --live --auto-resume                # full run, 3 pairs
+./run skel --live --auto-resume --out results/skel/RUN_ID  # replace RUN_ID to resume
+```
 
-Tests how Claude Code behaves with and without candidate global instructions
-(`~/.claude/CLAUDE.md`). The live config is never touched: each trial runs
-`claude -p` in a throwaway directory with its own config dir.
+`--pilot` selects the smallest complete comparison; `--trials N` repeats the
+full selection (default 3). Use a new directory for a different experiment.
+The runner uses one process per session, sequentially, so each quota decision
+sees the previous session. `--effort high` and `--timeout 1200` seconds are the
+defaults. Run `./run <suite> --help` for options.
 
-    ./run                                   # every case, baseline arm, 3 trials
-    ./run --arms baseline,v1 --trials 5     # compare candidates/v1.md
-    ./run --cases 'w*' --trials 1 --keep    # subset; keep the trial dirs
+## Quota
 
-Model and effort are pinned on every run (`--model claude-fable-5-2 --effort
-high` by default). Results go to `results/<timestamp>/` (not committed);
-start at `index.md` there. Re-running with the same `--out` resumes: finished
-trials are skipped, failed ones run again.
+`--reserve-5h 15 --reserve-weekly 15` leaves 15% of **each** window unused.
+Plans extrapolate measured percentage-point deltas from runs under
+`results/<suite>/` and the selected `--out` with matching agent, model and effort.
+Live preflight warns if the remaining sessions look unlikely to fit. Before each
+session, both windows must have room for the largest observed session plus one
+point beyond the reserve. Both are checked again after it. Account-wide usage,
+rounding and reporting delays make these estimates, not hard caps. A session
+can overshoot. Resets and decreases don't count as measured consumption.
 
-## Layout
+A pause exits **3** with a resume command hint. Missing or stale data pauses too.
+`--auto-resume` lets the running process sleep until a five-hour reset and check
+again. It never waits out the weekly limit. After a pause or interruption, rerun
+with matching experiment options and `--out` pointing to the printed directory.
+`run.json` pins the plan, harness version and input fingerprints. Completed
+`meta.json` checkpoints are skipped. Incomplete attempts are moved aside on
+retry and can cost another session. Don't modify snapshots or run other evals
+on the same account concurrently. Old standalone results are readable, not resumable.
+The original skel run's measured usage still informs matching Pi estimates.
 
-- `cases/<id>/case.toml`: `prompt`, `project` (the directory name the model
-  sees), `good` (one line: what a good response does), optional `check` and
-  `hidden_check` shell commands, and the answer key in comments.
-- `cases/<id>/fixture/`: copied into the trial and committed as one commit.
-- `cases/<id>/hidden/`: copied to `.hidden/` only after the model has
-  finished, for checks it must not see.
-- `candidates/<name>.md`: an arm. The file becomes the trial's `CLAUDE.md`.
-  `baseline` is the arm with no file.
+## Environment
 
-## What a trial is
+Live runs and integration tests require Linux, bubblewrap with user namespaces,
+Python 3.12+, Git and the suite's dependencies. Tests need no provider login.
 
-1. A temp root (`$EVAL_TMP` or the system temp dir) with `.claude/` as
-   `CLAUDE_CONFIG_DIR` and the fixture as a fresh git repo beside it. No path
-   says "eval".
-2. `.claude/settings.json` holds only `attribution` from the live settings, a
-   sandbox block and an allow rule for Bash, so shell commands run without
-   prompts but can't write outside the project and the trial's own temp dir
-   (`CLAUDE_CODE_TMPDIR`). No plugins, hooks, memory or status line.
-3. Auth: the OAuth access token is read from `~/.claude/.credentials.json`
-   (or `$CLAUDE_CODE_OAUTH_TOKEN`) and passed in the child's environment. The
-   child can't refresh it; if it has expired, open `claude` once or export a
-   token from `claude setup-token`.
-4. After the run: `git status`, the diff, then `check` and `hidden_check`.
+- **Pi** uses the managed install in `~/.pi/agent`, its model catalog and default
+  tools plus codemode. Use `--model provider/id`; a bare ID selects OpenAI Codex.
+  Codex uses `pi auth print-bearer-token` (may refresh your login), and Node
+  22.19+ with the Pi footer's dashboard reader. Other providers use Pi's
+  `print-api-key` and require a quota reader for that account.
+- **Claude Code** uses the native CLI, an exact model ID and
+  `CLAUDE_CODE_OAUTH_TOKEN` or a current `~/.claude/.credentials.json` login.
+  The subscription usage endpoint needs access to both windows. If your login
+  cannot read them, supply a reader. The runner does not renew Claude tokens.
+- `--quota-command /path/to/reader` runs a trusted host executable without
+  arguments instead of the built-in reader. It must print fresh JSON with keys
+  `five_hour` and `weekly`, each like `{"percentUsed":23,"reset":"2030-01-01T05:00:00Z"}`.
+  Never print credentials. No unmetered fallback.
 
-Each trial writes `transcript.md` (prompt, every message and tool call, diff,
-check output), `raw.jsonl`, `session.jsonl`, `diff.patch` and `meta.json`.
-A trial is valid only if the served model matches the pin and the session
-shows global instructions loaded exactly when the arm has them; anything else
-is written as `invalid.json` and re-run on resume.
+The agent gets a disposable home and config, the trial tree, **network access**
+and its own provider credential, not your home or refresh token. Tools in that
+session can access the credential: use trusted scenarios only. Checks run offline
+without credentials. Keep `results/` private. Start at `index.md`; each session
+has a short transcript, raw events, diff, tree under `repo/`, checks, usage and
+metadata. A nonzero observation isn't a runner error; invalid sessions stop the run.
 
-Checks are observations, not scores. Nothing here grades yet.
+## Adding an experiment
+
+Copy the smaller `suites/global-instructions/suite.py` as a starting point.
+`configure(parser)` adds options; `plan(args)` yields `lib.experiment.Session`s
+with unique relative keys in execution order. `seed(session, repo)` populates a
+fresh tree. Set `previous` to a prior key to copy its entire tree instead.
+`observe(session, repo, out)` returns named observations with corresponding
+`<name>.txt` logs. Don't let probes alter the tree passed forward. `lib/agents/`
+owns invocation and validation; `lib/sandbox.py` runs commands; `lib/quota.py`
+admits sessions. Keep interpretation in the suite. Test offline:
+
+```sh
+python3 -B -m unittest discover -s tests
+```

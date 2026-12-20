@@ -34,4 +34,4 @@ helium/theme/Cached Theme.pak
 evals/results/
 
 # evals: Python bytecode
-evals/__pycache__/
+evals/**/__pycache__/
