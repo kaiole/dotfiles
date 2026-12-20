@@ -1,7 +1,7 @@
 import { join } from "node:path";
 import { getAgentDir, type AgentToolUpdateCallback, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { discoverAgents, resolveLoadout } from "./src/agents.ts";
+import { discoverAgents, resolveLoadout, THINKING_LEVELS } from "./src/agents.ts";
 import { Runner, type Outcome, type Task } from "./src/run.ts";
 
 interface Settings { subagents?: { concurrency?: unknown; inactivityTimeout?: unknown } }
@@ -61,13 +61,23 @@ export default function delegate(pi: ExtensionAPI) {
     name: "subagent",
     label: "Subagent",
     promptGuidelines: ["Use codemode for programmatic batches and subagents when independent reasoning is useful. Keep delegated tasks focused."],
-    description: "Run a headless worker from an agent profile (scout: read-only code search; worker: edits and tests; researcher: web). It sees only your task text and the checkout. By default the call waits and returns the worker's final answer; several calls in one turn run in parallel. background: true returns at once; the result arrives by itself between your later tool calls, or starts a turn when you are idle, so don't poll for it or redo the worker's task meanwhile. A blocked worker says what it needs; answer with subagent_continue. Workers cannot spawn workers.",
+    description: [
+      "Run a headless worker. Choose a profile for its tools: scout (read-only code search, Luna medium), worker (edits and tests, Sol medium), researcher (web, Sol high).",
+      "Use the defaults unless the delegated task itself, not the whole project, warrants a different model or thinking level.",
+      "openai-codex/gpt-6-luna: low for mechanical edits, medium to high for exploration. openai-codex/gpt-6.1-terra: low to medium for focused, verifiable fixes.",
+      "openai-codex/gpt-6.2-sol: medium for routine implementation, high for fact-checking, high to xhigh for complex implementation.",
+      "Reserve openai-codex/gpt-6.3-astra for difficult architectural reasoning (high to xhigh) or conflicting evidence (xhigh).",
+      "It sees only your task text and the checkout. By default the call waits and returns the worker's final answer; several calls in one turn run in parallel.",
+      "background: true returns at once; the result arrives by itself between your later tool calls, or starts a turn when you are idle, so don't poll for it or redo the worker's task meanwhile.",
+      "A blocked worker says what it needs; answer with subagent_continue. Workers cannot spawn workers.",
+    ].join(" "),
     parameters: Type.Object({
       agent: Type.String({ description: "Profile name, e.g. scout, worker, researcher" }),
       task: Type.String({ description: "Complete, self-contained instructions; the parent conversation is not copied" }),
       name: Type.Optional(Type.String({ description: "Task name, unique in this session; default <agent>-<n>" })),
       cwd: Type.Optional(Type.String({ description: "Working directory; default the parent's" })),
-      model: Type.Optional(Type.String({ description: "provider/model, overriding the profile's" })),
+      model: Type.Optional(Type.String({ description: "Override the profile's provider/model without changing thinking" })),
+      thinking: Type.Optional(Type.String({ enum: THINKING_LEVELS, description: "Override the profile's reasoning effort without changing model" })),
       background: Type.Optional(Type.Boolean({ description: "Return at once; the result arrives later as a message" })),
     }),
     async execute(_id, params, signal, onUpdate, ctx) {
@@ -77,7 +87,7 @@ export default function delegate(pi: ExtensionAPI) {
         throw new Error(`Unknown profile '${params.agent}'. Available: ${agents.map((a) => a.name).join(", ") || "none"}.${warnings.length ? `\nBroken profiles:\n${warnings.join("\n")}` : ""}`);
       }
       const r = runnerFor(ctx);
-      const task = r.create(params.name, resolveLoadout(agent, pi, ctx, params.cwd, params.model));
+      const task = r.create(params.name, resolveLoadout(agent, pi, ctx, params));
       return run(r, task, params.task, params.background, signal, onUpdate);
     },
   });
@@ -85,7 +95,7 @@ export default function delegate(pi: ExtensionAPI) {
   pi.registerTool({
     name: "subagent_continue",
     label: "Continue subagent",
-    description: "Send a finished worker a new message, resuming its session with the same profile, tools and model. Waits for its answer unless background is true.",
+    description: "Send a finished worker a new message, resuming its session with the same profile, tools, model and thinking level. Waits for its answer unless background is true.",
     parameters: Type.Object({
       name: Type.String({ description: "Task name from the subagent result" }),
       message: Type.String(),

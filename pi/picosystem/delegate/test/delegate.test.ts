@@ -85,12 +85,12 @@ async function until(check: () => boolean, ms: number) {
 const pgrep = (pattern: string) => { try { execFileSync("pgrep", ["-f", pattern]); return true; } catch { return false; } };
 const taskDir = (sessionId: string, name: string) => join(agentDir, "subagents", sessionId, name);
 
-test("scout and researcher pin Codex models; worker inherits the parent model", () => {
+test("bundled profiles default to Luna for scouting and Sol for implementation and research", () => {
   const { agents } = discoverAgents(workdir, false);
-  const models = new Map(agents.map((a) => [a.name, a.model]));
-  assert.equal(models.get("scout"), "openai-codex/gpt-6-luna");
-  assert.equal(models.get("researcher"), "openai-codex/gpt-6.1-terra");
-  assert.equal(models.get("worker"), undefined);
+  const defaults = new Map(agents.map((a) => [a.name, [a.model, a.thinking]]));
+  assert.deepEqual(defaults.get("scout"), ["openai-codex/gpt-6-luna", "medium"]);
+  assert.deepEqual(defaults.get("worker"), ["openai-codex/gpt-6.2-sol", "medium"]);
+  assert.deepEqual(defaults.get("researcher"), ["openai-codex/gpt-6.2-sol", "high"]);
 });
 
 test("bundled profiles accept model overrides; only the researcher calls the two global Exa tools", async (t) => {
@@ -107,12 +107,12 @@ test("bundled profiles accept model overrides; only the researcher calls the two
   writeFileSync(join(local, "mcp.json"), JSON.stringify({ mcpServers: { exa: { enabled: false } } }));
   const scout = await call("subagent", { agent: "scout", task: "PROBE", model: "subagent-test/mock" });
   assert.equal(scout.content[0].text.split("\n")[0], "subagent-test/mock:medium find,grep,ls,read");
-  const worker = await call("subagent", { agent: "worker", task: "PROBE" });
-  assert.equal(worker.content[0].text.split("\n")[0], "subagent-test/mock:high bash,edit,find,grep,ls,read,write");
+  const worker = await call("subagent", { agent: "worker", task: "PROBE", model: "subagent-test/mock", thinking: "low" });
+  assert.equal(worker.content[0].text.split("\n")[0], "subagent-test/mock:low bash,edit,find,grep,ls,read,write");
   assert.equal(existsSync(log), false);
   const result = await call("subagent", { agent: "researcher", task: "RESEARCH", model: "subagent-test/mock" });
   assert.equal(result.isError, false, result.content[0].text);
-  assert.equal(result.content[0].text.split("\n")[0], "subagent-test/mock:medium mcp__exa__web_fetch_exa,mcp__exa__web_search_exa");
+  assert.equal(result.content[0].text.split("\n")[0], "subagent-test/mock:high mcp__exa__web_fetch_exa,mcp__exa__web_search_exa");
   assert.equal(readFileSync(log, "utf8"), "started\nweb_search_exa\nweb_fetch_exa\n");
   assert.equal(result.usage.totalTokens, 36);
   assert.deepEqual(usage, []);
@@ -254,13 +254,15 @@ test("cancel removes a queued task before it starts", async () => {
 
 test("subagent_continue reuses the session and loadout, also after a reload", async () => {
   const first = setup();
-  assert.match((await first.call("subagent", { agent: "cont", task: "one" })).content[0].text, /^Echo: one\n/);
+  assert.match((await first.call("subagent", { agent: "cont", task: "one", thinking: "high" })).content[0].text, /^Echo: one\n/);
   assert.match((await first.call("subagent_continue", { name: "cont-1", message: "two" })).content[0].text, /^Echo: one \| two\n/);
   // A reload is a new extension instance; it must work from meta.json, not the profile.
   rmSync(join(agentDir, "agents", "cont.md"));
   const reloaded = setup({}, first.sessionId);
   const third = await reloaded.call("subagent_continue", { name: "cont-1", message: "three" });
   assert.match(third.content[0].text, /^Echo: one \| two \| three\n/);
+  const probe = await reloaded.call("subagent_continue", { name: "cont-1", message: "PROBE" });
+  assert.match(probe.content[0].text, /^subagent-test\/mock:high read\n/);
   assert.equal(readdirSync(join(taskDir(first.sessionId, "cont-1"), "session")).length, 1);
   await assert.rejects(reloaded.call("subagent_continue", { name: "missing", message: "x" }), /No subagent named 'missing'/);
 });

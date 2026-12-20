@@ -168,7 +168,7 @@ function liveExa() {
   const { exa } = json(join(home, 'mcp.json')).mcpServers;
   writeFileSync(join(agent, 'mcp.json'), JSON.stringify({ mcpServers: { exa } }));
   const output = run('pi', [...offline, '-ne', '-e', join(extensions, 'delegate/index.ts'), '-p', 'DELEGATE_RESEARCH']);
-  assert.match(output, /^Tool said: subagent-test\/mock:medium mcp__exa__web_fetch_exa,mcp__exa__web_search_exa/);
+  assert.match(output, /^Tool said: subagent-test\/mock:high mcp__exa__web_fetch_exa,mcp__exa__web_search_exa/);
 }
 
 async function main() {

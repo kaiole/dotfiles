@@ -38,9 +38,13 @@ Both Pi and Claude append arguments when there is no placeholder. Keep
 
 `activity.ts` gives notifi and woke the same lifecycle: final `agent_settled`,
 blocking UI prompts, compaction, shutdown and `delegate:activity` worker counts.
-Scout uses Codex GPT-6 Luna (read-only, medium), researcher uses Codex
-GPT-6.1 Terra (medium), and worker inherits the parent model (edits/tests,
-high). A per-call `model` overrides the profile. `subagents.concurrency` is 4;
+Scout defaults to Codex GPT-6 Luna (read-only, medium), worker to GPT-6.2
+Sol (edits/tests, medium) and researcher to Sol (web, high). The parent
+chooses the profile for its tools and can override `model` and `thinking`
+independently for the delegated task. See the `subagent` description in
+`picosystem/delegate/index.ts` for guidance. Each setting falls back to the
+profile, then the parent. Continuations reuse the original settings.
+`subagents.concurrency` is 4;
 `subagents.inactivityTimeout` defaults to 600 seconds. Only the researcher
 reloads `builtin:mcp` under `--no-extensions`, without project MCP overrides.
 [Exa](https://docs.exa.ai/reference/exa-mcp) is rate-limited. If unavailable,

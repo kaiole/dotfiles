@@ -32,7 +32,7 @@ export interface Loadout {
 
 export const NAME = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$/;
 const KEYS = new Set(["name", "description", "tools", "extensions", "skills", "model", "thinking"]);
-const THINKING = new Set(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
+export const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 const BUILTIN_TOOLS = new Set(["read", "bash", "edit", "write", "grep", "find", "ls", "powershell"]);
 const bundledDir = fileURLToPath(new URL("../agents/", import.meta.url));
 const expandHome = (path: string) => (path.startsWith("~/") ? join(homedir(), path.slice(2)) : path);
@@ -62,7 +62,7 @@ export function parseAgent(content: string, file: string): Agent {
   const tools = list(f.tools, "tools");
   if (!tools.length) throw new Error("tools must not be empty");
   const thinking = optionalString(f.thinking, "thinking");
-  if (thinking && !THINKING.has(thinking)) throw new Error(`Invalid thinking level: ${thinking}`);
+  if (thinking && !THINKING_LEVELS.includes(thinking)) throw new Error(`Invalid thinking level: ${thinking}`);
   return {
     name, description, tools,
     extensions: f.extensions === undefined ? [] : list(f.extensions, "extensions").map((p) =>
@@ -107,7 +107,8 @@ export function discoverAgents(cwd: string, trusted: boolean): { agents: Agent[]
   return { agents: [...agents.values()], warnings };
 }
 
-export function resolveLoadout(agent: Agent, pi: ExtensionAPI, ctx: ExtensionContext, cwdOverride?: string, modelOverride?: string): Loadout {
+export function resolveLoadout(agent: Agent, pi: ExtensionAPI, ctx: ExtensionContext,
+  overrides: { cwd?: string; model?: string; thinking?: string } = {}): Loadout {
   const extensions = new Set(agent.extensions);
   const known = new Map(pi.getAllTools().map((tool) => [tool.name, tool]));
   for (const name of agent.tools) {
@@ -126,7 +127,7 @@ export function resolveLoadout(agent: Agent, pi: ExtensionAPI, ctx: ExtensionCon
     if (source.startsWith("builtin:") || isAbsolute(source)) extensions.add(source);
     else throw new Error(`Cannot load '${name}' from ${source} in a worker. List its extension file in ${agent.source}.`);
   }
-  const cwd = resolve(ctx.cwd, expandHome(cwdOverride ?? ctx.cwd));
+  const cwd = resolve(ctx.cwd, expandHome(overrides.cwd ?? ctx.cwd));
   if (!existsSync(cwd) || !statSync(cwd).isDirectory()) throw new Error(`Not a directory: ${cwd}`);
   return {
     agent: agent.name,
@@ -134,8 +135,8 @@ export function resolveLoadout(agent: Agent, pi: ExtensionAPI, ctx: ExtensionCon
     extensions: [...extensions],
     systemPrompt: agent.systemPrompt,
     skills: resolvePreloadedSkills(agent.skills, pi, ctx),
-    model: modelOverride ?? agent.model ?? (ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined),
-    thinking: agent.thinking ?? ctx.thinkingLevel ?? pi.getThinkingLevel(),
+    model: overrides.model ?? agent.model ?? (ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined),
+    thinking: overrides.thinking ?? agent.thinking ?? ctx.thinkingLevel ?? pi.getThinkingLevel(),
     cwd,
     // A project's mcp.json can replace the global Exa server, even under the same name.
     approveProject: !extensions.has("builtin:mcp") && cwd === resolve(ctx.cwd) && ctx.isProjectTrusted(),
