@@ -39,8 +39,10 @@ bracketed; it is the pane's top border, gone when the tree closes. Each switch o
 appears and both
 the tree and its highlighted view stay as they were.
 
-A window lists the matching agents in it; expand with `l` or Right to choose between
-panes. Move with `j`/`k`, use `/` for native search, `q` to cancel. Previewing
+Window rows show the window name and matching agents' status icons. Expand
+with `l` or Right to see each pane's icon, harness and title. Native search
+(`/`, then `n`) expands windows as it finds matching panes. Move with
+`j`/`k`, use `q` to cancel. Previewing
 doesn't mark an agent seen. Enter or a row shortcut selects the agent
 (first match on a parent row), closes its notification and marks it seen
 if stopped. **`x` is tmux's kill action**, not a way to clear status.

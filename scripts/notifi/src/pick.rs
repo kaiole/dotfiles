@@ -56,12 +56,10 @@ fn views(filter: &str) -> String {
         .join(" ")
 }
 
-/// Window rows include all matching panes, not just the one currently
-/// active. Only tmux's numeric pane ids, session ids and literal harness
-/// names go into the tmux command; session and window names never become
-/// source text.
+/// Window rows summarize matching panes with icons, even if a shell is
+/// active. Let tmux expand names and titles as data, never command text.
 fn tree(origin: &str, rows: &[(&Pane, &str)], filter: &str) -> String {
-    let mut labels = String::new();
+    let mut harness = String::new();
     let mut ids = Vec::new();
     for (pane, app) in rows {
         ids.push(&pane.id[1..]);
@@ -69,18 +67,20 @@ fn tree(origin: &str, rows: &[(&Pane, &str)], filter: &str) -> String {
             "pi" | "claude" => app,
             _ => "agent",
         };
-        labels.push_str(&format!(
-            "#{{?#{{==:#{{pane_id}},{}}},#{{E:@agent-icon}}{app}  ,}}",
-            pane.id
-        ));
+        harness.push_str(&format!("#{{?#{{==:#{{pane_id}},{}}},{app},}}", pane.id));
     }
     let matches = format!("#{{m/r:^%({})$,#{{pane_id}}}}", ids.join("|"));
     // Pass the snapshot to Enter, not the status filter: a running agent
     // that finished while we were reading its preview is still the target.
     let listed = ids.join(",");
     let views = views(filter);
+    // Like choose-tree, omit empty titles and the default hostname.
+    let title =
+        r##"#{?#{&&:#{pane_title},#{!=:#{pane_title},#{host_short}}},: "#{qh:pane_title}",}"##;
+    let pane = format!("#{{E:@agent-icon}}{harness}{title}");
+    let window = format!("#{{qh:window_name}}  #{{P:#{{?{matches},#{{E:@agent-icon}},}}}}");
     let format = format!(
-        "#{{?pane_format,{labels},window_format,#{{P:{labels}}},#{{?session_attached,(attached),}}}}"
+        "#{{?pane_format,{pane},window_format,{window},#{{?session_attached,(attached),}}}}"
     );
     // %% is a tmux argument, not shell code. run-shell quotes it for the
     // shell only after tmux has parsed the command (including apostrophes).
