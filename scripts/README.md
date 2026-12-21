@@ -19,9 +19,10 @@ Standalone commands, one directory per tool.
 
 ## Check awake
 
-Start with `awake status` off. In tmux press `prefix a`: the status line
-should start with 󰛐 within a second or two. Check from another session or SSH
-connection that `awake status` says on and the lock is sleep-only:
+Start with `awake status` off. In tmux press `prefix a` to turn it on, off,
+then on again. The 󰛐 should appear or disappear as soon as each toggle
+succeeds, without waiting for the next status tick. Check from another
+session or SSH connection that `awake status` says on and the lock is sleep-only:
 
 - Linux: `systemd-inhibit --list --who=awake` lists a blocking `sleep` lock.
 - macOS: `pmset -g assertions` lists `PreventUserIdleSystemSleep` for the PID

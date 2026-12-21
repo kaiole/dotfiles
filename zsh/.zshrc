@@ -11,6 +11,7 @@ source "${${(%):-%x}:A:h}/shared/init.zsh"
 [[ -r ~/.local/state/pi/secrets.zsh ]] && source ~/.local/state/pi/secrets.zsh
 [[ -f ~/.zshrc.local ]] && source ~/.zshrc.local
 alias qpi="pi --no-session"
+alias pro='pi --agent-dir "$HOME/.pi/agent-pro"'
 alias wb="g++ -std=c++20 -O2 -Wall main.cpp -o test"
 alias v='(cd ~/vault && nvim)'
 alias cfc='(cd ~/cfc && claude)'
