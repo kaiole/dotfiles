@@ -1,0 +1,10 @@
+[Unit]
+Description=Synchronize development memory every five minutes
+
+[Timer]
+OnStartupSec=5min
+OnUnitActiveSec=5min
+AccuracySec=10s
+
+[Install]
+WantedBy=timers.target

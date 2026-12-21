@@ -1,0 +1,8 @@
+[Unit]
+Description=Synchronize development memory
+ConditionPathIsDirectory=%h/dev-mem/.git
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/dev-sync
+SuccessExitStatus=2 4 5

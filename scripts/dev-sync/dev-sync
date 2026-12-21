@@ -1,0 +1,207 @@
+#!/usr/bin/env python3
+"""Snapshot ~/dev-mem, exchange notes with origin/main, never merge file contents."""
+
+import argparse
+import fcntl
+import os
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+VAULT = Path.home() / "dev-mem"
+GIT = VAULT / ".git"
+REMOTE = "refs/remotes/origin/main"
+FRESH = GIT / "dev-sync.fresh"
+OFFLINE, CONFLICT, UNCONFIGURED, BUSY = 2, 3, 4, 5
+
+
+def stop(message, code):
+    print(f"dev-sync: {message}", file=sys.stderr)
+    raise SystemExit(code)
+
+
+def git(*args, index=None, timeout=None):
+    env = os.environ.copy()
+    if index:
+        env["GIT_INDEX_FILE"] = str(index)
+    with subprocess.Popen(
+        ["git", *args],
+        cwd=VAULT,
+        env=env,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        start_new_session=True,
+    ) as child:
+        try:
+            output, _ = child.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            # A transport or credential helper can outlive its Git parent.
+            os.killpg(child.pid, signal.SIGKILL)
+            stop(f"{args[0]} timed out; working offline", OFFLINE)
+        if child.returncode:
+            if timeout:
+                stop(f"{args[0]} failed; local changes retained", OFFLINE)
+            stop(f"git {args[0]} failed", 1)
+        return os.fsdecode(output).rstrip("\n")
+
+
+def lock(file, refresh):
+    deadline = time.monotonic() + (1 if refresh else 25)
+    while True:
+        try:
+            fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return
+        except BlockingIOError:
+            if time.monotonic() >= deadline:
+                stop("another synchronization is running", BUSY)
+            time.sleep(0.1)
+
+
+def snapshot():
+    if git("status", "--porcelain", "--untracked-files=normal"):
+        # A partially staged note may have a third version found only in
+        # the index. Don't replace it with the current editor contents.
+        staged = git("diff", "--cached", "--no-renames", "--name-only", "-z")
+        if staged:
+            changed = git("diff", "--no-renames", "--name-only", "-z")
+            if set(staged.split("\0")) & set(changed.split("\0")) - {""}:
+                stop("finish staging or commit your partial edits", CONFLICT)
+        git("add", "-A", "--", ".")
+        if git("diff", "--cached", "--name-only"):
+            stamp = time.strftime("%Y-%m-%d %H:%M:%S %z")
+            git("commit", "-m", f"sync: {socket.gethostname()} {stamp}")
+    return git("rev-parse", "HEAD")
+
+
+def integrate(local, remote):
+    if local == remote:
+        return local
+    bases = git("merge-base", "--all", local, remote).splitlines()
+    if len(bases) != 1:
+        stop("ambiguous history; reconcile manually", CONFLICT)
+    base = bases[0]
+    if base == remote:
+        return local
+    target = remote
+    if base != local:
+        # Three-tree read resolves only whole-file choices (including identical
+        # changes). Never run a content merge, even for non-overlapping lines.
+        with tempfile.TemporaryDirectory(dir=GIT) as tmp:
+            index = Path(tmp) / "index"
+            git(
+                "read-tree",
+                "-i",
+                "-m",
+                "--aggressive",
+                base,
+                local,
+                remote,
+                index=index,
+            )
+            conflicts = git("ls-files", "--unmerged", index=index)
+            if conflicts:
+                names = sorted(
+                    {row.split("\t", 1)[1] for row in conflicts.split("\n")}
+                )
+                stop(
+                    "resolve against origin/main: " + ", ".join(names), CONFLICT
+                )
+            tree = git("write-tree", index=index)
+        target = git(
+            "commit-tree",
+            tree,
+            "-p",
+            local,
+            "-p",
+            remote,
+            "-m",
+            "sync: combine independent notes",
+        )
+
+    # The lock serializes synchronizers, not editors. Defer rather than
+    # incorporate a note written during the fetch into a different history.
+    if git("rev-parse", "HEAD") != local or git("status", "--porcelain"):
+        stop("vault changed during sync; retry", BUSY)
+    git("merge", "--ff-only", "--no-autostash", "--no-overwrite-ignore", target)
+    return target
+
+
+def sync(refresh):
+    if git("rev-parse", "--abbrev-ref", "HEAD") != "main":
+        stop("only the vault's main branch is synchronized", UNCONFIGURED)
+    operations = (
+        "MERGE_HEAD",
+        "CHERRY_PICK_HEAD",
+        "REVERT_HEAD",
+        "rebase-apply",
+        "rebase-merge",
+        "sequencer",
+        "BISECT_START",
+    )
+    if any((GIT / name).exists() for name in operations) or git(
+        "ls-files", "-u"
+    ):
+        stop("finish the pending Git operation first", CONFLICT)
+    if (
+        refresh
+        and FRESH.exists()
+        and 0 <= time.time() - FRESH.stat().st_mtime < 60
+    ):
+        return
+    FRESH.unlink(missing_ok=True)
+    local = snapshot()
+    if "origin" not in git("remote").splitlines():
+        stop("no origin; saved locally", OFFLINE)
+    git(
+        "fetch",
+        "--quiet",
+        "--no-tags",
+        "origin",
+        f"refs/heads/main:{REMOTE}",
+        timeout=4 if refresh else 10,
+    )
+    remote = git("rev-parse", REMOTE)
+    target = integrate(local, remote)
+    if not refresh and target != remote:
+        git(
+            "push", "--quiet", "origin", f"{target}:refs/heads/main", timeout=10
+        )
+    FRESH.touch()
+    print("dev-sync: refreshed" if refresh else "dev-sync: synchronized")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--refresh",
+        action="store_true",
+        help="fetch if stale (60 seconds), without pushing",
+    )
+    args = parser.parse_args()
+    if not GIT.is_dir():
+        stop("expected a standalone Git vault at ~/dev-mem", UNCONFIGURED)
+    # Never inherit the caller's checkout or index, e.g. from a Git hook.
+    for key in (
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_COMMON_DIR",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    ):
+        os.environ.pop(key, None)
+    os.environ["GIT_TERMINAL_PROMPT"] = "0"
+    with (GIT / "dev-sync.lock").open("a") as file:
+        lock(file, args.refresh)
+        sync(args.refresh)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except OSError as error:
+        stop(error, 1)

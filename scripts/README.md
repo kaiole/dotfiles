@@ -6,6 +6,7 @@ Standalone commands, one directory per tool.
 | --- | --- |
 | `awake/` | `awake`: toggles a machine-wide lock against idle sleep (not screen blanking or locking) that outlives the pane, tmux and SSH, until toggled off or a reboot; `awake status` reports it; `prefix a` in tmux toggles it and the status line shows 󰛐 before the session while the lock is held (Linux: a logind inhibitor in the user unit `awake.service`; macOS: `caffeinate -i`) |
 | `clang/` | `cfmt`, `tidy` |
+| [dev-sync/](dev-sync/README.md) | `dev-sync`: synchronize private Markdown in `~/dev-mem` with Git; Pi hooks, a five-minute user timer (systemd or launchd) and manual handoffs |
 | `idea-archive/` | `idea-archive`: moves ideas in `~/vault/ideas/active` not edited for 30 days to `~/vault/ideas/archive`; run daily by `../systemd/idea-archive.timer` (Linux only) |
 | `media-clean/` | `media-clean`: deletes OBS recordings in `~/media/obs` older than seven days; run daily by `../systemd/media-clean.timer` (Linux only) |
 | `notifi/` | `notifi`: native tmux tree for pi and Claude Code (`prefix g` for all, `R/P/S` for running/pending/seen), next waiting agent (`prefix y`) and desktop notifications with a Focus action; see [notifi/README.md](notifi/README.md) (Rust; the desktop part is Linux/Hyprland only, the tmux part also builds on macOS) |
@@ -75,7 +76,7 @@ on each machine.
 
 ## Dependencies
 
-Commands are Zsh scripts, except `pi-check` (Node.js), `tmux-sessionizer` (Bash), and `notifi`,
+Commands are Zsh scripts, except `dev-sync` (Python 3.9+ and Git), `pi-check` (Node.js), `tmux-sessionizer` (Bash), and `notifi`,
 `wall_select` and `waybar_media` (Rust, built with cargo). They use clang-format,
 clang-tidy, fzf, and `$EDITOR` (default nvim). `awake` needs systemd
 (`systemd-run --user`, `systemd-inhibit`) and jq on Linux. `notifi` needs tmux at runtime,
