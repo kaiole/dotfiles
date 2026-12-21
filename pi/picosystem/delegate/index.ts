@@ -1,8 +1,8 @@
 import { join } from "node:path";
 import { getAgentDir, type AgentToolUpdateCallback, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { discoverAgents, resolveLoadout, THINKING_LEVELS } from "./src/agents.ts";
-import { Runner, type Outcome, type Task } from "./src/run.ts";
+import { discoverAgents, resolveLoadout, select, THINKING_LEVELS } from "./src/agents.ts";
+import { describe, selectionDetails, Runner, type Outcome, type Task } from "./src/run.ts";
 
 interface Settings { subagents?: { concurrency?: unknown; inactivityTimeout?: unknown } }
 const positive = (value: unknown, fallback: number) => (typeof value === "number" && Number.isFinite(value) && value > 0 ? value : fallback);
@@ -40,11 +40,11 @@ export default function delegate(pi: ExtensionAPI) {
             { deliverAs: "steer", triggerTurn: outcome.details.status !== "cancelled" });
         },
       });
-      return { content: [{ type: "text" as const, text: `Started ${task.name} in the background (${task.meta.status}). Its result arrives as a message when it finishes.` }], details: { name: task.name } };
+      return { content: [{ type: "text" as const, text: `Started ${describe(task.meta)} in the background (${task.meta.status}). Its result arrives as a message when it finishes.` }], details: { name: task.name, ...selectionDetails(task.meta) } };
     }
     const outcome = await new Promise<Outcome>((onFinish) => r.start(task, message, {
       signal, onFinish,
-      onUpdate: (text) => onUpdate?.({ content: [{ type: "text", text: `${task.name}: ${text}` }], details: { name: task.name } }),
+      onUpdate: (text) => onUpdate?.({ content: [{ type: "text", text: `${describe(task.meta)}: ${text}` }], details: { name: task.name } }),
     }));
     return { content: [{ type: "text" as const, text: outcome.text }], details: outcome.details, usage: outcome.usage, isError: !outcome.ok };
   }
@@ -56,54 +56,76 @@ export default function delegate(pi: ExtensionAPI) {
     await closing;
   });
 
-  // Never executionMode "sequential": that would serialize the whole turn, and fan-out is the point.
-  pi.registerTool({
-    name: "subagent",
-    label: "Subagent",
-    promptGuidelines: ["Use codemode for programmatic batches and subagents when independent reasoning is useful. Keep delegated tasks focused."],
-    description: [
-      "Run a headless worker. Choose a profile for its tools: scout (read-only code search, Luna medium), worker (edits and tests, Sol medium), researcher (web, Sol high).",
-      "Use the defaults unless the delegated task itself, not the whole project, warrants a different model or thinking level.",
-      "openai-codex/gpt-6-luna: low for mechanical edits, medium to high for exploration. openai-codex/gpt-6.1-terra: low to medium for focused, verifiable fixes.",
-      "openai-codex/gpt-6.2-sol: medium for routine implementation, high for fact-checking, high to xhigh for complex implementation.",
-      "Reserve openai-codex/gpt-6.3-astra for difficult architectural reasoning (high to xhigh) or conflicting evidence (xhigh).",
-      "It sees only your task text and the checkout. By default the call waits and returns the worker's final answer; several calls in one turn run in parallel.",
-      "background: true returns at once; the result arrives by itself between your later tool calls, or starts a turn when you are idle, so don't poll for it or redo the worker's task meanwhile.",
-      "A blocked worker says what it needs; answer with subagent_continue. Workers cannot spawn workers.",
-    ].join(" "),
-    parameters: Type.Object({
-      agent: Type.String({ description: "Profile name, e.g. scout, worker, researcher" }),
-      task: Type.String({ description: "Complete, self-contained instructions; the parent conversation is not copied" }),
-      name: Type.Optional(Type.String({ description: "Task name, unique in this session; default <agent>-<n>" })),
-      cwd: Type.Optional(Type.String({ description: "Working directory; default the parent's" })),
-      model: Type.Optional(Type.String({ description: "Override the profile's provider/model without changing thinking" })),
-      thinking: Type.Optional(Type.String({ enum: THINKING_LEVELS, description: "Override the profile's reasoning effort without changing model" })),
-      background: Type.Optional(Type.Boolean({ description: "Return at once; the result arrives later as a message" })),
-    }),
-    async execute(_id, params, signal, onUpdate, ctx) {
-      const { agents, warnings } = discoverAgents(ctx.cwd, ctx.isProjectTrusted());
-      const agent = agents.find((a) => a.name === params.agent);
-      if (!agent) {
-        throw new Error(`Unknown profile '${params.agent}'. Available: ${agents.map((a) => a.name).join(", ") || "none"}.${warnings.length ? `\nBroken profiles:\n${warnings.join("\n")}` : ""}`);
-      }
-      const r = runnerFor(ctx);
-      const task = r.create(params.name, resolveLoadout(agent, pi, ctx, params));
-      return run(r, task, params.task, params.background, signal, onUpdate);
-    },
+  const model = Type.String({ description: "Exact provider/model ID" });
+  const thinking = Type.String({ enum: THINKING_LEVELS, description: "Reasoning effort supported by this model" });
+
+  function registerSubagent(profiles: string) {
+    // Never executionMode "sequential": that would serialize the whole turn.
+    pi.registerTool({
+      name: "subagent",
+      label: "Subagent",
+      promptGuidelines: ["Use codemode for programmatic batches and subagents when independent reasoning is useful. Keep delegated tasks focused."],
+      description: [
+        "Run a headless worker. Choose the least access needed.", profiles,
+        "Choose model and thinking independently of access. Consider the delegated task's complexity, how easily you can check the answer and the cost of a mistake. Spend more on hard-to-verify or consequential work.",
+        "openai-codex/gpt-6-luna (fast, low cost): low for mechanical tasks, medium for focused exploration.",
+        "openai-codex/gpt-6.2-sol: medium for implementation and debugging, high for research, complex fixes and independent reviews.",
+        "openai-codex/gpt-6.3-astra (most expensive): high for architecture and high-stakes reviews, xhigh for subtle correctness problems or conflicting evidence.",
+        "Give it a self-contained task; it does not see your conversation. By default the call waits and returns the worker's final answer; several calls in one turn run in parallel.",
+        "background: true returns at once; the result arrives by itself between your later tool calls, or starts a turn when you are idle, so don't poll for it or redo the worker's task meanwhile.",
+        "A blocked worker says what it needs; answer with subagent_continue. Workers cannot spawn workers.",
+      ].join(" "),
+      parameters: Type.Object({
+        agent: Type.String({ description: "Capability profile name" }),
+        task: Type.String({ description: "Complete, self-contained instructions; the parent conversation is not copied" }),
+        model,
+        thinking,
+        name: Type.Optional(Type.String({ description: "Task name, unique in this session; default <agent>-<n>" })),
+        cwd: Type.Optional(Type.String({ description: "Working directory; default the parent's" })),
+        background: Type.Optional(Type.Boolean({ description: "Return at once; the result arrives later as a message" })),
+      }),
+      async execute(_id, params, signal, onUpdate, ctx) {
+        const { agents, warnings } = discoverAgents(ctx.cwd, ctx.isProjectTrusted());
+        const agent = agents.find((a) => a.name === params.agent);
+        if (!agent) {
+          throw new Error(`Unknown profile '${params.agent}'. Available: ${agents.map((a) => a.name).join(", ") || "none"}.${warnings.length ? `\nBroken profiles:\n${warnings.join("\n")}` : ""}`);
+        }
+        const r = runnerFor(ctx);
+        const task = r.create(params.name, resolveLoadout(agent, pi, ctx, params));
+        return run(r, task, params.task, params.background, signal, onUpdate);
+      },
+    });
+  }
+
+  // Register before other extensions inspect the tool inventory, then refresh
+  // the description once Pi has resolved project trust.
+  registerSubagent("");
+  pi.on("session_start", (_event, ctx) => {
+    const { agents } = discoverAgents(ctx.cwd, ctx.isProjectTrusted());
+    registerSubagent("Profiles: " + (agents.map((a) => `${a.name}: ${a.description}`).join(" ") || "none available."));
   });
 
   pi.registerTool({
     name: "subagent_continue",
     label: "Continue subagent",
-    description: "Send a finished worker a new message, resuming its session with the same profile, tools, model and thinking level. Waits for its answer unless background is true.",
+    description: "Resume a finished worker with its session and capabilities. Optionally change model or thinking; omitted values keep the latest selection. For an independent opinion start a fresh worker. Waits unless background is true.",
     parameters: Type.Object({
       name: Type.String({ description: "Task name from the subagent result" }),
       message: Type.String(),
+      model: Type.Optional(model),
+      thinking: Type.Optional(thinking),
       background: Type.Optional(Type.Boolean({ description: "Return at once; the result arrives later as a message" })),
     }),
     async execute(_id, params, signal, onUpdate, ctx) {
       const r = runnerFor(ctx);
-      return run(r, r.load(params.name), params.message, params.background, signal, onUpdate);
+      const task = r.load(params.name);
+      const { loadout } = task.meta;
+      const next = select(ctx, { model: params.model ?? loadout.model, thinking: params.thinking ?? loadout.thinking });
+      if (next.model !== loadout.model || next.thinking !== loadout.thinking) {
+        (task.meta.previous ??= []).push({ model: loadout.model, thinking: loadout.thinking });
+        Object.assign(loadout, next);
+      }
+      return run(r, task, params.message, params.background, signal, onUpdate);
     },
   });
 
@@ -127,7 +149,7 @@ export default function delegate(pi: ExtensionAPI) {
         ctx.ui.notify(r.cancel(name) ? `Cancelled ${name}` : `No running or queued subagent named ${name}`, "info");
         return;
       }
-      const lines = r.list().map((t) => `${t.name}  ${t.meta.status}  (${t.meta.loadout.agent})\n  pi --session-dir ${join(t.dir, "session")} --session ${t.meta.sessionId}`);
+      const lines = r.list().map((t) => `${describe(t.meta)} · ${t.meta.status}\n  pi --session-dir ${join(t.dir, "session")} --session ${t.meta.sessionId}`);
       ctx.ui.notify(lines.join("\n") || "No subagents in this session.", "info");
     },
   });

@@ -104,7 +104,7 @@ function types(dir) {
   writeFileSync(join(scratch, 'tsconfig.json'), JSON.stringify({
     compilerOptions: { target: 'ES2023', module: 'ESNext', moduleResolution: 'Bundler', strict: true,
       noEmit: true, skipLibCheck: true, allowImportingTsExtensions: true, types: ['node'], typeRoots: [join(dev, '@types')], paths },
-    files: [probe, ...[...packages, ...bare].map(name => join(extensions, name, 'index.ts'))],
+    files: [probe, join(extensions, 'delegate/src/git.ts'), ...[...packages, ...bare].map(name => join(extensions, name, 'index.ts'))],
   }));
   run(join(dev, '.bin/tsc'), ['-p', scratch]);
 }
@@ -163,15 +163,15 @@ Offline worker
 }
 
 function liveExa() {
-  // Exercise the shipped researcher, including its MCP allowlist. Only the
+  // Exercise the shipped web profile, including its MCP allowlist. Only the
   // provider is synthetic: it makes one fixed search and one fixed fetch.
-  const profile = readFileSync(join(extensions, 'delegate/agents/researcher.md'), 'utf8');
+  const profile = readFileSync(join(extensions, 'delegate/agents/web.md'), 'utf8');
   mkdirSync(join(agent, 'agents'), { recursive: true });
-  writeFileSync(join(agent, 'agents/researcher.md'), profile.replace('[builtin:mcp]', `[builtin:mcp, ${JSON.stringify(mock)}]`));
+  writeFileSync(join(agent, 'agents/web.md'), profile.replace('[builtin:mcp]', `[builtin:mcp, ${JSON.stringify(mock)}]`));
   const { exa } = json(join(home, 'mcp.json')).mcpServers;
   writeFileSync(join(agent, 'mcp.json'), JSON.stringify({ mcpServers: { exa } }));
   const output = run('pi', [...offline, '-ne', '-e', join(extensions, 'delegate/index.ts'), '-p', 'DELEGATE_RESEARCH']);
-  assert.match(output, /^Tool said: subagent-test\/mock:high mcp__exa__web_fetch_exa,mcp__exa__web_search_exa/);
+  assert.match(output, /^Tool said: \[subagent web-1 · web · subagent-test\/mock high · done .*\]\nsubagent-test\/mock:high mcp__exa__web_fetch_exa,mcp__exa__web_search_exa/);
 }
 
 async function main() {
@@ -180,7 +180,7 @@ async function main() {
   const provider = settings.defaultProvider;
   const model = settings.defaultModel;
   await check('runtime commands', () => {
-    const required = ['pi', 'npm', 'pgrep', 'rg', 'fd', 'tmux', 'tmux-sessionizer', 'notifi', 'fzf', json(join(home, 'extensions/split-editor.json')).editor];
+    const required = ['pi', 'npm', 'git', 'pgrep', 'rg', 'fd', 'tmux', 'tmux-sessionizer', 'notifi', 'fzf', json(join(home, 'extensions/split-editor.json')).editor];
     const mac = process.platform === 'darwin';
     console.log(`SKIP  ${mac ? 'Linux systemd/Hyprland' : 'macOS caffeinate'} (other platform)`);
     assert.deepEqual(missing([...required, mac ? 'caffeinate' : 'systemd-inhibit']), []);

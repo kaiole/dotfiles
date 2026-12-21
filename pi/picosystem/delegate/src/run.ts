@@ -4,14 +4,24 @@ import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renam
 import { basename, join } from "node:path";
 import { DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES, truncateHead, type JsonAgentSessionEvent, type UsageRecord } from "@earendil-works/pi-coding-agent";
 import type { AssistantMessage, Usage } from "@earendil-works/pi-ai";
-import { NAME, type Loadout } from "./agents.ts";
+import { NAME, type Loadout, type Selection } from "./agents.ts";
 import { renderPreloadedSkills } from "./skills.ts";
 
 const RULES = "You are a subagent. No human reads this session. Your final message is returned to the parent agent as your result. If you are blocked, state exactly what you need and stop. You share the checkout with the parent and possibly other workers: edit only files your task concerns, and do not commit, stash, checkout, reset or rebase.";
 const CANCELLED = "cancelled";
 
 export type Status = "queued" | "running" | "done" | "failed" | "cancelled";
-export interface Meta { name: string; loadout: Loadout; sessionId: string; status: Status }
+export interface Meta { name: string; loadout: Loadout; previous?: Selection[]; sessionId: string; status: Status }
+
+export function describe({ name, loadout, previous = [] }: Meta): string {
+  const route = [...previous, loadout].map(({ model, thinking }) => `${model} ${thinking}`).join(" → ");
+  return `${name} · ${loadout.agent} · ${route}`;
+}
+
+export function selectionDetails({ loadout: { agent, model, thinking }, previous }: Meta) {
+  return { agent, model, thinking, previous: previous?.slice() ?? [] };
+}
+
 export interface Task { name: string; dir: string; meta: Meta; child?: ChildProcess; cause?: string }
 export interface Outcome { ok: boolean; text: string; usage: Usage; details: Record<string, unknown> }
 interface Hooks {
@@ -36,7 +46,7 @@ export function workerArgs(dir: string, l: Loadout, sessionId: string, message: 
   return [
     "--mode", "json", "--no-extensions", ...l.extensions.flatMap((e) => ["-e", e]), "--no-prompt-templates",
     ...(l.extensions.includes("builtin:mcp") ? [] : ["--no-mcp"]),
-    "--tools", l.tools.join(","), "--thinking", l.thinking, ...(l.model ? ["--model", l.model] : []),
+    "--tools", l.tools.join(","), "--thinking", l.thinking, "--model", l.model,
     "--session-dir", join(dir, "session"), "--session-id", sessionId,
     "--append-system-prompt", join(dir, "prompt.md"), l.approveProject ? "--approve" : "--no-approve",
     // pi reads a message starting with @ as a file to attach, even after --.
@@ -219,7 +229,7 @@ export class Runner {
       if (!part) return;
       addUsage(usage, part);
       if (this.disposed || !hooks.onUsage) return;
-      const [provider, ...id] = (task.meta.loadout.model ?? "").split("/");
+      const [provider, ...id] = task.meta.loadout.model.split("/");
       hooks.onUsage({ kind: "subagent", note: task.name, provider: source?.provider ?? provider, model: source?.model ?? id.join("/"), usage: part });
     };
     const onLine = (line: string) => {
@@ -299,8 +309,8 @@ export class Runner {
     entry.hooks.onFinish({
       ok: !cause,
       usage,
-      text: `${body}\n\n[subagent ${task.name} · ${status} · ${usage.totalTokens} tokens · $${usage.cost.total.toFixed(4)}]`,
-      details: { name: task.name, agent: task.meta.loadout.agent, status, cause, usage, sessionDir: join(task.dir, "session"), sessionId: task.meta.sessionId, resultFile },
+      text: `[subagent ${describe(task.meta)} · ${status} · ${usage.totalTokens} tokens · $${usage.cost.total.toFixed(4)}]\n${body}`,
+      details: { name: task.name, ...selectionDetails(task.meta), status, cause, usage, sessionDir: join(task.dir, "session"), sessionId: task.meta.sessionId, resultFile },
     });
   }
 

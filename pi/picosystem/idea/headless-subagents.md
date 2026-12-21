@@ -27,8 +27,8 @@ extension.
 ## Tools
 
 ```ts
-subagent({ agent, task, name?, cwd?, model?, background? })
-subagent_continue({ name, message, background? })
+subagent({ agent, task, model, thinking, name?, cwd?, background? })
+subagent_continue({ name, message, model?, thinking?, background? })
 subagent_cancel({ name })
 ```
 
@@ -42,9 +42,9 @@ subagent_cancel({ name })
     end, so a busy parent never sees the result, asks the worker again, and
     then gets every result as its own turn.
 - `subagent_continue`: resume a finished worker's session with a new message.
-  Same profile, tools and model as its first run. This replaces
-  `ask_question`: a blocked worker says what it needs in its answer, and the
-  parent answers by continuing it.
+  Keep the saved capabilities and conversation. Optional model and thinking
+  overrides persist independently; omit both to keep the latest selection.
+  Start a fresh worker for an independent opinion.
 - `subagent_cancel`: kill a background or queued worker. Esc in the parent
   already cancels synchronous ones.
 - Fan-out: several `subagent` calls in one turn run in parallel (pi's default
@@ -54,17 +54,34 @@ subagent_cancel({ name })
 - Names default to `<agent>-<n>`, unique within the parent session.
 
 Human command: `/subagents` lists running, queued and recent tasks with their
-session paths. `/subagents cancel <name>` cancels one. Open a finished worker by
-hand with `pi --session-dir <dir> --session <id>`.
+profile, model, effort, transitions and session paths. `/subagents cancel <name>`
+cancels one. Open a finished worker with `pi --session-dir <dir> --session <id>`.
 
 ## Profiles
 
-Same discovery as now: bundled `agents/`, then `~/.pi/agent/agents/`, then the
-nearest trusted project `.pi/agents/`. A later file with the same name wins.
+Choose access independently of the task brief and model:
+
+- `readonly`: local read/search plus `git_status`, `git_diff`, `git_log` and
+  `git_show` via a worker-only extension. Check status and read untracked
+  files separately; a diff against the base doesn't include them. Git helpers
+  and clean filters are disabled, so filtered paths can differ from a normal
+  working-tree diff. Inspect dirty submodules in their own checkout.
+- `workspace`: local read/search, edit, write and shell (including tests).
+- `web`: only global Exa search and fetch.
+
+The parent supplies the responsibility and chooses an exact provider/model
+and supported thinking level. The tool description gives advice based on
+complexity, verifiability and consequences, not a fixed mapping from access.
+The tool allowlist limits operations; it is not a filesystem sandbox.
+
+Discovery at session start (also on reload): bundled `agents/`, then
+`~/.pi/agent/agents/`, then the nearest trusted project `.pi/agents/`.
+A later file with the same name wins. The parent sees the effective names
+and descriptions. Dispatch rechecks the current profiles.
 
 Frontmatter: `name`, `description`, `tools`, and optionally `extensions`,
-`skills` (preloaded into the prompt), `model`, `thinking`. The body is
-appended to the system prompt.
+`skills` (preloaded into the prompt). The body is appended to the system
+prompt. Remove legacy `model` and `thinking` fields from custom profiles.
 
 **Any other key is an error for that profile.** An old `isolation: worktree`
 must not be silently ignored and leave an editing worker in the shared
@@ -80,7 +97,7 @@ Port from `sub-agents`: `parseAgent`/`discoverAgents`/`resolveLoadout` from
 ```
 pi --mode json --no-extensions -e <ext providing each tool>... \
    --no-prompt-templates --tools <profile tools> \
-   --thinking <t> [--model <m>] \
+   --thinking <t> --model <provider/model> \
    --session-dir <task>/session --session-id <uuid> \
    --append-system-prompt <task>/prompt.md \
    --approve | --no-approve \
@@ -88,7 +105,7 @@ pi --mode json --no-extensions -e <ext providing each tool>... \
 ```
 
 - `--no-extensions` also turns off built-in MCP. `-e` loads only the extensions
-  needed by the profile. Only the researcher explicitly loads `builtin:mcp`,
+  needed by the profile. Only `web` explicitly loads `builtin:mcp`,
   with the two global Exa tools. No notifi, woke, footer or delegate in workers.
 - `--tools` is an allowlist, so codemode is off unless the profile lists it.
 - Skills and context files (`AGENTS.md`) are still discovered, as in a normal
@@ -134,7 +151,8 @@ Read stdout as JSONL events (`docs/json.md`).
 - **Progress:** on each `tool_execution_start`, send `onUpdate` with the
   tool name and a short summary of its arguments, the elapsed time and the
   tokens.
-- **Result:** the text of the last assistant `message_end`.
+- **Result:** profile, model and effort (including changes), status, usage,
+  then the text of the last assistant `message_end`.
 - **Success:** exit code 0, **and** that message's `stopReason` is not
   `error`, `aborted` or `length`, **and** `agent_settled.aborted` is
   false. In JSON mode a failed response does *not* give a non-zero exit code
@@ -170,7 +188,7 @@ Read stdout as JSONL events (`docs/json.md`).
 
 `~/.pi/agent/subagents/<parent-session-id>/<name>/`:
 
-- `meta.json`: profile, resolved loadout, cwd, session id, status. Lets
+- `meta.json`: resolved loadout, previous selections, session id, status. Lets
   `subagent_continue` work after a parent `/reload` or resume.
 - `prompt.md`, `session/`, `result.md`, `stderr.log`.
 
@@ -194,7 +212,8 @@ Use the mock provider from `delegate/test/fixtures/mock-provider.ts`.
   is gone).
 - A busy parent sees a background result between its tool calls. Cancel
   removes a queued task.
-- `subagent_continue` reuses the session and loadout, also after a reload.
+- `subagent_continue` preserves the session and capabilities across model
+  and thinking changes, also after a reload.
 - Truncation saves the full result and returns its path.
 - Depth guard: a `subagent*` tool in a profile is refused, and nothing
   registers when `PI_SUBAGENT=1` is set.

@@ -8,7 +8,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { RpcClient, type UsageRecord } from "@earendil-works/pi-coding-agent";
 import delegate from "../index.ts";
-import { discoverAgents } from "../src/agents.ts";
+import { discoverAgents, parseAgent } from "../src/agents.ts";
 
 // Real pi workers with the offline mock provider, in a throwaway agent dir (read lazily by getAgentDir).
 const home = mkdtempSync(join(tmpdir(), "delegate-test-"));
@@ -24,7 +24,7 @@ after(() => rmSync(home, { recursive: true, force: true }));
 const fixture = fileURLToPath(new URL("./fixtures/mock-provider.ts", import.meta.url));
 function profile(name: string, tools = "read", extra = "") {
   writeFileSync(join(agentDir, "agents", `${name}.md`),
-    `---\nname: ${name}\ndescription: Test profile.\ntools: ${tools}\nextensions: [${fixture}]\nmodel: subagent-test/mock\nthinking: off\n${extra}---\nMOCK_PROFILE_BODY\n`);
+    `---\nname: ${name}\ndescription: Test profile.\ntools: ${tools}\nextensions: [${fixture}]\n${extra}---\nMOCK_PROFILE_BODY\n`);
 }
 profile("mock");
 profile("sleeper", "bash");
@@ -32,7 +32,7 @@ profile("cont");
 profile("nested", "read, subagent");
 profile("old", "read", "isolation: worktree\n");
 // Keep the shipped profiles intact except for adding the provider extension to the test copies.
-for (const agent of discoverAgents(workdir, false).agents.filter((a) => ["scout", "worker", "researcher"].includes(a.name))) {
+for (const agent of discoverAgents(workdir, false).agents.filter((a) => ["readonly", "workspace", "web"].includes(a.name))) {
   const body = readFileSync(agent.source, "utf8").replace(/^extensions: .*\n/m, "");
   writeFileSync(join(agentDir, "agents", `${agent.name}.md`), body.replace(/^---\n/, `---\nextensions: ${JSON.stringify([...agent.extensions, fixture])}\n`));
 }
@@ -41,10 +41,12 @@ let sessions = 0;
 const open: (() => Promise<void>)[] = [];
 afterEach(async () => { for (const shutdown of open.splice(0)) await shutdown(); });
 
-function setup(settings: Record<string, unknown> = {}, sessionId = `parent-${++sessions}`) {
+function setup(settings: Record<string, unknown> = {}, sessionId = `parent-${++sessions}`, trusted = true) {
   const tools = new Map<string, any>();
   const handlers = new Map<string, (event: unknown, ctx: unknown) => unknown>();
   const sent: { message: any; options: any }[] = [];
+  const notifications: string[] = [];
+  const commands = new Map<string, any>();
   const statuses: (string | undefined)[] = [];
   const activities: { active: number; queued: number }[] = [];
   const delivered: number[] = [];
@@ -57,25 +59,31 @@ function setup(settings: Record<string, unknown> = {}, sessionId = `parent-${++s
     } },
     appendUsage: (record: UsageRecord) => usage.push(record),
     registerTool: (tool: any) => tools.set(tool.name, tool),
-    registerCommand: () => {},
+    registerCommand: (name: string, command: any) => commands.set(name, command),
     on: (event: string, handler: any) => handlers.set(event, handler),
     sendMessage: (message: any, options: any) => sent.push({ message, options }),
     getAllTools: () => [],
     getCommands: () => [],
-    getThinkingLevel: () => "off",
     getSettings: () => ({ subagents: settings }),
   };
   delegate(pi as any);
   const ctx = {
-    cwd: workdir, model: { provider: "subagent-test", id: "mock" }, thinkingLevel: "off", hasUI: false, isProjectTrusted: () => true,
-    ui: { setStatus: (_key: string, text?: string) => statuses.push(text), notify: () => {} },
+    cwd: workdir, hasUI: false, isProjectTrusted: () => trusted,
+    modelRegistry: { find: (provider: string, id: string) =>
+      provider === "subagent-test" && ["mock", "second"].includes(id) ? { reasoning: true } : undefined },
+    ui: { setStatus: (_key: string, text?: string) => statuses.push(text), notify: (message: string) => notifications.push(message) },
     sessionManager: { getSessionId: () => sessionId },
   };
+  handlers.get("session_start")?.({ type: "session_start" }, ctx);
+  const list = async () => {
+    await commands.get("subagents").handler("", ctx);
+    return notifications.at(-1)!;
+  };
   const call = (name: string, params: Record<string, unknown>, opts: { signal?: AbortSignal; onUpdate?: (text: string) => void } = {}) =>
-    tools.get(name).execute("call-id", params, opts.signal, (update: any) => opts.onUpdate?.(update.content[0].text), ctx);
+    tools.get(name).execute("call-id", name === "subagent" ? { model: "subagent-test/mock", thinking: "off", ...params } : params, opts.signal, (update: any) => opts.onUpdate?.(update.content[0].text), ctx);
   const shutdown = async () => { await handlers.get("session_shutdown")?.({ type: "session_shutdown", reason: "quit" }, ctx); };
   open.push(shutdown);
-  return { tools, sent, statuses, activities, delivered, usage, call, sessionId, shutdown };
+  return { tools, list, sent, statuses, activities, delivered, usage, call, sessionId, shutdown };
 }
 
 async function until(check: () => boolean, ms: number) {
@@ -85,15 +93,35 @@ async function until(check: () => boolean, ms: number) {
 const pgrep = (pattern: string) => { try { execFileSync("pgrep", ["-f", pattern]); return true; } catch { return false; } };
 const taskDir = (sessionId: string, name: string) => join(agentDir, "subagents", sessionId, name);
 
-test("bundled profiles default to Luna for scouting and Sol for implementation and research", () => {
-  const { agents } = discoverAgents(workdir, false);
-  const defaults = new Map(agents.map((a) => [a.name, [a.model, a.thinking]]));
-  assert.deepEqual(defaults.get("scout"), ["openai-codex/gpt-6-luna", "medium"]);
-  assert.deepEqual(defaults.get("worker"), ["openai-codex/gpt-6.2-sol", "medium"]);
-  assert.deepEqual(defaults.get("researcher"), ["openai-codex/gpt-6.2-sol", "high"]);
+test("new delegations require an exact model and supported effort; profiles cannot set either", async () => {
+  const { tools, call, sessionId } = setup();
+  assert.deepEqual(tools.get("subagent").parameters.required, ["agent", "task", "model", "thinking"]);
+  for (const key of ["model", "thinking"]) {
+    assert.throws(() => parseAgent(`---\nname: bad\ndescription: bad\ntools: read\n${key}: bad\n---`, "bad.md"), /Unknown key/);
+  }
+  for (const bad of [{ model: "" }, { model: "subagent-test/moc" }, { thinking: "max" }]) {
+    await assert.rejects(call("subagent", { agent: "mock", task: "never", ...bad }), /exact provider\/model|thinking level/);
+  }
+  assert.equal(existsSync(taskDir(sessionId, "mock-1")), false);
 });
 
-test("bundled profiles accept model overrides; only the researcher calls the two global Exa tools", async (t) => {
+test("the model sees effective capability profiles, respecting project trust", (t) => {
+  const local = join(workdir, ".pi", "agents");
+  mkdirSync(local, { recursive: true });
+  t.after(() => rmSync(join(workdir, ".pi"), { recursive: true }));
+  writeFileSync(join(local, "readonly.md"), "---\nname: readonly\ndescription: Project override.\ntools: read\n---\n");
+  const description = setup().tools.get("subagent").description;
+  assert.match(description, /readonly: Project override/);
+  assert.doesNotMatch(description, /inspect Git|terra/i);
+  assert.doesNotMatch(setup({}, undefined, false).tools.get("subagent").description, /Project override/);
+  const actual = answers(parent("PROFILES")).at(-1)!;
+  assert.match(actual, /mock: Test profile/);
+  assert.match(actual, /workspace: .*shell/);
+  assert.match(actual, /web: .*Exa/);
+  assert.doesNotMatch(actual, /old: Test profile/);
+});
+
+test("bundled capabilities are enforced; only web calls the two global Exa tools", async (t) => {
   const { call, usage } = setup();
   const log = join(home, "mcp.log");
   const config = join(agentDir, "mcp.json");
@@ -105,24 +133,39 @@ test("bundled profiles accept model overrides; only the researcher calls the two
     exposure: "hidden", toolExposure: { web_search_exa: "direct", web_fetch_exa: "direct", other: "direct" },
   } } }));
   writeFileSync(join(local, "mcp.json"), JSON.stringify({ mcpServers: { exa: { enabled: false } } }));
-  const scout = await call("subagent", { agent: "scout", task: "PROBE", model: "subagent-test/mock" });
-  assert.equal(scout.content[0].text.split("\n")[0], "subagent-test/mock:medium find,grep,ls,read");
-  const worker = await call("subagent", { agent: "worker", task: "PROBE", model: "subagent-test/mock", thinking: "low" });
-  assert.equal(worker.content[0].text.split("\n")[0], "subagent-test/mock:low bash,edit,find,grep,ls,read,write");
+  const reader = await call("subagent", { agent: "readonly", task: "PROBE", thinking: "medium" });
+  assert.equal(reader.isError, false, reader.content[0].text);
+  assert.equal(reader.content[0].text.split("\n")[1], "subagent-test/mock:medium find,git_diff,git_log,git_show,git_status,grep,ls,read");
+  const worker = await call("subagent", { agent: "workspace", task: "PROBE", thinking: "low" });
+  assert.equal(worker.content[0].text.split("\n")[1], "subagent-test/mock:low bash,edit,find,grep,ls,read,write");
   assert.equal(existsSync(log), false);
-  const result = await call("subagent", { agent: "researcher", task: "RESEARCH", model: "subagent-test/mock" });
+  const result = await call("subagent", { agent: "web", task: "RESEARCH", thinking: "high" });
   assert.equal(result.isError, false, result.content[0].text);
-  assert.equal(result.content[0].text.split("\n")[0], "subagent-test/mock:high mcp__exa__web_fetch_exa,mcp__exa__web_search_exa");
+  assert.equal(result.content[0].text.split("\n")[1], "subagent-test/mock:high mcp__exa__web_fetch_exa,mcp__exa__web_search_exa");
   assert.equal(readFileSync(log, "utf8"), "started\nweb_search_exa\nweb_fetch_exa\n");
   assert.equal(result.usage.totalTokens, 36);
   assert.deepEqual(usage, []);
+});
+
+test("a real readonly worker can review a diff without a shell or a parent-supplied file", async () => {
+  const repo = join(home, "review");
+  mkdirSync(repo);
+  const git = (...args: string[]) => execFileSync("git", ["-c", "core.hooksPath=/dev/null", ...args], { cwd: repo });
+  git("init", "-q");
+  git("-c", "user.name=Test", "-c", "user.email=test@example.test", "commit", "--allow-empty", "--no-gpg-sign", "-qm", "base");
+  writeFileSync(join(repo, "change"), "staged\n");
+  git("add", "change");
+  writeFileSync(join(repo, "change"), "staged\nunstaged\n");
+  const review = await setup().call("subagent", { agent: "readonly", task: "REVIEW", cwd: repo, thinking: "high" });
+  assert.equal(review.isError, false, review.content[0].text);
+  assert.match(review.content[0].text, /\+staged\n\+unstaged/);
 });
 
 test("the worker's final answer is the result, with its usage and files", async () => {
   const { call, sessionId } = setup();
   const result = await call("subagent", { agent: "mock", task: "PROMPT_CHECK" });
   assert.equal(result.isError, false, result.content[0].text);
-  assert.match(result.content[0].text, /^Echo: PROMPT_CHECK\n\n\[subagent mock-1 · done · 12 tokens · \$0\.0010\]$/);
+  assert.match(result.content[0].text, /^\[subagent mock-1 · mock · subagent-test\/mock off · done · 12 tokens · \$0\.0010\]\nEcho: PROMPT_CHECK$/);
   assert.equal(result.usage.totalTokens, 12);
   const dir = taskDir(sessionId, "mock-1");
   const meta = JSON.parse(readFileSync(join(dir, "meta.json"), "utf8"));
@@ -135,14 +178,14 @@ test("the worker's final answer is the result, with its usage and files", async 
 test("a task starting with @ reaches the worker as text", async () => {
   const result = await setup().call("subagent", { agent: "mock", task: "@nofile here" });
   assert.equal(result.isError, false, result.content[0].text);
-  assert.match(result.content[0].text, /^Echo: +@nofile here/);
+  assert.match(result.content[0].text, /\nEcho: +@nofile here/);
 });
 
 test("an error stop reason fails although pi exits 0", async () => {
   const result = await setup().call("subagent", { agent: "mock", task: "ERROR" });
   assert.equal(result.isError, true);
   assert.equal(result.details.status, "failed");
-  assert.match(result.content[0].text, /^Subagent mock-1 failed: stop reason error \(Deliberate mock failure\.\)/);
+  assert.match(result.content[0].text, /\nSubagent mock-1 failed: stop reason error \(Deliberate mock failure\.\)/);
 });
 
 test("a non-zero exit fails", async () => {
@@ -164,11 +207,11 @@ test("the queue runs at most N at once and starts them in order", async () => {
   const started: string[] = [];
   const updates: string[] = [];
   const results = await Promise.all([0, 1, 2, 3, 4].map((i) => call("subagent", { agent: "mock", task: "WAIT", name: `q${i}` }, {
-    onUpdate: (text) => { updates.push(text); if (text === `q${i}: running`) started.push(`q${i}`); },
+    onUpdate: (text) => { updates.push(text); if (text === `q${i} · mock · subagent-test/mock off: running`) started.push(`q${i}`); },
   })));
   assert.ok(results.every((result) => !result.isError));
   assert.deepEqual(started, ["q0", "q1", "q2", "q3", "q4"]);
-  assert.ok(updates.includes("q4: queued (2 ahead)"));
+  assert.ok(updates.includes("q4 · mock · subagent-test/mock off: queued (2 ahead)"));
   assert.ok(statuses.includes("agents 2 running · 3 queued"));
   assert.deepEqual(activities.map(({ active, queued }) => [active, queued]),
     [[1, 0], [2, 0], [2, 1], [2, 2], [2, 3], [2, 2], [2, 1], [2, 0], [1, 0], [0, 0]]);
@@ -189,13 +232,13 @@ test("abort kills the worker and the sleep its bash runs", async () => {
 test("a background result is steered into the parent", async () => {
   const { call, sent, usage, delivered } = setup();
   const started = await call("subagent", { agent: "mock", task: "bg", background: true });
-  assert.match(started.content[0].text, /^Started mock-1 in the background \(running\)/);
+  assert.match(started.content[0].text, /^Started mock-1 · mock · subagent-test\/mock off in the background \(running\)/);
   await until(() => sent.length === 1, 15_000);
   assert.deepEqual(delivered, [0, 1], "result sent before announcing idle");
   assert.equal(started.usage, undefined);
   assert.deepEqual(usage, [{ kind: "subagent", note: "mock-1", provider: "subagent-test", model: "mock", usage: sent[0]!.message.details.usage }]);
   assert.equal(sent[0]!.message.customType, "subagent-result");
-  assert.match(sent[0]!.message.content, /^Echo: bg/);
+  assert.match(sent[0]!.message.content, /subagent-test\/mock off · done .*\]\nEcho: bg/);
   assert.deepEqual(sent[0]!.options, { deliverAs: "steer", triggerTurn: true });
 });
 
@@ -239,10 +282,12 @@ test("failed background workers still deliver diagnostics, including synchronous
 });
 
 test("cancel removes a queued task before it starts", async () => {
-  const { call, sent, sessionId } = setup({ concurrency: 1 });
+  const { call, sent, sessionId, list } = setup({ concurrency: 1 });
   await call("subagent", { agent: "mock", task: "WAIT", name: "first", background: true });
   const queued = await call("subagent", { agent: "mock", task: "never", name: "second", background: true });
   assert.match(queued.content[0].text, /\(queued\)/);
+  await assert.rejects(call("subagent_continue", { name: "second", message: "x", model: "subagent-test/second" }), /still queued/);
+  assert.match(await list(), /second · mock · subagent-test\/mock off · queued/);
   assert.match((await call("subagent_cancel", { name: "second" })).content[0].text, /^Cancelled second/);
   await until(() => sent.length === 2, 15_000);
   const dir = taskDir(sessionId, "second");
@@ -252,18 +297,27 @@ test("cancel removes a queued task before it starts", async () => {
   await assert.rejects(call("subagent_cancel", { name: "second" }), /No running or queued subagent/);
 });
 
-test("subagent_continue reuses the session and loadout, also after a reload", async () => {
+test("continuation preserves session and capabilities, updates model and effort independently across reloads", async () => {
   const first = setup();
-  assert.match((await first.call("subagent", { agent: "cont", task: "one", thinking: "high" })).content[0].text, /^Echo: one\n/);
-  assert.match((await first.call("subagent_continue", { name: "cont-1", message: "two" })).content[0].text, /^Echo: one \| two\n/);
-  // A reload is a new extension instance; it must work from meta.json, not the profile.
+  const name = "cont-1";
+  await first.call("subagent", { agent: "cont", task: "one", thinking: "high" });
+  const second = await first.call("subagent_continue", { name, message: "two", model: "subagent-test/second" });
+  assert.match(second.content[0].text, /mock high → subagent-test\/second high · done .*\]\nEcho: one \| two$/);
+  assert.equal(second.details.model, "subagent-test/second");
+  assert.equal(second.details.thinking, "high");
+  await first.shutdown();
   rmSync(join(agentDir, "agents", "cont.md"));
   const reloaded = setup({}, first.sessionId);
-  const third = await reloaded.call("subagent_continue", { name: "cont-1", message: "three" });
-  assert.match(third.content[0].text, /^Echo: one \| two \| three\n/);
-  const probe = await reloaded.call("subagent_continue", { name: "cont-1", message: "PROBE" });
-  assert.match(probe.content[0].text, /^subagent-test\/mock:high read\n/);
-  assert.equal(readdirSync(join(taskDir(first.sessionId, "cont-1"), "session")).length, 1);
+  assert.match(await reloaded.list(), /cont-1 · cont · subagent-test\/mock high → subagent-test\/second high · done/);
+  const probe = () => reloaded.call("subagent_continue", { name, message: "PROBE" });
+  assert.match((await probe()).content[0].text, /\nsubagent-test\/second:high read$/);
+  const third = await reloaded.call("subagent_continue", { name, message: "PROBE", thinking: "low" });
+  assert.match(third.content[0].text, /second high → subagent-test\/second low · done .*\]\nsubagent-test\/second:low read$/);
+  await assert.rejects(reloaded.call("subagent_continue", { name, message: "x", model: "invalid" }), /exact provider/);
+  const last = await probe();
+  assert.match(last.content[0].text, /\nsubagent-test\/second:low read$/);
+  assert.equal(last.details.previous.length, 2);
+  assert.equal(readdirSync(join(taskDir(first.sessionId, name), "session")).length, 1);
   await assert.rejects(reloaded.call("subagent_continue", { name: "missing", message: "x" }), /No subagent named 'missing'/);
 });
 
@@ -289,7 +343,7 @@ test("a real pi parent loads the extension and gets the worker's answer", async 
   const end = events.find((e) => e.type === "tool_execution_end" && e.toolName === "subagent");
   assert.equal(end.result.usage.totalTokens, 12);
   assert.equal(events.some((e) => e.type === "entry_appended" && e.entry.type === "usage"), false);
-  assert.match(answers(events).at(-1)!, /^Tool said: Echo: inner\n/);
+  assert.match(answers(events).at(-1)!, /^Tool said: \[subagent mock-1 .*\]\nEcho: inner$/);
 });
 
 test("a busy parent sees a background result between its tool calls", async () => {
@@ -336,11 +390,11 @@ test("depth guard: subagent tools are refused in profiles, and nothing registers
 });
 
 test("a profile with an unknown key is rejected, and a broken override hides the bundled one", async () => {
-  writeFileSync(join(agentDir, "agents", "scout.md"), "---\nname: scout\ndescription: Broken override.\ntools: read\nisolation: worktree\n---\n");
+  writeFileSync(join(agentDir, "agents", "readonly.md"), "---\nname: readonly\ndescription: Broken override.\ntools: read\nisolation: worktree\n---\n");
   const { agents, warnings } = discoverAgents(workdir, false);
   const names = agents.map((agent) => agent.name);
-  assert.ok(!names.includes("old") && !names.includes("scout"));
-  assert.ok(names.includes("worker") && names.includes("researcher"));
+  assert.ok(!names.includes("old") && !names.includes("readonly"));
+  assert.ok(names.includes("workspace") && names.includes("web"));
   assert.ok(warnings.some((w) => w.includes("old.md: Unknown key: isolation")));
   await assert.rejects(setup().call("subagent", { agent: "old", task: "x" }), /Unknown profile 'old'[\s\S]*Unknown key: isolation/);
 });

@@ -41,15 +41,17 @@ Both Pi and Claude append arguments when there is no placeholder. Keep
 
 `activity.ts` gives notifi and woke the same lifecycle: final `agent_settled`,
 blocking UI prompts, compaction, shutdown and `delegate:activity` worker counts.
-Scout defaults to Codex GPT-6 Luna (read-only, medium), worker to GPT-6.2
-Sol (edits/tests, medium) and researcher to Sol (web, high). The parent
-chooses the profile for its tools and can override `model` and `thinking`
-independently for the delegated task. See the `subagent` description in
-`picosystem/delegate/index.ts` for guidance. Each setting falls back to the
-profile, then the parent. Continuations reuse the original settings.
-`subagents.concurrency` is 4;
-`subagents.inactivityTimeout` defaults to 600 seconds. Only the researcher
-reloads `builtin:mcp` under `--no-extensions`, without project MCP overrides.
+The parent chooses a capability profile, an exact provider/model and a
+supported thinking level for every new task. `readonly` offers local search
+and Git inspection (status, diff, log, show), `workspace` adds editing and
+shell execution to local search, and `web` exposes only Exa search and fetch.
+Only `web` reloads `builtin:mcp` under `--no-extensions`, without project MCP
+overrides. The `subagent` description lists discovered profiles and gives
+Luna/Sol/Astra selection guidance (`picosystem/delegate/index.ts`).
+`subagent_continue` keeps the session and capabilities; optional `model`
+and `thinking` changes persist independently. Tool results and `/subagents`
+show the selection and transitions. See [the design](picosystem/idea/headless-subagents.md).
+`subagents.concurrency` is 4; `subagents.inactivityTimeout` defaults to 600 seconds.
 [Exa](https://docs.exa.ai/reference/exa-mcp) is rate-limited. If unavailable,
 the parent can retrieve public primary sources directly over HTTP.
 
@@ -64,7 +66,7 @@ the parent can retrieve public primary sources directly over HTTP.
 ## Verify
 
 Tested with Pi 1.10.0. Use the Node.js Pi distribution (Node 22.19+), npm,
-tmux, nvim, fzf, ripgrep and the dotfiles commands. Install Poppler and qpdf
+Git, tmux, nvim, fzf, ripgrep and the dotfiles commands. Install Poppler and qpdf
 for PDFs (`brew install poppler qpdf` or Arch `pacman -S poppler qpdf`).
 Tesseract plus language data is optional. Once per checkout, and after lockfile
 updates, prepare the test dependencies separately:
@@ -86,5 +88,5 @@ warnings. To check native UI integration manually, use a fresh tmux pane and
 try `ctrl+b`, `/notifi test`, `/woke` and `/immortalize` in `qpi`.
 
 `pi-check --live` additionally spends one small Codex prompt and runs a public
-search and fetch through an isolated researcher with real Exa and a mock
+search and fetch through the web profile with real Exa and a mock
 model. This is a connectivity check, not a behavioral evaluation.

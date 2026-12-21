@@ -14,10 +14,10 @@ export default function (pi: ExtensionAPI) {
   });
   pi.registerProvider("subagent-test", {
     api: "subagent-test-api", apiKey: "test-only", baseUrl: "http://unused.invalid",
-    models: [{
-      id: "mock", name: "Offline mock", reasoning: true, input: ["text"],
+    models: ["mock", "second"].map((id) => ({
+      id, name: `Offline ${id}`, reasoning: true, input: ["text" as const],
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 128000, maxTokens: 1000,
-    }],
+    })),
     streamSimple(model, context, options) {
       const stream = createAssistantMessageEventStream();
       const users = context.messages.filter((m) => m.role === "user").map((m) =>
@@ -43,8 +43,11 @@ export default function (pi: ExtensionAPI) {
         const seen = users.some((u) => u.includes("Echo: inner"));
         let toolCall: ToolCall | undefined;
         const tools = getCurrentTools(context.messages).map((t) => t.name).sort();
+        if (last === "REVIEW" && !calls) {
+          toolCall = { type: "toolCall", id: "diff", name: "git_diff", arguments: { base: "HEAD" } };
+        }
         if (last === "DELEGATE_RESEARCH" && !calls) {
-          toolCall = { type: "toolCall", id: "research", name: "subagent", arguments: { agent: "researcher", task: "RESEARCH", model: "subagent-test/mock" } };
+          toolCall = { type: "toolCall", id: "research", name: "subagent", arguments: { agent: "web", task: "RESEARCH", model: "subagent-test/mock", thinking: "high" } };
         }
         if (last === "RESEARCH" && toolResult?.role === "toolResult" && toolResult.isError) {
           throw new Error(`${toolResult.toolName} failed: ${JSON.stringify(toolResult.content).slice(0, 300)}`);
@@ -55,12 +58,12 @@ export default function (pi: ExtensionAPI) {
           toolCall = { type: "toolCall", id: `exa-${calls}`, name, arguments: calls === 0
             ? { query: "Node.js native TypeScript type stripping", objective: "Find the official Node.js TypeScript docs", numResults: 2 }
             : { urls: ["https://nodejs.org/api/typescript.html"], maxCharacters: 2000 } };
-        } else if ((busy || last === "IDLE") && calls === 0) toolCall = { type: "toolCall", id: "bg-call", name: "subagent", arguments: { agent: "mock", task: busy ? "inner" : "WAIT", background: true } };
+        } else if ((busy || last === "IDLE") && calls === 0) toolCall = { type: "toolCall", id: "bg-call", name: "subagent", arguments: { agent: "mock", model: "subagent-test/mock", thinking: "off", task: busy ? "inner" : "WAIT", background: true } };
         else if (busy && !seen && calls <= 20) toolCall = { type: "toolCall", id: `nap-${calls}`, name: "bash", arguments: { command: "sleep 0.5" } };
         else if (!busy && (last === "SLEEP" || last === "SPAWN") && !toolResult) {
           toolCall = last === "SLEEP"
             ? { type: "toolCall", id: "sleep-call", name: "bash", arguments: { command: "sleep 47.31" } }
-            : { type: "toolCall", id: "spawn-call", name: "subagent", arguments: { agent: "mock", task: "inner" } };
+            : { type: "toolCall", id: "spawn-call", name: "subagent", arguments: { agent: "mock", task: "inner", model: "subagent-test/mock", thinking: "off" } };
         }
         if (toolCall) {
           output.content = [toolCall];
@@ -70,7 +73,8 @@ export default function (pi: ExtensionAPI) {
           stream.push({ type: "done", reason: "toolUse", message: output });
           return;
         }
-        const answer = last === "PROBE" || last === "RESEARCH" ? `${model.provider}/${model.id}:${options?.reasoning} ${tools.join(",")}`
+        const answer = last === "PROFILES" ? getCurrentTools(context.messages).find((t) => t.name === "subagent")?.description ?? "absent"
+          : last === "PROBE" || last === "RESEARCH" ? `${model.provider}/${model.id}:${options?.reasoning} ${tools.join(",")}`
           : busy ? (seen ? "Saw the result mid-run" : "Never saw the result")
           : last === "HUGE" ? Array.from({ length: 3000 }, (_, i) => `line ${i + 1}`).join("\n")
           : toolResult?.role === "toolResult" ? `Tool said: ${toolResult.content.map((p) => (p.type === "text" ? p.text : "")).join("")}`
