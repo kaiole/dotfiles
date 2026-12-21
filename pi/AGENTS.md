@@ -19,8 +19,11 @@ fresh Pi to pick up new defaults; `/reload` refreshes extensions and resources.
 | `extensions/split-editor.json` | `config/split-editor.json` | Settings for the split-editor package |
 
 `settings.json` lists individual `../skills/` directories. `brainstorm` and
-`save-idea` can be picked automatically; `/skill:handoff [scope]` and
-`/skill:skel [project name]` are manual.
+`save-idea` can be picked automatically. Invoke the others explicitly:
+`/skill:handoff [scope]`, `/skill:skel [project name]` or `/skill:ship [task]`.
+Ship reads the three standalone stages in order: `/skill:implement` (local
+commits), `/skill:review` (independent review and local fixes), `/skill:pr`
+(push, open or update the PR and monitor CI). Merging stays with the user.
 Both Pi and Claude append arguments when there is no placeholder. Keep
 `socratic-tutor` Claude-only; don't link or discover the entire skills tree.
 

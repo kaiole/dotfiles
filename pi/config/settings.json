@@ -18,7 +18,11 @@
   "skills": [
     "~/dotfiles/skills/brainstorm",
     "~/dotfiles/skills/handoff",
+    "~/dotfiles/skills/implement",
+    "~/dotfiles/skills/pr",
+    "~/dotfiles/skills/review",
     "~/dotfiles/skills/save-idea",
+    "~/dotfiles/skills/ship",
     "~/dotfiles/skills/skel"
   ],
   "theme": "palette",
