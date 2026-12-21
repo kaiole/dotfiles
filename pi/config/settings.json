@@ -13,10 +13,12 @@
     "~/dotfiles/pi/picosystem/notifi",
     "~/dotfiles/pi/picosystem/delegate",
     "~/dotfiles/pi/picosystem/woke",
-    "~/dotfiles/pi/picosystem/browse"
+    "~/dotfiles/pi/picosystem/browse",
+    "~/dotfiles/pi/picosystem/dev-memory"
   ],
   "skills": [
     "~/dotfiles/skills/brainstorm",
+    "~/dotfiles/skills/dev-memory",
     "~/dotfiles/skills/handoff",
     "~/dotfiles/skills/implement",
     "~/dotfiles/skills/pr",

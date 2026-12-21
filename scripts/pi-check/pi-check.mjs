@@ -18,7 +18,7 @@ const home = join(homedir(), '.pi/agent');
 const extensions = join(repo, 'pi/picosystem');
 const probe = join(import.meta.dirname, 'probe.ts');
 const mock = join(extensions, 'delegate/test/fixtures/mock-provider.ts');
-const packages = ['pdf-reader', 'split-editor', 'footer', 'notifi', 'delegate', 'woke', 'browse'];
+const packages = ['pdf-reader', 'split-editor', 'footer', 'notifi', 'delegate', 'woke', 'browse', 'dev-memory'];
 const bare = ['immortalize', 'tmux-sessionizer'];
 const scratch = realpathSync(mkdtempSync(join(tmpdir(), 'pi-check-')));
 const agent = join(scratch, 'agent');
@@ -111,7 +111,11 @@ function types(dir) {
 
 async function session() {
   const { RpcClient } = await import(env.PI_SDK);
-  const client = new RpcClient({ cwd: scratch, env, args: offline, cliPath: env.PI_TEST_CLI });
+  // The dev-memory extension may read local notes even in offline mode.
+  const testHome = join(scratch, 'home');
+  mkdirSync(testHome);
+  symlinkSync(repo, join(testHome, 'dotfiles'));
+  const client = new RpcClient({ cwd: scratch, env: { ...env, HOME: testHome }, args: offline, cliPath: env.PI_TEST_CLI });
   mkdirSync(join(agent, 'agents'));
   writeFileSync(join(agent, 'agents/mock.md'), `---
 name: mock
@@ -130,7 +134,7 @@ Offline worker
     const commands = (await client.getCommands()).map(c => c.name);
     for (const name of ['immortalize', 'pdf-index', 'pdf-tools', 'subagents', 'notifi', 'woke']) assert.ok(commands.includes(name), name);
     assert.deepEqual(commands.filter(c => c.startsWith('skill:')).sort(), [
-      'skill:brainstorm', 'skill:handoff', 'skill:implement', 'skill:pr',
+      'skill:brainstorm', 'skill:dev-memory', 'skill:handoff', 'skill:implement', 'skill:pr',
       'skill:review', 'skill:save-idea', 'skill:ship', 'skill:skel',
     ]);
     const before = await client.getState();

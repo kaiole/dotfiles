@@ -18,9 +18,10 @@ fresh Pi to pick up new defaults; `/reload` refreshes extensions and resources.
 | `extensions/tmux-sessionizer` | `picosystem/tmux-sessionizer/` | Bare extension: `ctrl+f` → `~/.local/bin/tmux-sessionizer` |
 | `extensions/split-editor.json` | `config/split-editor.json` | Settings for the split-editor package |
 
-`settings.json` lists individual `../skills/` directories. `brainstorm` and
-`save-idea` can be picked automatically. Invoke the others explicitly:
-`/skill:handoff [scope]`, `/skill:skel [project name]` or `/skill:ship [task]`.
+`settings.json` lists individual `../skills/` directories. `brainstorm`,
+`dev-memory` and `save-idea` can be picked automatically. Invoke the others
+explicitly: `/skill:handoff [scope]`, `/skill:skel [project name]` or
+`/skill:ship [task]`.
 Ship reads the three standalone stages in order: `/skill:implement` (local
 commits), `/skill:review` (independent review and local fixes), `/skill:pr`
 (push, open or update the PR and monitor CI). Merging stays with the user.
@@ -38,6 +39,7 @@ Both Pi and Claude append arguments when there is no placeholder. Keep
 | `delegate/` | Headless workers. `/subagents` lists tasks, `/subagents cancel <name>` stops one. Profiles in `agents/`, task dirs in `~/.pi/agent/subagents/`. |
 | `notifi/` | Running, attention, completion and failure via `notifi` (tmux on both platforms, desktop on Hyprland). See `../scripts/notifi/README.md`. |
 | `woke/` | Inhibits idle sleep while work remains (Linux logind or macOS caffeinate); `/woke` reports status. |
+| `dev-memory/` | Gives the `dev-memory` skill a private workspace and an effort-name index. Refreshes it before prompts and syncs in the background when the agent settles. |
 
 `activity.ts` gives notifi and woke the same lifecycle: final `agent_settled`,
 blocking UI prompts, compaction, shutdown and `delegate:activity` worker counts.
@@ -90,3 +92,18 @@ try `ctrl+b`, `/notifi test`, `/woke` and `/immortalize` in `qpi`.
 `pi-check --live` additionally spends one small Codex prompt and runs a public
 search and fetch through the web profile with real Exa and a mock
 model. This is a connectivity check, not a behavioral evaluation.
+
+## Private development memory
+
+When `~/dev-mem` exists, `dev-memory` mirrors the canonical Git worktree root
+relative to home (or the launch directory for non-Git projects). It is disabled
+in home itself, outside home, and in the vault. It neither creates workspaces
+nor reads note contents: it advertises up to 32 direct slug-named directories
+with a regular `README.md`. The skill handles detailed reading and updates.
+
+`~/.local/bin/dev-sync --refresh` checks freshness before each new prompt;
+`dev-sync` runs without waiting at final settlement. The CLI owns locking,
+timeouts and the 60-second freshness window. Offline and conflict warnings
+appear in the footer; conflicts also tell the model not to rely on the notes.
+`PI_OFFLINE=1` leaves the local index available without running `dev-sync`.
+The package tests use temporary homes and a fake `dev-sync`.
