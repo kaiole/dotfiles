@@ -9,8 +9,8 @@
 # Only sleep is blocked: the screen still blanks and locks on idle, and closing
 # the lid still suspends. Linux holds a logind block inhibitor, which
 # hypridle's suspend waits on (hypr/hypridle.conf); macOS runs `caffeinate -i`.
-# status asks whether the lock itself is held, not a flag kept beside it, so a
-# holder that dies takes the tmux indicator with it.
+# On macOS status also shows Mini Caffeine and other manual caffeinate locks.
+# Only held/hold/release control the toggle; never release someone else's lock.
 #
 # Linux: the holder is the transient user unit awake.service, outside the
 # caller's pane, session and SSH scopes, so closing them leaves it alone and
@@ -40,6 +40,7 @@ case $OSTYPE in
         'any(.[]; .pid == $pid and .who == "awake" and .what == "sleep" and .mode == "block")' \
         >/dev/null
     }
+    active() { held; }
     hold() {
       systemd-run --user --quiet --collect --unit=$unit \
         --description="awake: keep this machine from sleeping" \
@@ -52,6 +53,44 @@ case $OSTYPE in
   darwin*)
     selector=(-u $UID -f -x 'awake:caffeinate -i')
     held() { pgrep $selector >/dev/null; }
+    active() {
+      local line cmd
+      local -a sources=()
+      local -aU pids=()
+      local -i mini=0 own=0 manual=0 system_sleep=0
+      local assertion='^[[:space:]]*pid ([0-9]+)\((mini|caffeinate)\): .* (PreventUserIdleSystemSleep|PreventSystemSleep) named: '
+
+      # Mini uses IOKit directly. Check actual sleep assertions, not display
+      # locks or the system-wide idle flag (also held by background services).
+      for line in "${(@f)$(pmset -g assertions)}"; do
+        # caffeinate -s is effective only on AC, even if its PID is listed.
+        [[ $line =~ '^[[:space:]]*PreventSystemSleep[[:space:]]+1' ]] && system_sleep=1
+        [[ $line =~ $assertion ]] || continue
+        [[ $match[3] == PreventSystemSleep && $system_sleep == 0 ]] && continue
+        if [[ $match[2] == mini ]]; then
+          [[ $line == *'named: "mini Caffeine"'* ]] && mini=1
+        else
+          pids+=($match[1])
+        fi
+      done
+
+      # Only look up the assertion holders, once per tmux refresh. Pi's
+      # holder runs a shell reading _woke; Claude tags its own argv[0].
+      if (( $#pids )); then
+        for cmd in "${(@f)$(ps -ww -o args= -p ${(j:,:)pids} 2>/dev/null)}"; do
+          case $cmd in
+            'awake:caffeinate -i') own=1 ;;
+            'claude:caffeinate '*|*' /bin/sh -c '*'read -r _woke;'*) ;;
+            caffeinate|caffeinate\ *|*/caffeinate|*/caffeinate\ *) manual=1 ;;
+          esac
+        done
+      fi
+      (( own )) && sources+=(awake)
+      (( mini )) && sources+=("Mini Caffeine")
+      (( manual )) && sources+=(caffeinate)
+      (( $#sources )) || return 1
+      summary="awake: on (${(j:, :)sources})"
+    }
     hold() {
       # Ignore hangup and close the caller's streams so SSH can disconnect.
       ( trap '' HUP; exec -a awake:caffeinate /usr/bin/caffeinate -i ) </dev/null >/dev/null 2>&1 &!
@@ -61,11 +100,13 @@ case $OSTYPE in
   *) die "unsupported system: $OSTYPE" ;;
 esac
 
+# active reports all manual sources; held below tests only our own lock.
+summary="awake: on"
 if (( $# == 2 )) && [[ $1 == status && $2 == --tmux ]]; then
-  held && print -n -- " 󰛐 "
+  active && print -n -- " 󰛐 "
   exit 0
 elif (( $# == 1 )) && [[ $1 == status ]]; then
-  held && { print -- "awake: on"; exit 0; }
+  active && { print -- "$summary"; exit 0; }
   print -- "awake: off"
   exit 1
 elif (( $# )); then

@@ -4,7 +4,7 @@ Standalone commands, one directory per tool.
 
 | Directory | Commands |
 | --- | --- |
-| `awake/` | `awake`: toggles a machine-wide lock against idle sleep (not screen blanking or locking) that outlives the pane, tmux and SSH, until toggled off or a reboot; `awake status` reports it; `prefix a` in tmux toggles it and the status line shows 󰛐 before the session while the lock is held (Linux: a logind inhibitor in the user unit `awake.service`; macOS: `caffeinate -i`) |
+| `awake/` | `awake`: toggles a machine-wide lock against idle sleep (not screen blanking or locking) that outlives the pane, tmux and SSH, until toggled off or a reboot; `prefix a` in tmux toggles the same lock (Linux: `awake.service`; macOS: `caffeinate -i`). `awake status` and the 󰛐 before the tmux session also count Mini Caffeine and manual `caffeinate` sleep locks on macOS. |
 | `clang/` | `cfmt`, `tidy` |
 | [dev-sync/](dev-sync/README.md) | `dev-sync`: synchronize private Markdown in `~/dev-mem` with Git; Pi hooks, a five-minute user timer (systemd or launchd) and manual handoffs |
 | `idea-archive/` | `idea-archive`: moves ideas in `~/vault/ideas/active` not edited for 30 days to `~/vault/ideas/archive`; run daily by `../systemd/idea-archive.timer` (Linux only) |
@@ -20,8 +20,16 @@ Standalone commands, one directory per tool.
 
 ## Check awake
 
-Start with `awake status` off. In tmux press `prefix a` to turn it on, off,
-then on again. The 󰛐 should appear or disappear as soon as each toggle
+On macOS, `awake status` lists the active sources, e.g. `awake: on (awake,
+Mini Caffeine)`. Only the first is controlled by `awake` or `prefix a`.
+The toggle reports its own lock, so the 󰛐 stays on if you release it while
+Mini or a separate `caffeinate` is still preventing sleep. Pi, Claude,
+display-only locks and unrelated system assertions don't count. This is
+an indicator of manual locks, not a guarantee the machine will sleep.
+
+Run `zsh scripts/awake/test.zsh` from the repo root for status fixtures.
+For a live check, start with `awake status` off. In tmux press `prefix a`
+to turn it on, off, then on again. The 󰛐 should appear or disappear as each toggle
 succeeds, without waiting for the next status tick. Check from another
 session or SSH connection that `awake status` says on and the lock is sleep-only:
 
@@ -32,6 +40,11 @@ session or SSH connection that `awake status` says on and the lock is sleep-only
 Run `awake` there. The indicator and that lock should disappear, leaving
 unrelated locks alone. With no other idle inhibitors, the display still
 blanks and locks on the usual schedule while `awake` is on.
+
+On macOS, enable Mini Caffeine and run `caffeinate -i -t 30` in another
+pane. Check that both appear in `awake status` and that toggling `awake`
+twice leaves both alone. After the timeout only Mini should remain; stop
+it in Mini and the indicator should disappear, even during a Pi turn.
 
 ## Install
 
