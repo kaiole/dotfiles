@@ -40,9 +40,10 @@ that each reports `synchronized`; a background run is not a delivery receipt.
 
 ## Operation and recovery
 
-- Before a prompt Pi runs `dev-sync --refresh`: use a successful refresh less
-  than 60 seconds old, otherwise snapshot and fetch without pushing. When Pi
-  settles it runs `dev-sync` asynchronously, like the timer. `PI_OFFLINE=1`
+- After displaying the prompt but before the first model request, Pi runs
+  `dev-sync --refresh`: reuse a successful refresh less than 60 seconds old,
+  otherwise snapshot and fetch without pushing. When Pi settles it runs
+  `dev-sync` asynchronously, like the timer. `PI_OFFLINE=1`
   disables the Pi hooks' Git traffic, not the timer. A single lock in `.git`
   serializes all runs. The timestamp is also shared across sessions.
 - Without a reachable origin the snapshot remains local. A rejected push is

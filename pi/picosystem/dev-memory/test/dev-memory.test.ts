@@ -65,7 +65,11 @@ exit 0
 	}
 
 	const sections: Record<string, string> = { other_extension: "keep" };
-	const event = { systemPromptOptions: { sections } };
+	const event = { messages: [
+		{ role: "system", sections, toolsAdded: [{ name: "read" }] },
+		{ role: "user", content: "hello" },
+		{ role: "system", sections: { dev_memory: null, model: "keep" } },
+	] };
 	const statuses: Array<string | undefined> = [];
 	const ctx = {
 		cwd: project, hasUI: true,
@@ -77,14 +81,30 @@ exit 0
 	type Handler = (ev: typeof event, context: typeof ctx) => unknown;
 	const hooks = new Map<string, Handler>();
 	devMemory({ on: (name: string, handler: Handler) => hooks.set(name, handler) } as unknown as ExtensionAPI);
-	async function before(cwd = project): Promise<string> {
+	function start(cwd = project) {
 		ctx.cwd = cwd;
-		assert.equal(await hooks.get("before_agent_start")!(event, ctx), undefined);
-		assert.equal(sections.other_extension, "keep");
-		return sections.dev_memory ?? "";
+		assert.equal(hooks.get("before_agent_start")!(event, ctx), undefined);
+	}
+	async function request(): Promise<string> {
+		const copy = structuredClone(event);
+		const result = await hooks.get("context_with_system")!(copy, ctx) as typeof event;
+		const section = result.messages[0].sections!.dev_memory;
+		delete result.messages[0].sections!.dev_memory;
+		assert.deepEqual(result.messages, [
+			{ role: "system", sections: { other_extension: "keep" }, toolsAdded: [{ name: "read" }] },
+			{ role: "user", content: "hello" },
+			{ role: "system", sections: { model: "keep" } },
+		]);
+		if (!section) return "";
+		assert.match(section, /^<dev_memory>\n[\s\S]+\n<\/dev_memory>$/);
+		return section.split("\n").slice(1, -1).join("\n");
+	}
+	function before(cwd = project) {
+		start(cwd);
+		return request();
 	}
 	return {
-		scratch, home, vault, project, workspace, sections, statuses, before, calls, setCode, pause, release, addEffort,
+		scratch, home, vault, project, workspace, sections, statuses, start, request, before, calls, setCode, pause, release, addEffort,
 		settle: () => hooks.get("agent_settled")!(event, ctx),
 	};
 }
@@ -151,14 +171,26 @@ test("does not sync or prompt at HOME, outside it, or in the vault and its alias
 	assert.deepEqual(f.calls(), []);
 });
 
-test("waits for refresh, then rebuilds a bounded index of regular direct READMEs", async t => {
+test("only the first model request waits for refresh, not prompt submission", async t => {
 	const f = fixture(t);
-	f.addEffort("removed");
-	assert.deepEqual(efforts(await f.before()), ["removed"]);
 	f.pause("refresh");
-	const pending = f.before();
-	await until(() => f.calls().length === 2);
-	rmSync(join(f.workspace, "removed"), { recursive: true });
+	f.start();
+	assert.deepEqual(f.calls(), []);
+	const pending = f.request();
+	await until(() => f.calls().length === 1);
+	f.addEffort("refreshed");
+	f.release("refresh");
+	const first = await pending;
+	assert.deepEqual(efforts(first), ["refreshed"]);
+	rmSync(join(f.workspace, "refreshed"), { recursive: true });
+	f.addEffort("later");
+	assert.equal(await f.request(), first);
+	assert.deepEqual(f.calls(), ["refresh"]);
+	assert.deepEqual(efforts(await f.before()), ["later"]);
+});
+
+test("rebuilds a bounded index of regular direct READMEs", async t => {
+	const f = fixture(t);
 	f.addEffort("zulu");
 	f.addEffort("alpha");
 	f.addEffort("outer/deep");
@@ -167,10 +199,9 @@ test("waits for refresh, then rebuilds a bounded index of regular direct READMEs
 	mkdirSync(join(f.workspace, "symlink-readme"));
 	symlinkSync("../alpha/README.md", join(f.workspace, "symlink-readme/README.md"));
 	symlinkSync("alpha", join(f.workspace, "symlink-dir"), "dir");
-	f.release("refresh");
-	const updated = await pending;
+	const updated = await f.before();
 	assert.deepEqual(efforts(updated), ["alpha", "zulu"]);
-	assert.doesNotMatch(updated, /private README instructions|removed|inject/);
+	assert.doesNotMatch(updated, /private README instructions|inject/);
 	for (let i = 0; i < 32; i++) f.addEffort(`effort-${String(i).padStart(2, "0")}`);
 	const capped = await f.before();
 	assert.match(capped, /capped at 32/);

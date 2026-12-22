@@ -39,7 +39,7 @@ Both Pi and Claude append arguments when there is no placeholder. Keep
 | `delegate/` | Headless workers. `/subagents` lists tasks, `/subagents cancel <name>` stops one. Profiles in `agents/`, task dirs in `~/.pi/agent/subagents/`. |
 | `notifi/` | Running, attention, completion and failure via `notifi` (tmux on both platforms, desktop on Hyprland). See `../scripts/notifi/README.md`. |
 | `woke/` | Inhibits idle sleep while work remains (Linux logind or macOS caffeinate); `/woke` reports status. |
-| `dev-memory/` | Gives the `dev-memory` skill a private workspace and an effort-name index. Refreshes it before prompts and syncs in the background when the agent settles. |
+| `dev-memory/` | Gives the `dev-memory` skill a private workspace and an effort-name index. Refreshes it at the first model request and syncs in the background when the agent settles. |
 
 `activity.ts` gives notifi and woke the same lifecycle: final `agent_settled`,
 blocking UI prompts, compaction, shutdown and `delegate:activity` worker counts.
@@ -101,9 +101,12 @@ in home itself, outside home, and in the vault. It neither creates workspaces
 nor reads note contents: it advertises up to 32 direct slug-named directories
 with a regular `README.md`. The skill handles detailed reading and updates.
 
-`~/.local/bin/dev-sync --refresh` checks freshness before each new prompt;
-`dev-sync` runs without waiting at final settlement. The CLI owns locking,
-timeouts and the 60-second freshness window. Offline and conflict warnings
-appear in the footer; conflicts also tell the model not to rely on the notes.
+The first `context_with_system` hook of each run waits for
+`~/.local/bin/dev-sync --refresh` after Pi shows the submitted message.
+The index is request-only, reused across tool calls and retries, not saved in
+the transcript. `dev-sync` runs without waiting at final settlement. The CLI
+owns locking, timeouts and the 60-second freshness window. Offline and conflict
+warnings appear in the footer; conflicts also tell the model not to rely on
+the notes.
 `PI_OFFLINE=1` leaves the local index available without running `dev-sync`.
 The package tests use temporary homes and a fake `dev-sync`.

@@ -92,10 +92,7 @@ export default function (pi: ExtensionAPI) {
 		if (ctx.hasUI) ctx.ui.setStatus(STATUS, warning && ctx.ui.theme.fg("warning", `${STATUS}: ${warning}`));
 	}
 
-	pi.on("before_agent_start", async (event, ctx) => {
-		const { sections } = event.systemPromptOptions;
-		delete sections[SECTION];
-		settledHome = undefined;
+	async function refresh(ctx: ExtensionContext) {
 		const home = await realpath(homedir()).catch(() => undefined);
 		const launch = await realpath(ctx.cwd).catch(() => undefined);
 		if (!home || !launch || launch === home || !within(home, launch)) return;
@@ -127,7 +124,27 @@ export default function (pi: ExtensionAPI) {
 		} else {
 			lines.push("Dev-memory refresh failed; verify local notes before relying on them.");
 		}
-		sections[SECTION] = lines.join("\n");
+		return `<${SECTION}>\n${lines.join("\n")}\n</${SECTION}>`;
+	}
+
+	// Pi only displays the submitted message after before_agent_start returns.
+	// Wait at the first model request instead, reusing its snapshot across tools and retries.
+	let snapshot: Promise<string | undefined> | undefined;
+	pi.on("before_agent_start", () => {
+		snapshot = undefined;
+		settledHome = undefined;
+	});
+
+	pi.on("context_with_system", async ({ messages }, ctx) => {
+		const section = await (snapshot ??= refresh(ctx));
+		// Pi gives us a request-local copy. Older sessions may also have saved
+		// section updates (including removals) that would override the new index.
+		const head = messages.find(message => message.role === "system");
+		for (const message of messages) {
+			if (message.role === "system" && message.sections) delete message.sections[SECTION];
+		}
+		if (head && section) (head.sections ??= {})[SECTION] = section;
+		return { messages };
 	});
 
 	pi.on("agent_settled", (_event, ctx) => {
