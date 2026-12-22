@@ -135,7 +135,8 @@ Offline worker
     for (const name of ['immortalize', 'pdf-index', 'pdf-tools', 'subagents', 'notifi', 'woke']) assert.ok(commands.includes(name), name);
     assert.deepEqual(commands.filter(c => c.startsWith('skill:')).sort(), [
       'skill:brainstorm', 'skill:dev-memory', 'skill:handoff', 'skill:implement', 'skill:pr',
-      'skill:repo-docs', 'skill:review', 'skill:save-idea', 'skill:ship', 'skill:skel',
+      'skill:release-readiness', 'skill:repo-docs', 'skill:review', 'skill:save-idea',
+      'skill:ship', 'skill:skel',
     ]);
     const before = await client.getState();
     assert.equal(before.model.provider, 'subagent-test');
