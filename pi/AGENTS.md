@@ -20,8 +20,11 @@ fresh Pi to pick up new defaults; `/reload` refreshes extensions and resources.
 
 `settings.json` lists individual `../skills/` directories. `brainstorm`,
 `dev-memory` and `save-idea` can be picked automatically. Invoke the others
-explicitly: `/skill:handoff [scope]`, `/skill:skel [project name]` or
-`/skill:ship [task]`.
+explicitly: `/skill:handoff [scope]`, `/skill:skel [project name]`,
+`/skill:repo-docs [scope or focus]` or `/skill:ship [task]`.
+Use `skel` for a new project's agent docs and checks. Use `repo-docs` at
+any stage for user and contributor docs; it flags engineering work rather
+than changing code or tooling.
 Ship reads the three standalone stages in order: `/skill:implement` (local
 commits), `/skill:review` (independent review and local fixes), `/skill:pr`
 (push, open or update the PR and monitor CI). Merging stays with the user.
