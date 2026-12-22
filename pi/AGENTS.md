@@ -9,7 +9,7 @@ fresh Pi to pick up new defaults; `/reload` refreshes extensions and resources.
 | Under `~/.pi/agent/` | Repo source | Role |
 | --- | --- | --- |
 | `settings.json` | `config/settings.json` | Codex GPT-6.3 Astra, medium thinking (adjust manually), native compaction, default tools plus codemode, packages, skills, theme |
-| `mcp.json` | `config/mcp.json` | Native MCP: only keyless Exa search and fetch are exposed, directly and through codemode |
+| `mcp.json` | `config/mcp.json` | Native MCP: only Exa search and fetch (OAuth) are exposed, directly and through codemode |
 | `keybindings.json` | `config/keybindings.json` | TUI key overrides |
 | `AGENTS.md` | `config/global.md` | Pi global instructions, separate from `../claude/CLAUDE.md` |
 | `themes` | `themes/` | Generated `palette.json`; edit `../theme/templates/pi/themes/palette.json` per `../theme/AGENTS.md`, not the output |
@@ -74,6 +74,13 @@ the parent can retrieve public primary sources directly over HTTP.
 - Nvim integration is the separate `~/personal/wingman` plugin, loaded by
   `../nvim/lua/plugins/wingman.lua`.
 
+## Exa sign-in
+
+Once on each Linux or macOS machine, run `pi mcp login exa` and approve
+in the browser. Check with `pi mcp list`. Restart existing Pi sessions
+or use `/reload` after switching from the anonymous endpoint. Pi and its
+web workers share the local `~/.pi/agent/mcp-auth.json`; never sync it.
+
 ## Verify
 
 Tested with Pi 1.11.0. Use the Node.js Pi distribution (Node 22.19+), npm,
@@ -99,8 +106,8 @@ warnings. To check native UI integration manually, use a fresh tmux pane and
 try `ctrl+b`, `/notifi test`, `/woke` and `/immortalize` in `qpi`.
 
 `pi-check --live` additionally spends one small Codex prompt and runs a public
-search and fetch through the web profile with real Exa and a mock
-model. This is a connectivity check, not a behavioral evaluation.
+search and fetch with the web profile's tools, real Exa and a mock model.
+This is a connectivity check, not a behavioral evaluation.
 
 ## Private development memory
 

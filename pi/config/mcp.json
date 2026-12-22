@@ -1,7 +1,7 @@
 {
   "mcpServers": {
     "exa": {
-      "url": "https://mcp.exa.ai/mcp",
+      "url": "https://mcp.exa.ai/mcp?login",
       "exposure": "hidden",
       "toolExposure": {
         "web_search_exa": "direct",

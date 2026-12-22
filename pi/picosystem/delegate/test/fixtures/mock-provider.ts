@@ -46,9 +46,6 @@ export default function (pi: ExtensionAPI) {
         if (last === "REVIEW" && !calls) {
           toolCall = { type: "toolCall", id: "diff", name: "git_diff", arguments: { base: "HEAD" } };
         }
-        if (last === "DELEGATE_RESEARCH" && !calls) {
-          toolCall = { type: "toolCall", id: "research", name: "subagent", arguments: { agent: "web", task: "RESEARCH", model: "subagent-test/mock", thinking: "high" } };
-        }
         if (last === "RESEARCH" && toolResult?.role === "toolResult" && toolResult.isError) {
           throw new Error(`${toolResult.toolName} failed: ${JSON.stringify(toolResult.content).slice(0, 300)}`);
         }

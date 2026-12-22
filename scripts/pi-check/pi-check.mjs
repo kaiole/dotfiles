@@ -10,7 +10,7 @@ import { pathToFileURL } from 'node:url';
 
 const args = process.argv.slice(2);
 if (args.length && (args.length !== 1 || args[0] !== '--live')) {
-  console.error('Usage: pi-check [--live]  (--live uses one model prompt and keyless Exa search/fetch)');
+  console.error('Usage: pi-check [--live]  (--live uses one model prompt and authenticated Exa search/fetch)');
   process.exit(args[0] === '--help' ? 0 : 2);
 }
 const repo = resolve(import.meta.dirname, '../..');
@@ -86,7 +86,7 @@ function schemas(dir, settings) {
     if (errors.length) throw new Error(`${name}: ${JSON.stringify(errors)}`);
   }
   const exa = json(join(home, 'mcp.json')).mcpServers.exa;
-  assert.equal(exa.url, 'https://mcp.exa.ai/mcp');
+  assert.equal(exa.url, 'https://mcp.exa.ai/mcp?login');
   assert.notEqual(exa.enabled, false);
   for (const tool of ['web_search_exa', 'web_fetch_exa']) assert.equal(exa.toolExposure[tool], 'direct');
 }
@@ -167,16 +167,14 @@ Offline worker
   assert.match(log, /dismiss --app pi\s*$/);
 }
 
-function liveExa() {
-  // Exercise the shipped web profile, including its MCP allowlist. Only the
-  // provider is synthetic: it makes one fixed search and one fixed fetch.
-  const profile = readFileSync(join(extensions, 'delegate/agents/web.md'), 'utf8');
-  mkdirSync(join(agent, 'agents'), { recursive: true });
-  writeFileSync(join(agent, 'agents/web.md'), profile.replace('[builtin:mcp]', `[builtin:mcp, ${JSON.stringify(mock)}]`));
-  const { exa } = json(join(home, 'mcp.json')).mcpServers;
-  writeFileSync(join(agent, 'mcp.json'), JSON.stringify({ mcpServers: { exa } }));
-  const output = run('pi', [...offline, '-ne', '-e', join(extensions, 'delegate/index.ts'), '-p', 'DELEGATE_RESEARCH']);
-  assert.match(output, /^Tool said: \[subagent web-1 · web · subagent-test\/mock high · done .*\]\nsubagent-test\/mock:high mcp__exa__web_fetch_exa,mcp__exa__web_search_exa/);
+async function liveExa() {
+  // Run the web tools in the real agent dir so Pi owns OAuth refresh and locking.
+  // Never copy or symlink credentials into the temporary test agent.
+  const { parseFrontmatter } = await import(env.PI_SDK);
+  const { frontmatter } = parseFrontmatter(readFileSync(join(extensions, 'delegate/agents/web.md'), 'utf8'));
+  const output = run('pi', ['--no-approve', '--no-session', '-ne', '-e', 'builtin:mcp', '-e', mock,
+    '--tools', frontmatter.tools.join(','), '--model', 'subagent-test/mock', '--thinking', 'high', '-p', 'RESEARCH']);
+  assert.equal(output.trim(), 'subagent-test/mock:high mcp__exa__web_fetch_exa,mcp__exa__web_search_exa');
 }
 
 async function main() {
@@ -240,7 +238,7 @@ async function main() {
     const reply = run('pi', ['-ne', '-nc', '-ns', '-np', '-nt', '--no-session', '--no-approve', '--model', `${provider}/${model}`, '-p', 'Reply with exactly OK.']);
     assert.equal(reply.trim(), 'OK');
   });
-  await check('live Exa: delegated search and fetch', liveExa);
+  await check('live Exa: web profile search and fetch', liveExa);
 }
 
 try { await main(); }
