@@ -53,7 +53,8 @@ hold() {
   case $(uname) in
     Darwin)
       # -w ends caffeinate with claude; with no owner it runs until released.
-      caffeinate -i ${owner:+-w "$owner"} </dev/null >/dev/null 2>&1 &
+      # Tag even the ownerless case so awake status can exclude agent work.
+      (exec -a claude:caffeinate caffeinate -i ${owner:+-w "$owner"}) </dev/null >/dev/null 2>&1 &
       ;;
     Linux)
       command -v systemd-inhibit >/dev/null || return 0
