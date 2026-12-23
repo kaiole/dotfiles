@@ -1,5 +1,6 @@
 local treesitter_languages = {
 	"lua",
+	"luau",
 	"vim",
 	"vimdoc",
 	"query",
