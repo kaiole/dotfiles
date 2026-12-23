@@ -21,6 +21,7 @@ require("conform").setup({
 		cpp = { "clang_format" },
 		c = { "clang_format" },
 		lua = { "stylua" },
+		luau = { "stylua" },
 		python = { "ruff_format" },
 		ocaml = { "ocamlformat" },
 		ocamlinterface = { "ocamlformat" },

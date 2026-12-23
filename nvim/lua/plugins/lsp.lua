@@ -1,5 +1,6 @@
 vim.lsp.enable({
 	"lua_ls",
+	"luau_lsp",
 	"ts_ls",
 	"eslint",
 	"rust_analyzer",
@@ -89,6 +90,26 @@ vim.lsp.config("markdown_oxide", {
 			end
 			vim.lsp.handlers["textDocument/rename"](err, result, ctx)
 		end,
+	},
+})
+
+-- Keep Roblox API data outside projects. The server watches sourcemap.json
+-- at the workspace root, so prefer the Rojo project over a parent Git repo.
+local luau_data = vim.fn.stdpath("data") .. "/luau-lsp/"
+local luau_cmd = { "luau-lsp", "lsp" }
+if vim.fn.filereadable(luau_data .. "globalTypes.d.luau") == 1 then
+	table.insert(luau_cmd, "--definitions:@roblox=" .. luau_data .. "globalTypes.d.luau")
+end
+if vim.fn.filereadable(luau_data .. "en-us.json") == 1 then
+	table.insert(luau_cmd, "--docs=" .. luau_data .. "en-us.json")
+end
+vim.lsp.config("luau_lsp", {
+	cmd = luau_cmd,
+	root_markers = { { "default.project.json", "sourcemap.json" }, ".luaurc", ".git" },
+	capabilities = {
+		workspace = {
+			didChangeWatchedFiles = { dynamicRegistration = true },
+		},
 	},
 })
 
