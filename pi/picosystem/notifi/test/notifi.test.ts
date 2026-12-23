@@ -24,7 +24,7 @@ const show = (event: string) => `show --app pi --event ${event} -v`;
 function harness(entries: unknown[] = []) {
 	const handlers = new Map<string, (event: unknown, ctx: unknown) => Promise<void> | void>();
 	let command!: (args: string, ctx: unknown) => Promise<void>;
-	let activity: ((data: unknown) => void) | undefined;
+	const events = new Map<string, (data: unknown) => void>();
 	const ui: string[] = [];
 	const ctx = {
 		hasUI: true,
@@ -35,10 +35,9 @@ function harness(entries: unknown[] = []) {
 	};
 	extension({
 		on: (name: string, handler: never) => handlers.set(name, handler),
-		events: { on(name: string, handler: typeof activity) {
-			assert.equal(name, "delegate:activity");
-			activity = handler;
-			return () => { activity = undefined; };
+		events: { on(name: string, handler: (data: unknown) => void) {
+			events.set(name, handler);
+			return () => events.delete(name);
 		} },
 		registerCommand: (_name: string, options: { handler: typeof command }) => (command = options.handler),
 		appendEntry: (customType: string, data: unknown) => entries.push({ type: "custom", customType, data }),
@@ -46,7 +45,8 @@ function harness(entries: unknown[] = []) {
 	const fire = (name: string, event: unknown = {}) => handlers.get(name)!(event, ctx);
 	return {
 		ui, ctx, fire,
-		workers: (active: number, queued = 0) => activity?.({ active, queued }),
+		workers: (active: number, queued = 0) => events.get("delegate:activity")!({ active, queued }),
+		jobs: (active: number) => events.get("jobs:activity")!({ active }),
 		end: (stopReason = "stop") => fire("agent_end", { messages: [{ role: "assistant", stopReason }] }),
 		command: (args: string) => command(args, ctx),
 	};
@@ -125,6 +125,28 @@ test("worker drain waits for result delivery, including a slow before_agent_star
 	h.ctx.idle = true;
 	await h.fire("agent_settled");
 	assert.deepEqual(calls(), [start, show("error")]);
+});
+
+test("jobs and workers drain independently even after an interrupted turn", async () => {
+	const h = harness();
+	await h.fire("agent_start");
+	h.jobs(2);
+	h.workers(1);
+	await h.fire("agent_settled", { aborted: true });
+	h.workers(0);
+	await tick();
+	h.jobs(1);
+	await tick();
+	await h.fire("agent_start");
+	h.workers(1);
+	h.jobs(0);
+	await tick();
+	await h.end();
+	await h.fire("agent_settled");
+	h.workers(0);
+	await tick();
+	await h.fire("session_shutdown");
+	assert.deepEqual(calls(), [start, show("finished"), dismiss]);
 });
 
 test("a cancelled worker without a new turn drains; shutdown cancels a pending drain", async () => {

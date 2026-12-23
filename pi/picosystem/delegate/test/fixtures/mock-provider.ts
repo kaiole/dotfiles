@@ -43,6 +43,11 @@ export default function (pi: ExtensionAPI) {
         const seen = users.some((u) => u.includes("Echo: inner"));
         let toolCall: ToolCall | undefined;
         const tools = getCurrentTools(context.messages).map((t) => t.name).sort();
+        if (last === "JOB" && !calls) {
+          toolCall = { type: "toolCall", id: "job-call", name: "job", arguments: {
+            name: "smoke", command: "while [ ! -f job-release ]; do sleep 0.05; done; echo 'job output'", timeout: 15,
+          } };
+        }
         if (last === "REVIEW" && !calls) {
           toolCall = { type: "toolCall", id: "diff", name: "git_diff", arguments: { base: "HEAD" } };
         }

@@ -1,0 +1,41 @@
+# Background jobs
+
+Ask Pi to run a long command in the background. The `job` tool returns
+immediately; it doesn't launch a second model. For example:
+
+```js
+job({ name: "ci", command: "gh pr checks 42 --watch --interval 20", timeout: 1800 })
+```
+
+Use a foreground command without `&`. The command runs locally in Pi's
+working directory, with Pi's shell path and command prefix, without a TTY
+or interactive stdin. Names are unique within the session (`all` is
+reserved). `timeout` is in seconds; omit it for no deadline.
+
+| Command | Action |
+| --- | --- |
+| `/jobs` | List running and finished jobs, elapsed time, status and log paths. |
+| `/jobs log ci` | Follow the last six lines above the editor, or show a snapshot in RPC. |
+| `/jobs hide` | Hide the log without stopping the command. |
+| `/jobs cancel ci` | Stop this command and its process group. |
+| `/jobs cancel all` | Stop all running jobs in this Pi session. |
+
+Esc interrupts the agent turn, **not** its jobs. Success, failure and
+timeout deliver a result between tool batches or start a turn if idle.
+Explicit cancellation records a result without requesting another turn.
+Stopping a local watcher does not cancel the remote work it watches.
+
+The footer shows the oldest active job and the number of others. `woke`
+keeps the host from sleeping due to inactivity and `notifi` defers completion
+until the agent, jobs and workers finish. A job without a deadline can keep
+the computer awake indefinitely. Check `/woke` before walking away.
+
+The result includes elapsed time, exit code when available, and a tail
+of combined stdout and stderr (100 lines or 8 KiB, whichever comes first).
+The full log is private to your user in a temporary directory and grows
+with command output. Quit, reload or session replacement stops running jobs
+and removes logs. Jobs aren't persistent services. Don't daemonize or
+detach subprocesses: Pi manages the foreground shell's process group.
+
+Available in interactive and RPC sessions with `bash` enabled. Run
+`pi-check` for the installed-host tests, including offline RPC delivery.

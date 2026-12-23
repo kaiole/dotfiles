@@ -70,27 +70,30 @@ export function watchActivity(
 		void sync(ctx);
 	});
 
-	const unsubscribe = pi.events.on("delegate:activity", data => {
+	// Each source reports its own count. Neither can drain the other.
+	const busy = new Set<string>();
+	const subscriptions = ["delegate:activity", "jobs:activity"].map(source => pi.events.on(source, data => {
 		if (!context || closed) return;
-		const { active, queued } = data as { active: number; queued: number };
-		clearImmediate(drain);
+		const { active, queued = 0 } = data as { active: number; queued?: number };
 		if (active + queued > 0) {
+			clearImmediate(drain);
+			busy.add(source);
 			workers = true;
 			return sync(context);
 		}
-		if (!workers) return;
-		// Delegate sends its result before reporting zero. Let Pi begin the
-		// next run, or settle here if cancellation requested no new turn.
+		if (!busy.delete(source) || busy.size) return;
+		// Both send results before reporting zero. Let Pi begin the next
+		// run, or settle here if cancellation requested no new turn.
 		drain = setImmediate(() => {
 			workers = false;
 			if (context && (agent || compacting || context.isIdle())) void sync(context);
 		});
-	});
+	}));
 	pi.on("session_shutdown", (_event, ctx) => {
 		if (closed) return;
 		closed = true;
 		clearImmediate(drain);
-		unsubscribe();
+		for (const unsubscribe of subscriptions) unsubscribe();
 		context = undefined;
 		return update("shutdown", ctx, false);
 	});

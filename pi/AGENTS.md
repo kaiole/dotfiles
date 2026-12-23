@@ -49,11 +49,14 @@ Both Pi and Claude append arguments when there is no placeholder. Keep
 | `footer/` | Project, model, reasoning, context, `⸸` for ephemeral sessions and extension statuses. `usage.ts` reads Codex limits from responses; the dashboard fallback uses stored OAuth, never waits on a turn and is disabled with `PI_OFFLINE=1`. |
 | `delegate/` | Headless workers. `/subagents` lists tasks, `/subagents cancel <name>` stops one. Profiles in `agents/`, task dirs in `~/.pi/agent/subagents/`. |
 | `notifi/` | Running, attention, completion and failure via `notifi` (tmux on both platforms, desktop on Hyprland). See `../scripts/notifi/README.md`. |
+| [`jobs/`](picosystem/jobs/README.md) | `job` runs a background shell command and delivers its result. `/jobs` lists jobs, follows logs and cancels commands. |
 | `woke/` | Inhibits idle sleep while work remains (Linux logind or macOS caffeinate); `/woke` reports status. |
 | `dev-memory/` | Gives the `dev-memory` skill a private workspace and an effort-name index. Refreshes it at the first model request and syncs in the background when the agent settles. |
 
 `activity.ts` gives notifi and woke the same lifecycle: final `agent_settled`,
-blocking UI prompts, compaction, shutdown and `delegate:activity` worker counts.
+blocking UI prompts, compaction, shutdown and independent `delegate:activity`
+and `jobs:activity` counts. Both deliver results before reporting zero, so
+the next turn can take over without a notification or sleep gap.
 The parent chooses a capability profile, an exact provider/model and a
 supported thinking level for every new task. `readonly` offers local search
 and Git inspection (status, diff, log, show), `workspace` adds editing and
@@ -103,9 +106,11 @@ pi-check
 local model catalog, binaries, discovery, host types and package tests. Real
 Pi processes use a mock model, temporary session storage, a local MCP fixture
 and a stub notification command. The fullscreen check uses a fake terminal and
-clipboard. No automatic installs. Failures exit nonzero; optional omissions are
-warnings. To check native UI integration manually, use a fresh tmux pane and
-try `ctrl+b`, `/notifi test`, `/woke` and `/immortalize` in `qpi`.
+clipboard. The RPC check holds a shell job open across settlement and
+checks `/woke`, result delivery and notification count. No automatic installs.
+Failures exit nonzero; optional omissions are warnings. To check native UI
+integration manually, use a fresh tmux pane and try `ctrl+b`, `/notifi test`,
+`/jobs`, `/woke` and `/immortalize` in `qpi`.
 
 `pi-check --live` additionally spends one small Codex prompt and runs a public
 search and fetch with the web profile's tools, real Exa and a mock model.

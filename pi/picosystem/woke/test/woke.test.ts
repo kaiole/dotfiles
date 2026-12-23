@@ -37,16 +37,17 @@ test("retry spans, input prompts, compaction, workers and shutdown", async () =>
 	const base = locks();
 	const handlers = new Map<string, Function>();
 	let idle = false;
-	let activity: Function | undefined;
+	const events = new Map<string, Function>();
+	const activity = (counts: object) => events.get("delegate:activity")!(counts);
+	const jobs = (active: number) => events.get("jobs:activity")!({ active });
 	const warnings: string[] = [];
 	const ctx = { isIdle: () => idle, hasUI: true, ui: { notify: (s: string) => warnings.push(s) } };
 	woke({
 		on: (name: string, handler: Function) => handlers.set(name, handler),
 		registerCommand() {},
 		events: { on(name: string, handler: Function) {
-			assert.equal(name, "delegate:activity");
-			activity = handler;
-			return () => { activity = undefined; };
+			events.set(name, handler);
+			return () => events.delete(name);
 		} },
 	} as never);
 	const emit = (name: string, event = {}) => handlers.get(name)!(event, ctx);
@@ -60,11 +61,17 @@ test("retry spans, input prompts, compaction, workers and shutdown", async () =>
 		await eventually(() => locks() === base);
 		await emit("ui_prompt_end");
 		await eventually(() => locks() === base + 1);
-		activity!({ active: 0, queued: 1 });
+		activity({ active: 0, queued: 1 });
+		jobs(2);
 		idle = true;
 		await emit("agent_settled");
 		assert.equal(locks(), base + 1);
-		activity!({ active: 0, queued: 0 });
+		activity({ active: 0, queued: 0 });
+		await tick();
+		jobs(1);
+		await tick();
+		assert.equal(locks(), base + 1);
+		jobs(0);
 		idle = false; // A background result started another run.
 		await tick();
 		assert.equal(locks(), base + 1);
@@ -79,14 +86,17 @@ test("retry spans, input prompts, compaction, workers and shutdown", async () =>
 			await eventually(() => locks() === base);
 		}
 		await emit("agent_start");
-		activity!({ active: 1, queued: 0 });
+		activity({ active: 1, queued: 0 });
+		jobs(1);
+		jobs(0);
+		await tick();
 		await emit("ui_prompt_start");
 		assert.equal(locks(), base + 1); // A blocked parent doesn't pause its workers.
-		activity!({ active: 0, queued: 0 });
+		activity({ active: 0, queued: 0 });
 		await eventually(() => locks() === base);
 		await emit("ui_prompt_end");
 		await emit("session_shutdown", { reason: "reload" });
-		assert.equal(activity, undefined);
+		assert.equal(events.size, 0);
 		await emit("ui_prompt_end");
 		await emit("agent_start");
 		await eventually(() => locks() === base);

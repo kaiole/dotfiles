@@ -18,7 +18,7 @@ const home = join(homedir(), '.pi/agent');
 const extensions = join(repo, 'pi/picosystem');
 const probe = join(import.meta.dirname, 'probe.ts');
 const mock = join(extensions, 'delegate/test/fixtures/mock-provider.ts');
-const packages = ['pdf-reader', 'split-editor', 'footer', 'notifi', 'delegate', 'woke', 'browse', 'dev-memory'];
+const packages = ['pdf-reader', 'split-editor', 'footer', 'notifi', 'delegate', 'jobs', 'woke', 'browse', 'dev-memory'];
 const bare = ['immortalize', 'tmux-sessionizer'];
 const scratch = realpathSync(mkdtempSync(join(tmpdir(), 'pi-check-')));
 const agent = join(scratch, 'agent');
@@ -126,13 +126,15 @@ extensions: [${JSON.stringify(mock)}]
 Offline worker
 `);
   const errors = [];
+  const notices = [];
   client.onEvent(e => {
+    if (e.method === 'notify') notices.push(e.message);
     if (e.type === 'extension_error' || (e.method === 'notify' && e.notifyType !== 'info')) errors.push(e);
   });
   try {
     await client.start();
     const commands = (await client.getCommands()).map(c => c.name);
-    for (const name of ['immortalize', 'pdf-index', 'pdf-tools', 'subagents', 'notifi', 'woke']) assert.ok(commands.includes(name), name);
+    for (const name of ['immortalize', 'pdf-index', 'pdf-tools', 'subagents', 'jobs', 'notifi', 'woke']) assert.ok(commands.includes(name), name);
     assert.deepEqual(commands.filter(c => c.startsWith('skill:')).sort(), [
       'skill:brainstorm', 'skill:dev-memory', 'skill:handoff', 'skill:implement',
       'skill:open-source', 'skill:pr', 'skill:release-readiness', 'skill:repo-docs',
@@ -159,11 +161,29 @@ Offline worker
     await client.promptAndWait('IDLE');
     await client.waitForIdle(15_000);
     assert.match(await client.getLastAssistantText(), /Echo: WAIT/);
+    await client.newSession();
+    await client.promptAndWait('JOB');
+    assert.match(await client.getLastAssistantText(), /Started job smoke/);
+    // Abort another agent turn (Esc) without cancelling the shell job.
+    const interrupted = client.waitForIdle(10_000);
+    await client.prompt('HANG');
+    await client.abort();
+    await interrupted;
+    await client.prompt('/jobs');
+    assert.match(notices.at(-1), /smoke · running/);
+    await client.prompt('/woke');
+    assert.match(notices.at(-1), /keeping the computer awake/);
+    const settled = client.waitForIdle(10_000);
+    writeFileSync(join(scratch, 'job-release'), '');
+    await settled;
+    assert.match(await client.getLastAssistantText(), /job smoke · completed .*exit 0[\s\S]*job output/);
+    await client.prompt('/woke');
+    assert.match(notices.at(-1), /normal sleep allowed/);
     assert.deepEqual(errors, []);
     assert.doesNotMatch(client.getStderr(), /extension (?:error|failed)|failed to load|invalid settings/i);
   } finally { await client.stop(); }
   const log = readFileSync(env.PI_CHECK_LOG, 'utf8');
-  assert.deepEqual([...log.matchAll(/--event (\w+)/g)].map(m => m[1]), ['finished', 'finished', 'finished', 'error', 'finished']);
+  assert.deepEqual([...log.matchAll(/--event (\w+)/g)].map(m => m[1]), ['finished', 'finished', 'finished', 'error', 'finished', 'finished']);
   assert.match(log, /dismiss --app pi\s*$/);
 }
 
@@ -211,13 +231,13 @@ async function main() {
     console.warn('WARN  defaults differ from openai-codex/gpt-6.3-astra at medium');
   }
   await check('hybrid tools and extensions', () => {
-    for (const name of ['read', 'bash', 'edit', 'write', 'codemode', 'pdf_inspect', 'pdf_search', 'pdf_read', 'pdf_render', 'subagent', 'subagent_cancel', 'subagent_continue']) {
+    for (const name of ['read', 'bash', 'edit', 'write', 'codemode', 'pdf_inspect', 'pdf_search', 'pdf_read', 'pdf_render', 'job', 'subagent', 'subagent_cancel', 'subagent_continue']) {
       assert.ok(host.tools.includes(name), `missing ${name}`);
     }
   });
   await check('fullscreen scroll, selection and copy', () => assert.ifError(host.browseError));
   await check('extension types against installed Pi', () => types(host.dir));
-  await check('RPC: handoff, ephemeral → saved session, compaction, notifications', session);
+  await check('RPC: handoff, ephemeral → saved session, compaction, jobs, sleep and notifications', session);
   for (const name of [...packages, 'immortalize']) {
     const cwd = join(extensions, name);
     const scripts = json(join(cwd, 'package.json')).scripts;
