@@ -4,13 +4,14 @@ import { join } from "node:path";
 import { createLocalBashOperations, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { truncateToWidth } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
+import { backgroundDelivery } from "../delivery.ts";
 import { type Job, plain, start, summary, tail } from "./run.ts";
 
 export default function jobs(pi: ExtensionAPI) {
   if (process.env.PI_SUBAGENT === "1") return;
+  const delivery = backgroundDelivery(pi, "jobs");
   const jobs = new Map<string, Job>();
   let dir: string | undefined;
-  let closed = false;
   let ticker: NodeJS.Timeout | undefined;
   let watching: Job | undefined;
 
@@ -57,7 +58,7 @@ export default function jobs(pi: ExtensionAPI) {
     }),
     async execute(_id, { name, command, timeout }, signal, _update, ctx) {
       signal?.throwIfAborted();
-      if (closed || !ctx.hasUI) throw new Error("Jobs require a running interactive or RPC session. Use bash instead.");
+      if (delivery.closed || !ctx.hasUI) throw new Error("Jobs require a running interactive or RPC session. Use bash instead.");
       if (!pi.getActiveTools().includes("bash")) throw new Error("Jobs require the bash tool to be enabled.");
       if (name === "all" || jobs.has(name)) throw new Error(`Choose a different job name: ${name} is reserved or already used.`);
       const { shellPath, shellCommandPrefix } = pi.getSettings();
@@ -68,13 +69,13 @@ export default function jobs(pi: ExtensionAPI) {
       jobs.set(name, job);
       activity(ctx);
       void job.done.then(() => {
-        if (closed) return;
+        if (delivery.closed) return;
         const result = job.result!;
         const content = [`[job ${summary(job)}]`, `Log: ${log}`, result.error && plain(result.error), tail(log)].filter(Boolean).join("\n");
         // Deliver before reporting zero so the resulting turn takes over the sleep lock.
         try {
-          pi.sendMessage({ customType: "job-result", content, display: true, details: { name, log, ...result } },
-            { deliverAs: "steer", triggerTurn: result.status !== "cancelled" });
+          delivery.deliver(ctx, { customType: "job-result", content, display: true, details: { name, log, ...result } },
+            result.status === "cancelled");
         } catch (error) {
           ctx.ui.notify(`Could not deliver job ${name}: ${error}`, "error");
         } finally {
@@ -115,7 +116,6 @@ export default function jobs(pi: ExtensionAPI) {
   });
 
   pi.on("session_shutdown", async (_event, ctx) => {
-    closed = true;
     clearInterval(ticker);
     ctx.ui.setStatus("jobs", undefined);
     ctx.ui.setWidget("jobs", undefined);

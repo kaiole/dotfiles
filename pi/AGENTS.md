@@ -55,8 +55,12 @@ Both Pi and Claude append arguments when there is no placeholder. Keep
 
 `activity.ts` gives notifi and woke the same lifecycle: final `agent_settled`,
 blocking UI prompts, compaction, shutdown and independent `delegate:activity`
-and `jobs:activity` counts. Both deliver results before reporting zero, so
-the next turn can take over without a notification or sleep gap.
+and `jobs:activity` counts. Both use `delivery.ts` before reporting zero.
+During a run it records results outside the steering queue (Esc clears it)
+and requests continuation at the next turn boundary. During preparation
+or manual compaction, `delegate:delivery` and `jobs:delivery` keep activity
+open until Pi starts the run or returns to idle. Keep jobs first in
+`packages` so it closes before slower shutdown handlers can delay it.
 The parent chooses a capability profile, an exact provider/model and a
 supported thinking level for every new task. `readonly` offers local search
 and Git inspection (status, diff, log, show), `workspace` adds editing and

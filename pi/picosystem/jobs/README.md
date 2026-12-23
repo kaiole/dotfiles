@@ -22,7 +22,9 @@ reserved). `timeout` is in seconds; omit it for no deadline.
 
 Esc interrupts the agent turn, **not** its jobs. Success, failure and
 timeout deliver a result between tool batches or start a turn if idle.
-Explicit cancellation records a result without requesting another turn.
+If you interrupt a turn after a result arrives, Pi keeps the result in
+the transcript without restarting the interrupted turn. Explicit job
+cancellation also records a result without requesting another turn.
 Stopping a local watcher does not cancel the remote work it watches.
 
 The footer shows the oldest active job and the number of others. `woke`
@@ -36,6 +38,11 @@ The full log is private to your user in a temporary directory and grows
 with command output. Quit, reload or session replacement stops running jobs
 and removes logs. Jobs aren't persistent services. Don't daemonize or
 detach subprocesses: Pi manages the foreground shell's process group.
+
+Once a session switch or fork begins, results no longer start turns in
+the outgoing session. If the switch fails or is cancelled, the jobs keep
+running and their results stay in the transcript. Send another prompt to
+resume automatic replies.
 
 Available in interactive and RPC sessions with `bash` enabled. Run
 `pi-check` for the installed-host tests, including offline RPC delivery.

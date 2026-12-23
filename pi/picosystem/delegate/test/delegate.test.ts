@@ -68,7 +68,7 @@ function setup(settings: Record<string, unknown> = {}, sessionId = `parent-${++s
   };
   delegate(pi as any);
   const ctx = {
-    cwd: workdir, hasUI: false, isProjectTrusted: () => trusted,
+    cwd: workdir, hasUI: true, isIdle: () => true, isProjectTrusted: () => trusted,
     modelRegistry: { find: (provider: string, id: string) =>
       provider === "subagent-test" && ["mock", "second"].includes(id) ? { reasoning: true } : undefined },
     ui: { setStatus: (_key: string, text?: string) => statuses.push(text), notify: (message: string) => notifications.push(message) },
@@ -118,8 +118,12 @@ test("the model sees effective capability profiles, respecting project trust", (
   assert.match(actual, /mock: Test profile/);
   assert.match(actual, /workspace: .*shell/);
   assert.match(actual, /web: .*Exa/);
-  assert.match(actual, /end your turn; don't sleep or poll/);
-  assert.match(setup().tools.get("subagent_continue").description, /end your turn; don't sleep or poll/);
+  assert.match(actual, /background: false in this one-shot session/);
+  assert.doesNotMatch(actual, /end your turn/);
+  const { tools } = setup();
+  for (const name of ["subagent", "subagent_continue"]) {
+    assert.match(tools.get(name).description, /end your turn; don't sleep or poll/);
+  }
   assert.doesNotMatch(actual, /old: Test profile/);
 });
 

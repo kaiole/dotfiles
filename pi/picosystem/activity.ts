@@ -72,7 +72,8 @@ export function watchActivity(
 
 	// Each source reports its own count. Neither can drain the other.
 	const busy = new Set<string>();
-	const subscriptions = ["delegate:activity", "jobs:activity"].map(source => pi.events.on(source, data => {
+	const sources = ["delegate:activity", "jobs:activity", "delegate:delivery", "jobs:delivery"];
+	const subscriptions = sources.map(source => pi.events.on(source, data => {
 		if (!context || closed) return;
 		const { active, queued = 0 } = data as { active: number; queued?: number };
 		if (active + queued > 0) {

@@ -65,7 +65,7 @@ async function setup(t: TestContext) {
     setStatus(_key: string, value?: string) { ui.status = value; },
     setWidget(_key: string, factory?: Function) { ui.lines = factory?.().render(60) ?? []; },
   };
-  const ctx = { cwd, mode: "tui", hasUI: true, ui };
+  const ctx = { cwd, mode: "tui", hasUI: true, isIdle: () => true, ui };
   runtime.getActiveTools = () => ["bash"];
   runtime.getSettings = () => ({});
   runtime.sendMessage = (message: any, options: object) => {
@@ -73,7 +73,9 @@ async function setup(t: TestContext) {
     messages.push({ ...message, ...options });
   };
   bus.on("jobs:activity", ({ active }: { active: number }) => events.push(active));
-  const shutdown = () => ext.handlers.get("session_shutdown")[0]({ reason: "reload" }, ctx);
+  const shutdown = async () => {
+    for (const handler of ext.handlers.get("session_shutdown")) await handler({ reason: "reload" }, ctx);
+  };
   t.after(shutdown);
   return {
     events, messages, notices, ui, shutdown,
