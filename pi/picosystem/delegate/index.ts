@@ -56,6 +56,7 @@ export default function delegate(pi: ExtensionAPI) {
     await closing;
   });
 
+  const backgroundWait = "Background results arrive between tool calls or start a turn when idle. If nothing else needs doing, end your turn; don't sleep or poll.";
   const model = Type.String({ description: "Exact provider/model ID" });
   const thinking = Type.String({ enum: THINKING_LEVELS, description: "Reasoning effort supported by this model" });
 
@@ -72,7 +73,7 @@ export default function delegate(pi: ExtensionAPI) {
         "openai-codex/gpt-6.2-sol: medium for implementation and debugging, high for research, complex fixes and independent reviews.",
         "openai-codex/gpt-6.3-astra (most expensive): high for architecture and high-stakes reviews, xhigh for subtle correctness problems or conflicting evidence.",
         "Give it a self-contained task; it does not see your conversation. By default the call waits and returns the worker's final answer; several calls in one turn run in parallel.",
-        "background: true returns at once; the result arrives by itself between your later tool calls, or starts a turn when you are idle, so don't poll for it or redo the worker's task meanwhile.",
+        "Use background: true to do independent work meanwhile, not to redo the worker's task.", backgroundWait,
         "A blocked worker says what it needs; answer with subagent_continue. Workers cannot spawn workers.",
       ].join(" "),
       parameters: Type.Object({
@@ -108,7 +109,7 @@ export default function delegate(pi: ExtensionAPI) {
   pi.registerTool({
     name: "subagent_continue",
     label: "Continue subagent",
-    description: "Resume a finished worker with its session and capabilities. Optionally change model or thinking; omitted values keep the latest selection. For an independent opinion start a fresh worker. Waits unless background is true.",
+    description: "Resume a finished worker with its session and capabilities. Optionally change model or thinking; omitted values keep the latest selection. For an independent opinion start a fresh worker. Waits unless background is true. " + backgroundWait,
     parameters: Type.Object({
       name: Type.String({ description: "Task name from the subagent result" }),
       message: Type.String(),

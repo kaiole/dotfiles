@@ -118,6 +118,8 @@ test("the model sees effective capability profiles, respecting project trust", (
   assert.match(actual, /mock: Test profile/);
   assert.match(actual, /workspace: .*shell/);
   assert.match(actual, /web: .*Exa/);
+  assert.match(actual, /end your turn; don't sleep or poll/);
+  assert.match(setup().tools.get("subagent_continue").description, /end your turn; don't sleep or poll/);
   assert.doesNotMatch(actual, /old: Test profile/);
 });
 
