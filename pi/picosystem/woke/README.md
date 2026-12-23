@@ -18,7 +18,7 @@ pi install ~/dotfiles/pi/picosystem/woke
 
 Then run `/reload` in an existing pi session. No reboot or Hyprland configuration change is needed. `/woke` reports this session's inhibitor status.
 
-Linux requires `systemd-inhibit`, a running systemd-logind and permission to acquire idle inhibitors. Hypridle must respect them, as it does by default. macOS uses the built-in `caffeinate -i`. Other platforms are inactive. Both woke and notifi import `../activity.ts` from this checkout; keep it next to their package directories.
+Linux requires `systemd-inhibit`, a running systemd-logind and permission to acquire idle inhibitors. The idle suspend policy must respect them (see below). macOS uses the built-in `caffeinate -i`. Other platforms are inactive. Both woke and notifi import `../activity.ts` from this checkout; keep it next to their package directories.
 
 ## Behavior
 
@@ -38,9 +38,7 @@ This blocks **idle-triggered** sleep, not lid-close sleep, explicit suspend, shu
 
 Idle means pi has settled or is waiting in a blocking extension UI prompt and no managed workers remain. A hung tool or network request still counts as work until cancelled. Detached jobs continuing after pi settles do not keep the inhibitor. Standalone `!` shell commands and `/tree` summaries are outside the agent-task lifecycle and are not covered.
 
-Your current `hypr/hypridle.conf` has one listener that suspends after 600 seconds. Woke pauses idle handling while active, then leaves sleep timing to hypridle. It does not explicitly suspend the laptop when the task ends.
-
-Hypridle normally applies idle inhibitors to **all** listeners. If you later add automatic screen locking or display-off listeners and want those to run during pi tasks, set `ignore_inhibit = true` on those listeners only. Woke does not disable manual locking.
+By default Hypridle applies logind idle inhibitors to **all** listeners. This repo's `hypr/hypridle.conf` instead checks them in the suspend condition only. The screen can still blank at 10 minutes and lock at 15. After 30 minutes idle, suspend waits for work to finish and retries every minute unless input cancels the wait.
 
 ## Tests
 

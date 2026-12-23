@@ -38,8 +38,11 @@ are live after a reload.
   the current wallpaper for the background) is the only thing that starts
   hyprlock, behind a `pidof` guard. Binds, timeouts and sleep call
   `loginctl lock-session`; running `hyprlock` directly skips the guard.
-- **Idle suspend** waits out blocking sleep inhibitors (`condition_cmd` in
-  `hypridle.conf`, needs hypridle 0.1.8+). `../claude/keep-awake.sh` holds one
+- **Idle suspend** waits out blocking logind idle and sleep inhibitors
+  (`condition_cmd` in `hypridle.conf`, needs hypridle 0.1.8+). Pi's `woke`
+  takes an idle lock. Check it here instead of pausing all listeners, so the
+  display still blanks and locks. Wayland and screensaver inhibits still
+  apply to all listeners. `../claude/keep-awake.sh` holds a sleep lock
   while Claude Code works, and `awake` (`../scripts/awake/`) until toggled
   off; without the wait the suspend is refused once and
   never retried. The same check holds off while any transcript under
