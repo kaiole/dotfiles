@@ -19,6 +19,8 @@ test("tails are bounded by bytes and lines, preserve UTF-8 and strip terminal co
   const text = tail(path);
   assert.match(text, /^\[earlier output omitted\]\n中+end$/);
   assert.ok(Buffer.byteLength(text) < 8300);
+  writeFileSync(path, Buffer.alloc(8192, 0xff));
+  assert.equal(tail(path), "[earlier output omitted]\n" + "\ufffd".repeat(Math.floor(8192 / 3)));
   writeFileSync(path, "1\r\n2\r\n3\r\n");
   assert.equal(tail(path, 2), "[earlier output omitted]\n2\n3");
   assert.match(tail(path + "-missing"), /unavailable/);

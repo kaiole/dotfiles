@@ -7,19 +7,25 @@ export function plain(text: string) {
     .replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f\ufff9-\ufffb]/g, "");
 }
 
+const MAX_BYTES = 8192;
+
 // Never load the whole log, even for a single very long line.
 export function tail(path: string, lines = 100) {
   try {
     const fd = openSync(path, "r");
     try {
       const size = fstatSync(fd).size;
-      const bytes = Buffer.alloc(Math.min(size, 8192));
+      const bytes = Buffer.alloc(Math.min(size, MAX_BYTES));
       const offset = size - bytes.length;
       const length = readSync(fd, bytes, 0, bytes.length, offset);
       let start = 0;
-      while (start < length && (bytes[start] & 0xc0) === 0x80) start++;
-      const output = plain(bytes.toString("utf8", start, length)).trimEnd().split("\n");
-      const omitted = offset || output.length > lines;
+      while (offset && start < length && (bytes[start] & 0xc0) === 0x80) start++;
+      // Malformed UTF-8 can expand to three-byte replacement characters.
+      const clean = Buffer.from(plain(bytes.toString("utf8", start, length)));
+      let cut = Math.max(0, clean.length - MAX_BYTES);
+      while ((clean[cut] & 0xc0) === 0x80) cut++;
+      const output = clean.toString("utf8", cut).trimEnd().split("\n");
+      const omitted = offset || cut || output.length > lines;
       return (omitted ? "[earlier output omitted]\n" : "") + output.slice(-lines).join("\n");
     } finally { closeSync(fd); }
   } catch (error) {
