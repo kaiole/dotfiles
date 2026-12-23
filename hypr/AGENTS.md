@@ -14,7 +14,7 @@ are live after a reload.
   `.luarc.json`). Upstream example: `/usr/share/hypr/hyprland.lua`.
 - `hyprctl dispatch` takes a Lua expression:
   `hyprctl dispatch 'hl.dsp.focus({ workspace = "1" })'`. Used by
-  `hypridle.conf` and `scripts/toggle_swap_space`.
+  `scripts/toggle_swap_space`. Hypridle calls `config/idle.lua` via `hyprctl eval`.
 - `hypridle.conf` and `hyprlock.conf` are still hyprlang.
 
 ## Files
@@ -22,7 +22,7 @@ are live after a reload.
 | File | Holds |
 | --- | --- |
 | `config/monitors.lua` | Outputs |
-| `config/idle.lua` | Hypridle's `hyprctl eval` callbacks: DPMS, one retry on output reconnect, focus restoration on unlock |
+| `config/idle.lua` | Hypridle's `hyprctl eval` callbacks: DPMS, one retry on output reconnect, focus restoration on reconnect, wake and unlock |
 | `config/appearance.lua` | Gaps, borders, decoration, layout; colors from `theme/load.lua` |
 | `config/autostart.lua` | `hyprland.start` hook: daemons, apps, Hyprcast plugin (dev build) |
 | `config/input.lua` | Keyboard, pointer, per-device settings |
@@ -39,11 +39,15 @@ are live after a reload.
   the current wallpaper for the background) is the only thing that starts
   hyprlock, behind a `pidof` guard. Binds, timeouts and sleep call
   `loginctl lock-session`; running `hyprlock` directly skips the guard.
+- **Display wake** uses a separate input-only listener armed before blanking.
+  Don't put wake on the blanking listener: the Samsung can disconnect on
+  DPMS off, resetting the normal Wayland timer without input. Keep that
+  timer for blanking so playback still inhibits it.
 - **Idle suspend** waits out blocking logind idle and sleep inhibitors
   (`condition_cmd` in `hypridle.conf`, needs hypridle 0.1.8+). Pi's `woke`
   takes an idle lock. Check it here instead of pausing all listeners, so the
   display still blanks and locks. Wayland and screensaver inhibits still
-  apply to all listeners. `../claude/keep-awake.sh` holds a sleep lock
+  apply to blank, lock and suspend. `../claude/keep-awake.sh` holds a sleep lock
   while Claude Code works, and `awake` (`../scripts/awake/`) until toggled
   off; without the wait the suspend is refused once and
   never retried. The same check holds off while any transcript under
