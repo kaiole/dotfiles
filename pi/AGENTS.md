@@ -9,7 +9,7 @@ fresh Pi to pick up new defaults; `/reload` refreshes extensions and resources.
 | Under `~/.pi/agent/` | Repo source | Role |
 | --- | --- | --- |
 | `settings.json` | `config/settings.json` | Codex GPT-6.3 Astra, medium thinking (adjust manually), native compaction, default tools plus codemode, packages, skills, theme |
-| `mcp.json` | `config/mcp.json` | Native MCP: only Exa search and fetch (OAuth) are exposed, directly and through codemode |
+| `mcp.json` | `config/mcp.json` | Native MCP: Exa search and fetch (OAuth) directly and through codemode; Roblox Studio (macOS) via codemode, disabled by default. With Studio MCP on, use `/mcp` → `roblox` → Enable in this project |
 | `keybindings.json` | `config/keybindings.json` | TUI key overrides |
 | `AGENTS.md` | `config/global.md` | Pi global instructions, separate from `../claude/CLAUDE.md` |
 | `themes` | `themes/` | Generated `palette.json`; edit `../theme/templates/pi/themes/palette.json` per `../theme/AGENTS.md`, not the output |
