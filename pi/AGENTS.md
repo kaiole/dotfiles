@@ -24,13 +24,15 @@ explicitly: `/skill:handoff [scope]`, `/skill:skel [project name]`,
 `/skill:repo-docs [scope or focus]`, `/skill:release-readiness [scope]`,
 `/skill:open-source [scope or publication goal]` or `/skill:ship [task]`.
 Use `skel` for a new project's agent docs and checks. Use `repo-docs` at
-any stage for user and contributor docs; it flags engineering work rather
-than changing code or tooling.
+any stage for human-facing docs. It agrees on audience and direction before
+first drafts or substantial revisions, makes routine fixes directly and
+flags engineering work rather than changing code or tooling.
 Use `release-readiness` before going public or shipping a new version (e.g.
 `/skill:release-readiness since v1.3.0`). It checks publication and usability,
 leaves routine fixes uncommitted and never publishes.
 `open-source` runs `repo-docs` then `release-readiness` in one session,
-reconciles documentation with the results and reports once.
+carries the maintainer's decisions across both stages, reconciles the docs
+with the results and reports once.
 Ship reads the three standalone stages in order: `/skill:implement` (local
 commits), `/skill:review` (independent review and local fixes), `/skill:pr`
 (push, open or update the PR and monitor CI). Merging stays with the user.
