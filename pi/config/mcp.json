@@ -1,5 +1,11 @@
 {
   "mcpServers": {
+    "roblox": {
+      "command": "/Applications/RobloxStudio.app/Contents/MacOS/StudioMCP",
+      "description": "Inspect and playtest the open Roblox Studio place.",
+      "enabled": false,
+      "exposure": "codemode"
+    },
     "exa": {
       "url": "https://mcp.exa.ai/mcp?login",
       "exposure": "hidden",
