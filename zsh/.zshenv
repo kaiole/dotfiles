@@ -15,6 +15,7 @@ export PI_CLIPBOARD_OSC52=1
 # nvim. Homebrew is macOS-only; login shells get the rest from `brew shellenv`.
 [[ -d /opt/homebrew/bin ]] && export PATH="/opt/homebrew/bin:/opt/homebrew/sbin:$PATH"
 export PATH="$HOME/.cargo/bin:$PATH"
+[[ -d $HOME/.rokit/bin ]] && export PATH="$HOME/.rokit/bin:$PATH"
 
 # Arch's archlinux-java points this at the default JDK; macOS has no such path.
 [[ -d /usr/lib/jvm/default ]] && export JAVA_HOME=/usr/lib/jvm/default
