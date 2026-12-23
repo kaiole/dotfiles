@@ -2,6 +2,7 @@
 -- Each required file is evaluated in its own protected scope.
 
 require("config/monitors")
+require("config/idle")
 require("config/appearance")
 require("config/autostart")
 require("config/input")

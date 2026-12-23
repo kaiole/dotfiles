@@ -22,6 +22,7 @@ are live after a reload.
 | File | Holds |
 | --- | --- |
 | `config/monitors.lua` | Outputs |
+| `config/idle.lua` | Hypridle's `hyprctl eval` callbacks: DPMS, one retry on output reconnect, focus restoration on unlock |
 | `config/appearance.lua` | Gaps, borders, decoration, layout; colors from `theme/load.lua` |
 | `config/autostart.lua` | `hyprland.start` hook: daemons, apps, Hyprcast plugin (dev build) |
 | `config/input.lua` | Keyboard, pointer, per-device settings |
