@@ -8,7 +8,7 @@ Two entry points share one preferences file.
 | `.zshrc` | host (`~/.zshrc`) | Cargo PATH, opam environment (default switch), secrets, `~/.zshrc.local` (→ `.zshrc.local.linux` or `.macbook`, both source `.zshrc.local.shared`), host aliases, Ctrl-F sessionizer |
 | `ros.zsh` | ROS container (its `.zshrc` sources `/run/host/home/red/dotfiles/zsh/ros.zsh`) | Ubuntu PATH, clearing inherited Python variables, ROS setup, its own history and cache paths |
 | `media-save.zsh` | host, Linux (`.zshrc.local.linux`) | `save NAME`, defined only while the cwd is `~/media`: moves the newest `obs/*.mkv` to `saved/NAME.mkv` |
-| `ideas.zsh` | host, Linux (`.zshrc.local.linux`) | `keep NAME`, `start NAME` and `scrap NAME`, defined only while the cwd is `~/vault/ideas` or one of its folders: `keep` moves an idea to `active/` and restarts its 30-day archive clock, `start` moves it to `started/`, `scrap` deletes it after a prompt (completion: `completions/_ideas`) |
+| `mem.zsh` | host, Linux and macOS (`.zshrc`) | `keep`, `start`, `scrap`, `retire` and `restore` shortcuts in `~/mem`; global completion for the installed `idea` and `mem` commands (`completions/_mem_cli`) |
 | `shared/init.zsh` | both | Oh My Zsh git plugin, editor, aliases, colors, prompt |
 
 ## Rules
@@ -27,6 +27,27 @@ In tmux, press **Ctrl-Space, then b** to open the shell-editing shortcut popup.
 Close it with **q**, **Esc**, or **Ctrl-C**. It is a read-only reference, not a
 keybinding setup; its contents live in [`tmux/shortcuts.sh`](../tmux/shortcuts.sh).
 
+## Memory commands
+
+`idea` and `mem` are installed by `scripts/install` and work from any directory.
+Both accept `new SLUG` and `list [--all|--json]`. In `~/mem` and its subfolders,
+these shortcuts forward `NAME` and any other arguments unchanged:
+
+| Shortcut | Installed command |
+| --- | --- |
+| `keep NAME` | `idea keep NAME` |
+| `start NAME` | `idea start NAME` |
+| `scrap NAME` | `idea scrap NAME` |
+| `retire NAME` | `mem retire NAME` |
+| `restore NAME` | `mem restore NAME` (ideas and efforts) |
+
+`idea restore NAME` is also available directly. The installed commands handle
+name resolution, state changes and trash confirmation; the shell
+shortcuts do not move or delete files themselves. They never shadow an existing
+command. Tab completion asks the installed command for eligible names, including
+qualified names when needed. If there are no eligible names, it doesn't suggest
+files from the current directory. ROS does not load this integration.
+
 ## ROS panes in tmux
 
 `../scripts/tmux-sessionizer/ros-zsh/.zshrc` sources the container's `.zshrc`,
@@ -35,12 +56,17 @@ host tmux. See [the ROS workflow](../scripts/tmux-sessionizer/ROS.md).
 
 ## Reload
 
-Open a new shell, or `source ~/.zshrc`.
+Open a new shell, or `source ~/.zshrc`. When upgrading from the old `cfc`
+alias or `~/vault/ideas` shortcuts, open a new shell once to clear their old
+in-memory definitions. The `~/cfc` directory is left alone.
 
 ## Checks
 
 ```sh
-zsh -n zsh/.zshrc zsh/ros.zsh zsh/shared/init.zsh
+for file in zsh/.zshrc zsh/ros.zsh zsh/shared/init.zsh zsh/mem.zsh zsh/completions/_mem_cli; do
+  zsh -n "$file" || break
+done
+env -u FPATH zsh -f zsh/tests/memory.zsh
 zsh -ic 'alias gst; command -v python3'
 distrobox enter ubuntu-ros --no-tty -- zsh -ic \
   'alias gst; command -v python3; print -r -- "$ROS_DISTRO"; print -r -- "$HISTFILE"'

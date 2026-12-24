@@ -1,4 +1,3 @@
 source "$(dirname "$(readlink -f "${(%):-%x}")")/.zshrc.local.shared"
 
 source "$(dirname "$(readlink -f "${(%):-%x}")")/media-save.zsh"
-source "$(dirname "$(readlink -f "${(%):-%x}")")/ideas.zsh"

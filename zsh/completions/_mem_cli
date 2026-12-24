@@ -1,0 +1,41 @@
+# Registered by ../mem.zsh only, even if ROS inherits the host's FPATH.
+
+local cli action output
+local -a names
+case $service in
+  idea|mem)
+    cli=$service
+    if (( CURRENT == 2 )); then
+      case $cli in
+        idea) compadd new list keep start scrap restore ;;
+        mem) compadd new list retire restore ;;
+      esac
+      return
+    fi
+    (( CURRENT == 3 )) || return 1
+    action=$words[2]
+    if [[ $action == list ]]; then
+      compadd -- --all --json
+      return
+    fi
+    ;;
+  keep|start|scrap|retire|restore)
+    _mem_in_workspace && (( CURRENT == 2 )) || return 1
+    action=$service
+    case $action in
+      keep|start|scrap) cli=idea ;;
+      retire|restore) cli=mem ;;
+    esac
+    ;;
+  *) return 1 ;;
+esac
+
+case $cli:$action in
+  idea:keep|idea:start|idea:scrap|idea:restore|mem:retire|mem:restore)
+    output=$(command "$cli" complete "$action" 2>/dev/null) || return 1
+    [[ -n $output ]] || return 1
+    names=("${(@f)output}")
+    compadd -a names
+    ;;
+  *) return 1 ;;
+esac
