@@ -1,23 +1,25 @@
 """Exercise two machines with real Git, isolated homes and a local bare remote."""
 
 import fcntl
+import json
 import os
 import subprocess
 import tempfile
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 COMMAND = Path(__file__).resolve().with_name("dev-sync")
 
 
-class SyncTest(unittest.TestCase):
+class VaultTest(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name)
+        self.root = Path(tmp.name).resolve()
         self.remote = self.root / "private.git"
-        self.a = self.root / "linux/dev-mem"
-        self.b = self.root / "mac/dev-mem"
+        self.a = self.root / "linux/mem"
+        self.b = self.root / "mac/mem"
         self.env = {
             "PATH": os.environ["PATH"],
             "GIT_CONFIG_NOSYSTEM": "1",
@@ -36,6 +38,8 @@ class SyncTest(unittest.TestCase):
         self.git(self.root, "clone", "--bare", str(self.a), str(self.remote))
         self.git(self.a, "remote", "add", "origin", str(self.remote))
         self.git(self.root, "clone", str(self.remote), str(self.b))
+        for repo in (self.a, self.b):
+            self.sync(repo, "--enable")
 
     def git(self, cwd, *args):
         return subprocess.check_output(
@@ -58,6 +62,22 @@ class SyncTest(unittest.TestCase):
         )
         self.assertEqual(result.returncode, code, result.stderr)
         return result.stderr
+
+
+class SyncTest(VaultTest):
+    def test_no_snapshot_or_publication_without_approved_private_origin(self):
+        other = self.root / "other/mem"
+        self.git(self.root, "clone", str(self.remote), str(other))
+        (other / "unrelated.md").touch()
+        self.sync(other, code=4)
+        self.sync(other, "--refresh", code=4)
+        self.assertIn("unrelated", self.git(other, "status", "--porcelain"))
+        self.sync(other, "--enable")
+        self.assertIn("unrelated", self.git(other, "status", "--porcelain"))
+        self.git(other, "remote", "set-url", "--push", "origin", str(self.root))
+        self.sync(other, code=4)
+        self.assertIn("unrelated", self.git(other, "status", "--porcelain"))
+        self.assertNotIn("unrelated", self.git(self.remote, "ls-tree", "HEAD"))
 
     def test_handoff_and_freshness(self):
         self.sync(self.b, "--refresh")
@@ -182,11 +202,265 @@ class SyncTest(unittest.TestCase):
         self.assertIn("task.md", self.git(self.a, "status", "--porcelain"))
 
     def test_missing_vault_and_unconfigured_remote(self):
-        self.sync(self.root / "other/dev-mem", code=4)
+        self.sync(self.root / "other/mem", code=4)
         self.git(self.a, "remote", "remove", "origin")
         (self.a / "local.md").touch()
         self.sync(self.a, code=2)
         self.assertIn("local.md", self.git(self.a, "ls-tree", "HEAD"))
+
+
+class NotesTest(VaultTest):
+    def setUp(self):
+        super().setUp()
+        for name in ("idea", "mem"):
+            (self.root / name).symlink_to(COMMAND.with_name("mem"))
+        self.cfc = self.a.parent / "cfc"
+        self.cfc.mkdir()
+        # The private repository allows only Markdown and the policy itself.
+        (self.a / ".gitignore").write_text("*\n!*/\n!*.md\n!/.gitignore\n")
+
+    def cli(self, *args, repo=None, cwd=None, reply="", code=0):
+        repo = repo or self.a
+        result = subprocess.run(
+            [self.root / args[0], *args[1:]],
+            check=False,
+            cwd=cwd or self.cfc,
+            input=reply,
+            text=True,
+            capture_output=True,
+            timeout=10,
+            env={**self.env, "HOME": str(repo.parent)},
+        )
+        self.assertEqual(result.returncode, code, result.stderr)
+        return (result.stderr if code else result.stdout).strip()
+
+    def note(self, tool="idea", name="draft", cwd=None):
+        readme = Path(self.cli(tool, "new", name, cwd=cwd))
+        self.assertEqual(readme.name, "README.md")
+        readme.write_text("private text")
+        return readme.parent
+
+    def test_canonical_workspace_and_isolation(self):
+        project = self.a.parent / "projects/my app"
+        self.git(self.root, "init", str(project))
+        child = project / "src"
+        child.mkdir()
+        alias = self.a.parent / "alias"
+        alias.symlink_to(child)
+        draft = self.note(cwd=alias)
+        self.assertEqual(draft, self.a / "ideas/projects/my app/draft")
+        (draft / "extra").mkdir()
+        (draft / "extra/README.md").touch()
+        work = self.note("mem", cwd=child)
+        self.assertEqual(work, self.a / "dev/projects/my app/draft")
+        self.assertEqual(self.cli("mem", "list"), "projects/my app/draft")
+        self.assertEqual(
+            json.loads(self.cli("idea", "list", "--json")),
+            ["projects/my app/draft"],
+        )
+        self.cli("idea", "new", "draft", cwd=child, code=1)
+        self.assertEqual((draft / "README.md").read_text(), "private text")
+        self.cli("idea", "start", "draft")
+        self.assertEqual(self.cli("idea", "list"), "")
+        self.assertEqual(self.cli("mem", "list"), "projects/my app/draft")
+        self.assertTrue((draft / "extra/README.md").is_file())
+
+    def test_safe_paths_and_duplicate_names(self):
+        for cwd in (self.a, self.a.parent, self.root):
+            self.cli("idea", "new", "invalid", cwd=cwd, code=1)
+        self.cli("idea", "new", "../bad", code=1)
+        (self.a / "ideas").symlink_to(self.root)
+        self.cli("idea", "new", "escape", code=1)
+        (self.a / "ideas").unlink()
+        draft = self.note()
+        (draft.parent / "alias").symlink_to(draft)
+        (draft.parent / "linked").mkdir()
+        (draft.parent / "linked/README.md").symlink_to(draft / "README.md")
+        self.assertEqual(self.cli("idea", "list"), "cfc/draft")
+        other = self.a.parent / "other"
+        other.mkdir()
+        self.note(cwd=other)
+        self.assertIn("ambiguous", self.cli("idea", "start", "draft", code=1))
+        self.assertEqual(
+            self.cli("idea", "complete", "start").splitlines(),
+            ["cfc/draft", "other/draft"],
+        )
+        self.cli("idea", "start", "other/draft")
+        self.assertEqual(self.cli("idea", "complete", "start"), "draft")
+        self.assertEqual(self.cli("idea", "list"), "cfc/draft")
+
+    def test_archive_is_a_view_over_synced_edits_not_checkout_times(self):
+        draft = self.note()
+        work = self.note("mem")
+        self.env["GIT_COMMITTER_DATE"] = "2020-01-01T12:00:00Z"
+        self.sync(self.a)
+        del self.env["GIT_COMMITTER_DATE"]
+        self.sync(self.b)
+        for repo in (self.a, self.b):
+            self.assertEqual(self.cli("idea", "list", repo=repo), "")
+            self.assertEqual(
+                self.cli("idea", "list", "--all", repo=repo),
+                "archived\tcfc/draft",
+            )
+            self.assertEqual(self.cli("mem", "list", repo=repo), "cfc/draft")
+        self.assertTrue(work.is_dir())
+        (draft / "details.md").touch()
+        self.assertEqual(self.cli("idea", "list"), "cfc/draft")
+        (draft / "details.md").unlink()
+        self.cli("idea", "keep", "draft")
+        self.sync(self.a)
+        self.sync(self.b)
+        self.assertEqual(self.cli("idea", "list", repo=self.b), "cfc/draft")
+        self.cli("idea", "start", "draft", repo=self.b)
+        self.sync(self.b)
+        self.sync(self.a)
+        self.assertEqual(
+            self.cli("idea", "list", "--all"), "started\tcfc/draft"
+        )
+        self.assertTrue(draft.is_dir())
+        self.cli("idea", "keep", "draft")
+        self.assertEqual(self.cli("idea", "list"), "cfc/draft")
+
+    def test_resolving_an_old_conflict_counts_as_activity(self):
+        draft = self.note()
+        self.env["GIT_COMMITTER_DATE"] = "2020-01-01T12:00:00Z"
+        self.git(self.a, "add", ".")
+        self.git(self.a, "commit", "-m", "draft")
+        self.git(self.a, "switch", "-c", "other")
+        (draft / "README.md").write_text("other")
+        self.git(self.a, "commit", "-am", "other version")
+        self.git(self.a, "switch", "main")
+        (draft / "README.md").write_text("local")
+        self.git(self.a, "commit", "-am", "local version")
+        del self.env["GIT_COMMITTER_DATE"]
+        self.assertEqual(self.cli("idea", "list"), "")
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.git(self.a, "merge", "other")
+        (draft / "README.md").write_text("new resolution")
+        self.git(self.a, "commit", "-am", "resolve")
+        self.assertEqual(self.cli("idea", "list"), "cfc/draft")
+
+    def test_explicit_trash_and_restore_across_machines(self):
+        draft = self.note()
+        self.note("mem")
+        self.cli("idea", "start", "draft")
+        self.cli("idea", "scrap", "draft", reply="n\n", code=1)
+        self.assertFalse((draft / ".trash.md").exists())
+        self.cli("idea", "scrap", "draft", reply="y\n")
+        self.cli("mem", "retire", "--yes", "cfc/draft")
+        self.sync(self.a)
+        self.sync(self.b)
+        self.assertEqual(self.cli("mem", "list", repo=self.b), "")
+        self.assertEqual(self.cli("idea", "complete", "keep", repo=self.b), "")
+        self.assertEqual(
+            self.cli("mem", "complete", "restore", repo=self.b).splitlines(),
+            ["dev/cfc/draft", "ideas/cfc/draft"],
+        )
+        self.cli("mem", "restore", "dev/cfc/draft", repo=self.b)
+        self.cli("idea", "restore", "draft", repo=self.b)
+        self.sync(self.b)
+        self.sync(self.a)
+        self.assertEqual(self.cli("mem", "list"), "cfc/draft")
+        self.assertEqual(
+            self.cli("idea", "list", "--all"), "started\tcfc/draft"
+        )
+
+    def test_purge_only_expired_tracked_notes_after_reconciliation(self):
+        special = self.a.parent / "my [ab]"
+        special.mkdir()
+        old = self.note(cwd=special)
+        other = self.a.parent / "my a"
+        other.mkdir()
+        safe = self.note(cwd=other)
+        effort = self.note("mem")
+        started = self.note(name="started")
+        self.cli("idea", "start", "started")
+        fresh = self.note(name="fresh")
+        malformed = self.note(name="malformed")
+        self.cli("idea", "scrap", "--yes", "fresh")
+        (malformed / ".trash.md").write_text("not a timestamp")
+        stamp = datetime.now(timezone.utc) - timedelta(days=31)
+        for folder in (old, effort):
+            (folder / "details.md").touch()
+            (folder / ".trash.md").write_text(stamp.isoformat())
+        self.sync(self.a, "--refresh")
+        self.assertTrue(old.is_dir())
+        self.remote.rename(self.root / "absent")
+        self.sync(self.a, code=2)
+        self.assertTrue(old.is_dir())
+        (self.root / "absent").rename(self.remote)
+        self.sync(self.a)
+        self.sync(self.b)
+        for folder in (old, effort):
+            self.assertFalse(folder.exists())
+            self.assertFalse((self.b / folder.relative_to(self.a)).exists())
+        for folder in (fresh, safe, started, malformed):
+            self.assertTrue(folder.is_dir())
+        self.assertIn(
+            "private text",
+            self.git(self.a, "show", "HEAD^:dev/cfc/draft/README.md"),
+        )
+
+    def test_overlapping_mirrors_do_not_merge_or_purge(self):
+        top = self.note(name="nested")
+        (top / ".trash.md").write_text("2000-01-01T00:00:00+00:00")
+        child = self.b.parent / "cfc/nested"
+        child.mkdir(parents=True)
+        readme = Path(self.cli("idea", "new", "other", cwd=child, repo=self.b))
+        readme.touch()
+        self.sync(self.b)
+        self.assertIn("overlapping", self.sync(self.a, code=3))
+        self.assertTrue(top.is_dir())
+        self.assertTrue(readme.is_file())
+        self.assertFalse((top / "other").exists())
+
+    def test_case_collisions_are_rejected_before_checkout(self):
+        self.note(name="draft")
+        child = self.b.parent / "cfc"
+        child.mkdir()
+        Path(self.cli("idea", "new", "Draft", cwd=child, repo=self.b)).touch()
+        self.sync(self.b)
+        self.assertIn("non-portable", self.sync(self.a, code=3))
+        self.assertEqual(self.cli("idea", "list"), "cfc/draft")
+
+    def test_cli_stops_during_manual_merge(self):
+        draft = self.note()
+        (self.a / ".git/MERGE_HEAD").write_text(
+            self.git(self.a, "rev-parse", "HEAD")
+        )
+        self.cli("idea", "scrap", "--yes", "draft", code=1)
+        self.assertFalse((draft / ".trash.md").exists())
+
+    def test_concurrent_restore_and_purge_conflict(self):
+        draft = self.note()
+        (draft / ".trash.md").write_text("2000-01-01T00:00:00+00:00")
+        self.git(self.a, "add", ".")
+        self.git(self.a, "commit", "-m", "old trash")
+        self.git(self.a, "push", "origin", "main")
+        self.sync(self.b, "--refresh")
+        self.cli("idea", "restore", "draft", repo=self.b)
+        self.sync(self.a)
+        self.assertFalse(draft.exists())
+        self.assertIn(".note.md", self.sync(self.b, code=3))
+        self.assertEqual(self.cli("idea", "list", repo=self.b), "cfc/draft")
+
+    def test_restore_on_another_machine_wins_before_purge(self):
+        draft = self.note()
+        self.cli("idea", "scrap", "-y", "draft")
+        self.sync(self.a)
+        self.sync(self.b)
+        # Simulate an expired marker already in both histories, before
+        # the next background sync. Restore on B and publish it first.
+        (draft / ".trash.md").write_text("2020-01-01T00:00:00+00:00")
+        self.git(self.a, "commit", "-am", "age marker")
+        self.git(self.a, "push", "origin", "main")
+        os.utime(self.b / ".git/dev-sync.fresh", (0, 0))
+        self.sync(self.b, "--refresh")
+        self.cli("idea", "restore", "draft", repo=self.b)
+        self.sync(self.b)
+        self.sync(self.a)
+        self.assertTrue((draft / "README.md").exists())
+        self.assertFalse((draft / ".trash.md").exists())
 
 
 if __name__ == "__main__":

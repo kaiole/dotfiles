@@ -6,8 +6,7 @@ Standalone commands, one directory per tool.
 | --- | --- |
 | `awake/` | `awake`: toggles a machine-wide lock against idle sleep (not screen blanking or locking) that outlives the pane, tmux and SSH, until toggled off or a reboot; `prefix a` in tmux toggles the same lock (Linux: `awake.service`; macOS: `caffeinate -i`). `awake status` and the 󰛐 before the tmux session also count Mini Caffeine and manual `caffeinate` sleep locks on macOS. |
 | `clang/` | `cfmt`, `tidy` |
-| [dev-sync/](dev-sync/README.md) | `dev-sync`: synchronize private Markdown in `~/dev-mem` with Git; Pi hooks, a five-minute user timer (systemd or launchd) and manual handoffs |
-| `idea-archive/` | `idea-archive`: moves ideas in `~/vault/ideas/active` not edited for 30 days to `~/vault/ideas/archive`; run daily by `../systemd/idea-archive.timer` (Linux only) |
+| [dev-sync/](dev-sync/README.md) | `idea` and `mem`: manage private ideas and development notes in `~/mem`. `dev-sync`: Git sync and trash expiry via Pi, a five-minute user timer (systemd or launchd) and manual handoffs |
 | `media-clean/` | `media-clean`: deletes OBS recordings in `~/media/obs` older than seven days; run daily by `../systemd/media-clean.timer` (Linux only) |
 | `notifi/` | `notifi`: native tmux tree for pi and Claude Code (`prefix g` for all, `R/P/S` for running/pending/seen), next waiting agent (`prefix y`) and desktop notifications with a Focus action; see [notifi/README.md](notifi/README.md) (Rust; the desktop part is Linux/Hyprland only, the tmux part also builds on macOS) |
 | `pi-check/` | `pi-check`: check Pi offline after upgrades; `--live` adds a real model prompt and Exa search/fetch. See [Pi setup and checks](../pi/AGENTS.md#verify). |
@@ -89,7 +88,8 @@ on each machine.
 
 ## Dependencies
 
-Commands are Zsh scripts, except `dev-sync` (Python 3.9+ and Git), `pi-check` (Node.js), `tmux-sessionizer` (Bash), and `notifi`,
+Commands are Zsh scripts, except `dev-sync`, `mem` and `idea` (Python 3.9+ and Git),
+`pi-check` (Node.js), `tmux-sessionizer` (Bash), and `notifi`,
 `wall_select` and `waybar_media` (Rust, built with cargo). They use clang-format,
 clang-tidy, fzf, and `$EDITOR` (default nvim). `awake` needs systemd
 (`systemd-run --user`, `systemd-inhibit`) and jq on Linux. `notifi` needs tmux at runtime,

@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Snapshot ~/dev-mem, exchange notes with origin/main, never merge file contents."""
+"""Snapshot ~/mem, exchange notes with origin/main, never merge file contents."""
 
 import argparse
 import fcntl
+import hashlib
 import os
 import signal
 import socket
@@ -10,12 +11,22 @@ import subprocess
 import sys
 import tempfile
 import time
+import unicodedata
 from pathlib import Path
 
-VAULT = Path.home() / "dev-mem"
-GIT = VAULT / ".git"
+from vault import (
+    BOUNDARY,
+    GIT,
+    TRASH,
+    VAULT,
+    configured,
+    expired_trash,
+    pending_operation,
+)
+
 REMOTE = "refs/remotes/origin/main"
 FRESH = GIT / "dev-sync.fresh"
+APPROVAL = GIT / "dev-sync.origin"
 OFFLINE, CONFLICT, UNCONFIGURED, BUSY = 2, 3, 4, 5
 
 
@@ -61,6 +72,32 @@ def lock(file, refresh):
             time.sleep(0.1)
 
 
+def check_origin(enable):
+    # This runs unattended. Neither an unrelated repo named ~/mem nor a
+    # changed remote should silently opt in to snapshotting and publication.
+    if not enable and not APPROVAL.is_file():
+        stop(
+            "check ~/mem and its origin, then run dev-sync --enable",
+            UNCONFIGURED,
+        )
+    if "origin" not in git("remote").splitlines():
+        if enable:
+            stop("configure a private origin before enabling", UNCONFIGURED)
+        return False
+    fetch = git("remote", "get-url", "origin")
+    push = git("remote", "get-url", "--push", "--all", "origin")
+    if not push or "\n" in push:
+        stop("expected one private push destination", UNCONFIGURED)
+    # Don't copy credentials embedded in a URL to the approval file.
+    identity = hashlib.sha256(os.fsencode(fetch + "\0" + push)).hexdigest()
+    if enable:
+        APPROVAL.write_text(identity + "\n")
+        print("dev-sync: enabled for this checkout and origin")
+    elif APPROVAL.read_text().strip() != identity:
+        stop("origin changed; check it before dev-sync --enable", UNCONFIGURED)
+    return True
+
+
 def snapshot():
     if git("status", "--porcelain", "--untracked-files=normal"):
         # A partially staged note may have a third version found only in
@@ -77,7 +114,7 @@ def snapshot():
     return git("rev-parse", "HEAD")
 
 
-def integrate(local, remote):
+def combined_commit(local, remote):
     if local == remote:
         return local
     bases = git("merge-base", "--all", local, remote).splitlines()
@@ -122,39 +159,80 @@ def integrate(local, remote):
             "sync: combine independent notes",
         )
 
-    # The lock serializes synchronizers, not editors. Defer rather than
-    # incorporate a note written during the fetch into a different history.
-    if git("rev-parse", "HEAD") != local or git("status", "--porcelain"):
-        stop("vault changed during sync; retry", BUSY)
-    git("merge", "--ff-only", "--no-autostash", "--no-overwrite-ignore", target)
     return target
 
 
-def sync(refresh):
+def check_layout(target):
+    # Individually valid mirrors can collide after combining two checkouts:
+    # e.g. foo's effort "bar" and an independent project at ~/foo/bar.
+    files = set(
+        git(
+            "ls-tree", "-r", "--name-only", "-z", target, "--", "ideas", "dev"
+        ).split("\0")
+    )
+    spelling = {}
+    for name in files:
+        path = Path(name)
+        for part in (path, *path.parents):
+            key = unicodedata.normalize("NFC", str(part)).casefold()
+            previous = spelling.setdefault(key, part)
+            if previous != part:
+                stop(f"non-portable paths: {previous} and {part}", CONFLICT)
+        if path.name == BOUNDARY:
+            for parent in path.parent.parents:
+                if any(
+                    str(parent / m) in files for m in (BOUNDARY, "README.md")
+                ):
+                    stop(
+                        f"overlapping note roots: {parent} and {path.parent}",
+                        CONFLICT,
+                    )
+    return files
+
+
+def purge(target, tracked):
+    # Fetch and reconcile first: another machine may have restored the note.
+    # Only remove tracked paths. Never recursively delete a directory of
+    # unknown files or interpret a project's name as a Git pathspec.
+    expired = list(expired_trash())
+    if not expired:
+        return target
+    if git("rev-parse", "HEAD") != target or git("status", "--porcelain"):
+        stop("vault changed during sync; retry", BUSY)
+    paths = [
+        p
+        for p in expired
+        if all(
+            f"{p}/{file}" in tracked for file in (BOUNDARY, TRASH, "README.md")
+        )
+    ]
+    if not paths:
+        return target
+    git("--literal-pathspecs", "rm", "-rq", "--", *paths)
+    git("commit", "-m", "sync: purge expired trash")
+    return git("rev-parse", "HEAD")
+
+
+def sync(refresh, enable):
     if git("rev-parse", "--abbrev-ref", "HEAD") != "main":
         stop("only the vault's main branch is synchronized", UNCONFIGURED)
-    operations = (
-        "MERGE_HEAD",
-        "CHERRY_PICK_HEAD",
-        "REVERT_HEAD",
-        "rebase-apply",
-        "rebase-merge",
-        "sequencer",
-        "BISECT_START",
-    )
-    if any((GIT / name).exists() for name in operations) or git(
-        "ls-files", "-u"
-    ):
+    if pending_operation() or git("ls-files", "-u"):
         stop("finish the pending Git operation first", CONFLICT)
+    if enable:
+        FRESH.unlink(missing_ok=True)
+        check_origin(True)
+        return
     if (
         refresh
+        and APPROVAL.is_file()
         and FRESH.exists()
         and 0 <= time.time() - FRESH.stat().st_mtime < 60
     ):
         return
     FRESH.unlink(missing_ok=True)
+    have_origin = check_origin(False)
     local = snapshot()
-    if "origin" not in git("remote").splitlines():
+    if not have_origin:
         stop("no origin; saved locally", OFFLINE)
     git(
         "fetch",
@@ -165,8 +243,25 @@ def sync(refresh):
         timeout=4 if refresh else 10,
     )
     remote = git("rev-parse", REMOTE)
-    target = integrate(local, remote)
+    target = combined_commit(local, remote)
+    tracked = check_layout(target)
+    if target != local:
+        # The lock serializes synchronizers, not editors. Defer if an edit
+        # arrived during the fetch instead of overwriting the live checkout.
+        if git("rev-parse", "HEAD") != local or git("status", "--porcelain"):
+            stop("vault changed during sync; retry", BUSY)
+        git(
+            "merge",
+            "--ff-only",
+            "--no-autostash",
+            "--no-overwrite-ignore",
+            target,
+        )
+    if not refresh:
+        target = purge(target, tracked)
     if not refresh and target != remote:
+        if not check_origin(False):
+            stop("origin removed; saved locally", OFFLINE)
         git(
             "push", "--quiet", "origin", f"{target}:refs/heads/main", timeout=10
         )
@@ -176,28 +271,23 @@ def sync(refresh):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
+    commands = parser.add_mutually_exclusive_group()
+    commands.add_argument(
+        "--enable",
+        action="store_true",
+        help="approve the current private origin locally, without syncing",
+    )
+    commands.add_argument(
         "--refresh",
         action="store_true",
         help="fetch if stale (60 seconds), without pushing",
     )
     args = parser.parse_args()
-    if not GIT.is_dir():
-        stop("expected a standalone Git vault at ~/dev-mem", UNCONFIGURED)
-    # Never inherit the caller's checkout or index, e.g. from a Git hook.
-    for key in (
-        "GIT_DIR",
-        "GIT_WORK_TREE",
-        "GIT_INDEX_FILE",
-        "GIT_COMMON_DIR",
-        "GIT_OBJECT_DIRECTORY",
-        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-    ):
-        os.environ.pop(key, None)
-    os.environ["GIT_TERMINAL_PROMPT"] = "0"
+    if not configured():
+        stop("expected a standalone Git vault at ~/mem", UNCONFIGURED)
     with (GIT / "dev-sync.lock").open("a") as file:
         lock(file, args.refresh)
-        sync(args.refresh)
+        sync(args.refresh, args.enable)
 
 
 if __name__ == "__main__":

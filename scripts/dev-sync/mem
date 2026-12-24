@@ -1,0 +1,287 @@
+#!/usr/bin/env python3
+"""Manage private notes from any directory. Also installed as 'idea'."""
+
+import argparse
+import fcntl
+import json
+import os
+import subprocess
+import sys
+import tempfile
+from collections import Counter
+from datetime import datetime, timezone
+from pathlib import Path
+
+from vault import (
+    BOUNDARY,
+    GIT,
+    HOME,
+    LIFETIME,
+    SLUG,
+    TRASH,
+    VAULT,
+    configured,
+    notes,
+    pending_operation,
+)
+
+IDEA = Path(sys.argv[0]).name == "idea"
+KIND = "ideas" if IDEA else "dev"
+ACTIONS = (
+    ("keep", "start", "scrap", "restore") if IDEA else ("retire", "restore")
+)
+
+
+def git(*args):
+    return os.fsdecode(
+        subprocess.check_output(
+            ["git", "--no-optional-locks", *args], cwd=VAULT
+        )
+    )
+
+
+def write_state(folder, state):
+    # This tracked file distinguishes an entry point from nested supporting
+    # READMEs. Rewriting it on restore makes a concurrent purge a Git conflict.
+    with tempfile.TemporaryDirectory(dir=GIT) as temp:
+        marker = Path(temp) / BOUNDARY
+        marker.write_text(f"{state} {datetime.now(timezone.utc).isoformat()}\n")
+        marker.replace(folder / BOUNDARY)
+
+
+def create(slug):
+    if not SLUG.fullmatch(slug):
+        sys.exit("use a short slug beginning with a letter or digit")
+    cwd = Path.cwd()
+    result = subprocess.run(
+        ["git", "rev-parse", "--show-toplevel"],
+        check=False,
+        capture_output=True,
+    )
+    root = cwd
+    if not result.returncode:
+        root = Path(os.fsdecode(result.stdout).removesuffix("\n")).resolve()
+    if (
+        root == HOME
+        or not root.is_relative_to(HOME)
+        or not cwd.is_relative_to(root)
+        or cwd.is_relative_to(VAULT)
+    ):
+        sys.exit("use a project below home and outside ~/mem")
+    folder = VAULT
+    for part in (KIND, *root.relative_to(HOME).parts):
+        folder /= part
+        if part == ".git" or not part.isprintable() or folder.is_symlink():
+            sys.exit("unsafe project mirror")
+        folder.mkdir(exist_ok=True)
+        if any(os.path.lexists(folder / s) for s in ("README.md", BOUNDARY)):
+            sys.exit("project path overlaps an existing note")
+    folder /= slug
+    try:
+        folder.mkdir()
+    except FileExistsError:
+        sys.exit(f"name already taken: {slug}")
+    write_state(folder, "Draft" if IDEA else "Effort")
+    print(folder / "README.md")
+
+
+def recent_ideas():
+    # Clone and checkout reset mtimes. Use one bounded history query, plus
+    # pending local edits, for the whole catalogue (not one Git call per idea).
+    # Combined diffs (-c) count merge resolutions, not normal sync merges.
+    since = int((datetime.now(timezone.utc) - LIFETIME).timestamp())
+    committed = git(
+        "log",
+        f"--since=@{since}",
+        "-c",
+        "--format=",
+        "--name-only",
+        "--no-renames",
+        "-z",
+        "--",
+        "ideas/",
+    )
+    pending = git(
+        "status",
+        "--porcelain",
+        "-z",
+        "--no-renames",
+        "--untracked-files=all",
+        "--",
+        "ideas/",
+    )
+    paths = set(committed.split("\0"))
+    paths.update(line[3:] for line in pending.split("\0"))
+    return {
+        ancestor
+        for name in paths
+        if name and Path(name).name != TRASH
+        for ancestor in (VAULT / name).parents
+    }
+
+
+def started(folder):
+    marker = folder / BOUNDARY
+    if not os.path.lexists(marker):
+        return False
+    if marker.is_symlink() or not marker.is_file():
+        raise ValueError(f"invalid note marker: {marker}")
+    return marker.read_text().startswith("Started ")
+
+
+def state(folder, recent):
+    if os.path.lexists(folder / TRASH):
+        return "trashed"
+    if not IDEA:
+        return "active"
+    if started(folder):
+        return "started"
+    return "active" if folder in recent else "archived"
+
+
+def listing(args):
+    recent = recent_ideas() if IDEA else set()
+    rows = [
+        (str(p.relative_to(VAULT / KIND)), state(p, recent))
+        for p in sorted(notes(KIND))
+    ]
+    active = [key for key, status in rows if status == "active"]
+    if args.json:
+        print(json.dumps(active))
+    elif args.all:
+        for key, status in rows:
+            print(f"{status}\t{key}")
+    else:
+        for key in active:
+            print(key)
+
+
+def eligible(action):
+    # The short 'restore' in ~/mem covers both namespaces.
+    both = not IDEA and action == "restore"
+    base = VAULT if both else VAULT / KIND
+    for kind in ("dev", "ideas") if both else (KIND,):
+        for folder in notes(kind):
+            if os.path.lexists(folder / TRASH) != (action == "restore"):
+                continue
+            if action == "start" and started(folder):
+                continue
+            yield str(folder.relative_to(base)), folder
+
+
+def select(action, name):
+    matches = {}
+    for key, folder in eligible(action):
+        if name == key:
+            return folder
+        # Also accept the project/slug copied from either collection's list
+        # when using the cross-collection restore command.
+        if name == folder.name or (
+            not IDEA and action == "restore" and name == key.split("/", 1)[1]
+        ):
+            matches[key] = folder
+    if not matches:
+        sys.exit(f"{action}: no eligible note named {name}")
+    if len(matches) > 1:
+        sys.exit(
+            f"{action}: ambiguous name; use one of: "
+            + ", ".join(sorted(matches))
+        )
+    return next(iter(matches.values()))
+
+
+def change(action, folder):
+    trash = folder / TRASH
+    normal = "Draft" if folder.is_relative_to(VAULT / "ideas") else "Effort"
+    if action == "restore":
+        write_state(folder, "Started" if started(folder) else normal)
+        trash.unlink()
+    elif action in ("scrap", "retire"):
+        if not os.path.lexists(folder / BOUNDARY):
+            write_state(folder, normal)
+        with trash.open("x") as marker:
+            marker.write(datetime.now(timezone.utc).isoformat() + "\n")
+    else:
+        write_state(folder, "Started" if action == "start" else normal)
+    print(folder / "README.md")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser(
+        "new", help="reserve a note here and print the README path to write"
+    ).add_argument("slug")
+    view = commands.add_parser(
+        "list", help="list active notes"
+    ).add_mutually_exclusive_group()
+    view.add_argument(
+        "--all", action="store_true", help="include inactive notes with status"
+    )
+    view.add_argument(
+        "--json", action="store_true", help="active project/name identifiers"
+    )
+    commands.add_parser(
+        "complete", help="print eligible names for the shell"
+    ).add_argument("action", choices=ACTIONS)
+    help_text = {
+        "keep": "reactivate a draft for 30 days",
+        "start": "set a draft aside as started indefinitely",
+        "scrap": "trash an idea for 30 days",
+        "retire": "trash a development effort for 30 days",
+        "restore": "undo trash",
+    }
+    for action in ACTIONS:
+        command = commands.add_parser(action, help=help_text[action])
+        command.add_argument("name")
+        if action in ("retire", "scrap"):
+            command.add_argument(
+                "--yes", "-y", action="store_true", help="skip confirmation"
+            )
+    args = parser.parse_args()
+    if not configured():
+        sys.exit("expected a standalone Git vault at ~/mem")
+    action = args.command
+    if action == "list":
+        return listing(args)
+    if action == "complete":
+        choices = sorted(eligible(args.action))
+        counts = Counter(p.name for _, p in choices)
+        for key, folder in choices:
+            print(folder.name if counts[folder.name] == 1 else key)
+        return
+
+    confirmed = None
+    if action in ("scrap", "retire") and not args.yes:
+        confirmed = select(action, args.name)
+        reply = input(
+            f"Trash {confirmed.relative_to(VAULT)} for 30 days? [y/N] "
+        )
+        if reply.lower() != "y":
+            sys.exit("nothing changed")
+    with (GIT / "dev-sync.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if (
+            git("rev-parse", "--abbrev-ref", "HEAD").strip() != "main"
+            or pending_operation()
+            or git("ls-files", "-u")
+        ):
+            sys.exit("resolve the vault checkout before editing notes")
+        if action == "new":
+            return create(args.slug)
+        folder = select(action, args.name)
+        if confirmed is not None and confirmed != folder:
+            sys.exit("note changed during confirmation; retry")
+        change(action, folder)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (
+        OSError,
+        ValueError,
+        subprocess.CalledProcessError,
+        EOFError,
+    ) as error:
+        sys.exit(f"{Path(sys.argv[0]).name}: {error}")

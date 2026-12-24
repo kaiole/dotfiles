@@ -17,7 +17,7 @@ directory into place; [`AGENTS.md`](AGENTS.md) lists exactly where each one goes
 | `satty/` | [Satty](https://github.com/Satty-org/Satty) (screenshot annotation) | Linux |
 | `fontconfig/`, `user-dirs.dirs` | fontconfig, xdg-user-dirs | Linux |
 | `pacman/` | makepkg (AUR build flags) | Linux |
-| `systemd/` | systemd user units (`media-clean` and `idea-archive` timers) | Linux |
+| `systemd/` | systemd user units (`media-clean` and `dev-sync` timers) | Linux |
 | `aerospace/` | [AeroSpace](https://github.com/nikitabobko/AeroSpace) (tiling WM) | macOS |
 | `nvim/` | [Neovim](https://neovim.io/) | both |
 | `tmux/` | [tmux](https://github.com/tmux/tmux) | both |
@@ -50,6 +50,9 @@ Adwaita Mono covers glyphs it lacks, such as tmux's `⸸`: Arch's
 `brew install --cask font-adwaita` plus
 `font-codepoint-map = U+2E38=Adwaita Mono` in `mac.ghostty` (a full
 fallback would also restyle the prompt's `➜`/`✗`).
+
+For private [ideas and development memory](scripts/dev-sync/README.md), set up
+Python 3.9+ and a separate private Git checkout at `~/mem`.
 
 For Pi, see [Pi prerequisites and checks](pi/AGENTS.md#verify), including
 Poppler and qpdf for the PDF reader.

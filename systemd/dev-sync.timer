@@ -1,5 +1,5 @@
 [Unit]
-Description=Synchronize development memory every five minutes
+Description=Synchronize private notes every five minutes
 
 [Timer]
 OnStartupSec=5min

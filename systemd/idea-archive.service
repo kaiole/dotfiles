@@ -1,6 +1,0 @@
-[Unit]
-Description=Archive ideas not edited for 30 days
-
-[Service]
-Type=oneshot
-ExecStart=%h/.local/bin/idea-archive
