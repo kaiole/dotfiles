@@ -50,7 +50,7 @@ Both Pi and Claude append arguments when there is no placeholder. Keep
 | `delegate/` | Headless workers. `/subagents` lists tasks, `/subagents cancel <name>` stops one. Profiles in `agents/`, task dirs in `~/.pi/agent/subagents/`. |
 | `notifi/` | Running, attention, completion and failure via `notifi` (tmux on both platforms, desktop on Hyprland). See `../scripts/notifi/README.md`. |
 | `woke/` | Inhibits idle sleep while work remains (Linux logind or macOS caffeinate); `/woke` reports status. |
-| `dev-memory/` | Gives the `dev-memory` skill a private workspace and an effort-name index. Refreshes it at the first model request and syncs in the background when the agent settles. |
+| `dev-memory/` | Gives the `dev-memory` skill a private `~/mem/dev` workspace and an effort-name index. Refreshes it at the first model request and syncs at settlement. Adds local `@` idea completion in the editor. |
 
 `activity.ts` gives notifi and woke the same lifecycle: final `agent_settled`,
 blocking UI prompts, compaction, shutdown and `delegate:activity` worker counts.
@@ -113,11 +113,23 @@ This is a connectivity check, not a behavioral evaluation.
 
 ## Private development memory
 
-When `~/dev-mem` exists, `dev-memory` mirrors the canonical Git worktree root
-relative to home (or the launch directory for non-Git projects). It is disabled
-in home itself, outside home, and in the vault. It neither creates workspaces
-nor reads note contents: it advertises up to 32 direct slug-named directories
-with a regular `README.md`. The skill handles detailed reading and updates.
+When `~/mem` is a real directory, `dev-memory` mirrors the canonical Git
+worktree root relative to home (or the canonical launch directory for non-Git
+projects) under `~/mem/dev/<project>/`. It is disabled in home itself, outside
+home, and in the vault or any alias to it. A symlinked `~/mem` disables both
+indexing and sync hooks. The extension neither creates workspaces nor reads
+note contents: it advertises up to 32 direct slug-named directories with a
+regular `README.md` and no `.trash.md` marker (even a dangling link counts).
+It does not follow symlinks under the vault when resolving `dev`, the mirror,
+or the READMEs. It will not advertise a workspace if `dev` or any component
+of the project mirror contains `README.md` or `.note.md`. The latter is a
+CLI-owned reservation that protects a note even before its README is written.
+Pi does not read the marker or require one for the effort index. The skill
+handles detailed reading and updates.
+
+Follow the [vault setup](../scripts/dev-sync/README.md#setup) and run
+`dev-sync --enable` once per checkout, including upgrades, before unattended
+Git synchronization.
 
 The first `context_with_system` hook of each run waits for
 `~/.local/bin/dev-sync --refresh` after Pi shows the submitted message.
@@ -127,4 +139,22 @@ owns locking, timeouts and the 60-second freshness window. Offline and conflict
 warnings appear in the footer; conflicts also tell the model not to rely on
 the notes.
 `PI_OFFLINE=1` leaves the local index available without running `dev-sync`.
-The package tests use temporary homes and a fake `dev-sync`.
+
+In the interactive editor, type `@` or `@<prefix>` to find active ideas by
+slug or project-qualified prefix. In `~/cfc`, ideas come first; elsewhere
+native file matches come first, then ideas from the current canonical project
+before other ideas. Use `@./`, `@../`, `@~/`, `@/` or `@"` for explicit file
+paths. Existing relative directories such as `@src/` also stay native; search
+by slug if a project prefix collides with one. Bare `@` in `~/cfc` lists all
+active ideas in a scrollable menu; other lookups show up to 20 matching ideas.
+Select an idea to insert only its absolute `README.md` path in the draft.
+Selection never submits the draft or reads the note.
+
+On demand, the editor calls `~/.local/bin/idea list --json`. It expects an
+array of active project-qualified directory strings (for example,
+`["cfc/audio-engine", "dotfiles/skills/sync"]`) relative to `~/mem/ideas`,
+with safe paths and regular `README.md` files checked by the CLI. Results and
+failures are cached for two seconds; files still complete if lookup fails.
+Idea data stays in the editor: the extension never adds it to model context.
+The package's offline `npm test` uses temporary homes, a fake `dev-sync`
+and a stub idea command.

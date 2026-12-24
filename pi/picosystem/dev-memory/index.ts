@@ -4,6 +4,7 @@ import { lstat, readdir, realpath } from "node:fs/promises";
 import { homedir } from "node:os";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { promisify } from "node:util";
+import { addIdeaAutocomplete } from "./ideas.ts";
 
 const SECTION = "dev_memory";
 const STATUS = "dev-memory";
@@ -17,7 +18,7 @@ function within(base: string, path: string): boolean {
 	return rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
 }
 
-async function projectPath(launch: string, home: string, inVault: (path: string) => boolean) {
+async function projectPath(launch: string, home: string) {
 	// Inherited Git overrides (e.g. when launched from a hook) don't identify this checkout.
 	const env = { ...process.env };
 	delete env.GIT_DIR;
@@ -26,20 +27,32 @@ async function projectPath(launch: string, home: string, inVault: (path: string)
 	const root = await execGit("git", ["rev-parse", "--show-toplevel"], { cwd: launch, env, timeout: 2000 })
 		.then(({ stdout }) => realpath(stdout.replace(/\r?\n$/, "")))
 		.catch(() => launch);
-	if (root === home || !within(home, root) || !within(root, launch) || inVault(root)) return;
+	if (root === home || !within(home, root) || !within(root, launch)) return;
 	return relative(home, root);
 }
 
+function isVaultDirectory(vault: string): Promise<boolean> {
+	return lstat(vault).then(entry => entry.isDirectory(), () => false);
+}
+
 // A missing suffix is a valid place for the skill to initialize memory. Never
-// advertise a mirror path which already points through a symlink or file.
+// advertise a mirror path through a symlink, file, or existing note.
 async function safeMirror(vault: string, project: string): Promise<boolean> {
+	if (!await isVaultDirectory(vault)) return false;
 	let path = vault;
-	for (const part of project.split(sep)) {
+	for (const part of ["dev", ...project.split(sep)]) {
 		path = join(path, part);
 		try {
 			if (!(await lstat(path)).isDirectory()) return false;
 		} catch (error) {
 			return (error as NodeJS.ErrnoException).code === "ENOENT";
+		}
+		// README protects legacy notes; .note.md also reserves new notes
+		// before the README exists. Treat even dangling links as boundaries.
+		for (const name of ["README.md", ".note.md"]) {
+			const clear = await lstat(join(path, name)).then(() => false,
+				(error: NodeJS.ErrnoException) => error.code === "ENOENT");
+			if (!clear) return false;
 		}
 	}
 	return true;
@@ -51,7 +64,12 @@ async function effortNames(workspace: string): Promise<string[]> {
 		.map(e => e.name).sort();
 	const efforts: string[] = [];
 	for (const name of names) {
-		const readme = await lstat(join(workspace, name, "README.md")).catch(() => undefined);
+		const effort = join(workspace, name);
+		// lstat treats even a dangling symlink as a present trash marker.
+		const active = await lstat(join(effort, ".trash.md")).then(() => false,
+			(error: NodeJS.ErrnoException) => error.code === "ENOENT");
+		if (!active) continue;
+		const readme = await lstat(join(effort, "README.md")).catch(() => undefined);
 		if (readme?.isFile()) efforts.push(name);
 		if (efforts.length === MAX_EFFORTS) break;
 	}
@@ -96,23 +114,24 @@ export default function (pi: ExtensionAPI) {
 		const home = await realpath(homedir()).catch(() => undefined);
 		const launch = await realpath(ctx.cwd).catch(() => undefined);
 		if (!home || !launch || launch === home || !within(home, launch)) return;
-		const vault = join(home, "dev-mem");
+		const vault = join(home, "mem");
+		if (!await isVaultDirectory(vault)) return;
 		const realVault = await realpath(vault).catch(() => undefined);
-		if (!realVault || !(await lstat(realVault).catch(() => undefined))?.isDirectory()) return;
+		if (!realVault) return;
 		const inVault = (path: string) => within(vault, path) || within(realVault, path);
 		if (inVault(launch) || inVault(resolve(ctx.cwd))) return;
-		const project = await projectPath(launch, home, inVault);
-		if (!project) return;
+		const project = await projectPath(launch, home);
+		if (!project || inVault(join(home, project))) return;
 
 		const offline = process.env.PI_OFFLINE === "1";
 		const code = offline ? undefined : await runSync(home, true);
 		if (code !== undefined) showStatus(ctx, code);
 		if (status === SyncCode.Unconfigured) return;
 		if (!offline) settledHome = home;
-		if (!await safeMirror(realVault, project)) return;
+		if (!await safeMirror(vault, project)) return;
 		const efforts = status !== SyncCode.Conflict && (code === undefined || code === SyncCode.Ok || code === SyncCode.Offline)
-			? await effortNames(join(realVault, project)) : undefined;
-		const lines = [`Private dev-memory workspace: ${pathLabel(join(vault, project))}`];
+			? await effortNames(join(vault, "dev", project)) : undefined;
+		const lines = [`Private dev-memory workspace: ${pathLabel(join(vault, "dev", project))}`];
 		if (status === SyncCode.Conflict) {
 			lines.push("Dev-memory sync is conflicted. Do not rely on or update these notes until the conflict is resolved.");
 		} else if (code === SyncCode.Busy) {
@@ -148,9 +167,21 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.on("agent_settled", (_event, ctx) => {
-		if (!settledHome || process.env.PI_OFFLINE === "1") return;
-		void runSync(settledHome, false).then(code => { if (!closed) showStatus(ctx, code); });
+		const home = settledHome;
+		if (!home || process.env.PI_OFFLINE === "1") return;
+		void isVaultDirectory(join(home, "mem")).then(async valid => {
+			if (!valid || closed || process.env.PI_OFFLINE === "1") return;
+			const code = await runSync(home, false);
+			if (!closed) showStatus(ctx, code);
+		});
 	});
 
-	pi.on("session_shutdown", () => { closed = true; });
+	const ideaLifetime = new AbortController();
+	pi.on("session_start", (_event, ctx) => {
+		if (ctx.mode === "tui") addIdeaAutocomplete(pi, ctx, projectPath, ideaLifetime.signal);
+	});
+	pi.on("session_shutdown", () => {
+		closed = true;
+		ideaLifetime.abort();
+	});
 }

@@ -19,7 +19,7 @@ function git(cwd: string, ...args: string[]) {
 function fixture(t: TestContext) {
 	const scratch = realpathSync(mkdtempSync(join(tmpdir(), "pi-dev-memory-")));
 	const home = join(scratch, "home");
-	const vault = join(home, "dev-mem");
+	const vault = join(home, "mem");
 	const project = join(home, "projects", "app");
 	for (const dir of [vault, project, join(home, ".local/bin")]) mkdirSync(dir, { recursive: true });
 	const env = { HOME: process.env.HOME, PI_OFFLINE: process.env.PI_OFFLINE };
@@ -58,13 +58,13 @@ exit 0
 	setCode("settled", 0);
 	const pause = (call: "refresh" | "settled") => writeFileSync(join(home, `${call}-paused`), "");
 	const release = (call: "refresh" | "settled") => rmSync(join(home, `${call}-paused`));
-	const workspace = join(vault, "projects", "app");
+	const workspace = join(vault, "dev", "projects", "app");
 	function addEffort(name: string, dir = workspace) {
 		mkdirSync(join(dir, name), { recursive: true });
 		writeFileSync(join(dir, name, "README.md"), "private README instructions");
 	}
 
-	const sections: Record<string, string> = { other_extension: "keep" };
+	const sections: Partial<Record<string, string>> = { other_extension: "keep" };
 	const event = { messages: [
 		{ role: "system", sections, toolsAdded: [{ name: "read" }] },
 		{ role: "user", content: "hello" },
@@ -131,7 +131,7 @@ test("uses the canonical worktree root, not its common Git directory or launch a
 	mkdirSync(child);
 	const alias = join(f.home, "alias");
 	symlinkSync(child, alias, "dir");
-	const linkedWorkspace = join(f.vault, "worktrees", "linked");
+	const linkedWorkspace = join(f.vault, "dev", "worktrees", "linked");
 	f.addEffort("linked-only", linkedWorkspace);
 	f.addEffort("primary-only");
 	const prompt = await f.before(alias);
@@ -199,9 +199,20 @@ test("rebuilds a bounded index of regular direct READMEs", async t => {
 	mkdirSync(join(f.workspace, "symlink-readme"));
 	symlinkSync("../alpha/README.md", join(f.workspace, "symlink-readme/README.md"));
 	symlinkSync("alpha", join(f.workspace, "symlink-dir"), "dir");
+	for (const name of ["trashed", "trash-dir", "trash-link"]) f.addEffort(name);
+	writeFileSync(join(f.workspace, "trashed", ".trash.md"), "");
+	mkdirSync(join(f.workspace, "trash-dir", ".trash.md"));
+	symlinkSync("nonexistent", join(f.workspace, "trash-link", ".trash.md"));
+	f.addEffort("old-vault", join(f.home, "dev-mem", "projects", "app"));
+	f.addEffort("old-layout", join(f.vault, "projects", "app"));
+	f.addEffort("idea-not-an-effort", join(f.vault, "ideas", "projects", "app"));
+	mkdirSync(join(f.workspace, "reserved"));
+	for (const name of ["alpha", "trashed", "reserved"]) {
+		writeFileSync(join(f.workspace, name, ".note.md"), "private note marker contents");
+	}
 	const updated = await f.before();
 	assert.deepEqual(efforts(updated), ["alpha", "zulu"]);
-	assert.doesNotMatch(updated, /private README instructions|inject/);
+	assert.doesNotMatch(updated, /private README instructions|private note marker contents|inject/);
 	for (let i = 0; i < 32; i++) f.addEffort(`effort-${String(i).padStart(2, "0")}`);
 	const capped = await f.before();
 	assert.match(capped, /capped at 32/);
@@ -211,8 +222,70 @@ test("rebuilds a bounded index of regular direct READMEs", async t => {
 
 test("does not route the skill through symlinks in the mirror", async t => {
 	const f = fixture(t);
-	symlinkSync(join(f.home, "projects"), join(f.vault, "projects"), "dir");
+	const dev = join(f.vault, "dev");
+	const external = join(f.scratch, "external");
+	f.addEffort("secret", join(external, "projects", "app"));
+	symlinkSync(external, dev, "dir");
+	assert.equal(await f.before(), "", "symlink at dev root");
+	rmSync(dev);
+	writeFileSync(dev, "not a directory");
+	assert.equal(await f.before(), "", "regular file at dev root");
+	rmSync(dev);
+	mkdirSync(dev);
+	symlinkSync(join(external, "projects"), join(dev, "projects"), "dir");
+	assert.equal(await f.before(), "", "symlink within dev");
+	rmSync(join(dev, "projects"));
+	symlinkSync("missing-directory", join(dev, "projects"), "dir");
+	assert.equal(await f.before(), "", "dangling symlink within dev");
+});
+
+test("does not advertise or sync a symlinked vault, including in offline mode", async t => {
+	const f = fixture(t);
+	const target = join(f.home, "vault-target");
+	rmSync(f.vault, { recursive: true });
+	f.addEffort("real", join(target, "dev", "projects", "app"));
+	symlinkSync(target, f.vault, "dir");
 	assert.equal(await f.before(), "");
+	assert.equal(await f.before(join(f.vault, "dev")), "");
+	assert.equal(f.settle(), undefined);
+	process.env.PI_OFFLINE = "1";
+	assert.equal(await f.before(), "");
+	assert.equal(f.settle(), undefined);
+	assert.deepEqual(f.calls(), []);
+});
+
+test("does not index projects inside or at an effort even when supporting folders have READMEs", async t => {
+	const f = fixture(t);
+	process.env.PI_OFFLINE = "1";
+	f.addEffort("supporting-folder");
+	const dev = join(f.vault, "dev");
+	const ancestor = join(dev, "projects");
+	for (const name of ["README.md", ".note.md"]) {
+		for (const mirror of [dev, ancestor, f.workspace]) {
+			const marker = join(mirror, name);
+			writeFileSync(marker, "existing or reserved note, not a workspace");
+			assert.equal(await f.before(), "", marker);
+			rmSync(marker);
+		}
+		const marker = join(ancestor, name);
+		symlinkSync("missing.md", marker);
+		assert.equal(await f.before(), "", `dangling ${name}`);
+		rmSync(marker);
+	}
+	assert.deepEqual(efforts(await f.before()), ["supporting-folder"]);
+});
+
+test("does not advertise an overlap introduced during refresh even with a missing project suffix", async t => {
+	const f = fixture(t);
+	f.pause("refresh");
+	const pending = f.before();
+	await until(() => f.calls().includes("refresh"));
+	const reservation = join(f.vault, "dev", "projects");
+	mkdirSync(reservation, { recursive: true });
+	writeFileSync(join(reservation, ".note.md"), "");
+	assert.equal(existsSync(f.workspace), false);
+	f.release("refresh");
+	assert.equal(await pending, "");
 });
 
 test("handles refresh status codes without sending CLI output to the footer or prompt", async t => {
@@ -268,6 +341,7 @@ test("settlement sync is nonblocking and can publish warnings after the hook ret
 test("an absent vault leaves the prompt and sync hooks inactive", async t => {
 	const f = fixture(t);
 	rmSync(f.vault, { recursive: true });
+	f.addEffort("old-vault", join(f.home, "dev-mem", "projects", "app"));
 	assert.equal(await f.before(), "");
 	assert.equal(f.settle(), undefined);
 	assert.deepEqual(f.calls(), []);

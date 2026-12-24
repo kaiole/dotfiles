@@ -183,7 +183,7 @@ async function main() {
   const provider = settings.defaultProvider;
   const model = settings.defaultModel;
   await check('runtime commands', () => {
-    const required = ['pi', 'npm', 'git', 'pgrep', 'rg', 'fd', 'tmux', 'tmux-sessionizer', 'notifi', 'fzf', json(join(home, 'extensions/split-editor.json')).editor];
+    const required = ['pi', 'npm', 'git', 'python3', 'dev-sync', 'mem', 'idea', 'pgrep', 'rg', 'fd', 'tmux', 'tmux-sessionizer', 'notifi', 'fzf', json(join(home, 'extensions/split-editor.json')).editor];
     const mac = process.platform === 'darwin';
     console.log(`SKIP  ${mac ? 'Linux systemd/Hyprland' : 'macOS caffeinate'} (other platform)`);
     assert.deepEqual(missing([...required, mac ? 'caffeinate' : 'systemd-inhibit']), []);

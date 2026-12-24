@@ -2,10 +2,10 @@
   "name": "pi-dev-memory",
   "version": "1.0.0",
   "private": true,
-  "description": "Discover and sync a private project memory workspace.",
+  "description": "Index and sync private project notes; complete idea paths in the editor.",
   "type": "module",
   "keywords": ["pi-package"],
   "pi": { "extensions": ["./index.ts"] },
   "scripts": { "test": "node --experimental-strip-types --test test/*.test.ts" },
-  "peerDependencies": { "@earendil-works/pi-coding-agent": "*" }
+  "peerDependencies": { "@earendil-works/pi-coding-agent": "*", "@earendil-works/pi-tui": "*" }
 }
