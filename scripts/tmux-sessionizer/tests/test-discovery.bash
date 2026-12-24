@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
-set -euo pipefail
+set -eo pipefail
+# Bash before 4.4 treats empty arrays as unset under nounset.
+if (set -u; a=(); : "${a[@]}") 2>/dev/null; then set -u; fi
 source "$(dirname "$0")/../tmux-sessionizer"
 tmp=$(mktemp -d)
+tmp=$(cd "$tmp" && pwd -P)  # macOS /var is a symlink
 trap 'rm -rf -- "$tmp"' EXIT
 
 # Batch canonicalization keeps positional empty results, resolves each relative
@@ -27,6 +30,18 @@ ln -s "$tmp/outside" "$tmp/tree/b/link"
     [[ $(HOME="$tmp" canonical_dir '~/tree/a') == "$tmp/tree/a" ]]
     [[ $(HOME="$tmp" canonical_dir '~') == "$tmp" ]]
     if canonical_dir missing >/dev/null; then exit 1; fi
+)
+
+# CFC and the private notes checkout are whole roots, not project collections.
+(
+    HOME="$tmp/home"
+    mkdir -p "$HOME/mem/dev" "$HOME/mem/ideas" "$HOME/cfc"
+    source "$(dirname "$0")/../tmux-sessionizer.conf"
+    IGNORE_PATHS=()
+    find_dirs create > "$tmp/private-roots"
+    grep -Fx "$HOME/cfc" "$tmp/private-roots" >/dev/null
+    grep -Fx "$HOME/mem" "$tmp/private-roots" >/dev/null
+    ! grep -F "$HOME/mem/" "$tmp/private-roots" >/dev/null
 )
 
 # Missing preset roots must not shift the remaining root-to-preset mapping.

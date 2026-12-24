@@ -1,10 +1,19 @@
 #!/usr/bin/env bash
-set -euo pipefail
+set -eo pipefail
+# Bash before 4.4 treats empty arrays as unset under nounset.
+if (set -u; a=(); : "${a[@]}") 2>/dev/null; then set -u; fi
 source "$(dirname "$0")/../tmux-sessionizer"
 tmp=$(mktemp -d)
+tmp=$(cd "$tmp" && pwd -P)  # macOS /var is a symlink
 trap 'rm -rf -- "$tmp"' EXIT
 mkdir -p "$tmp/personal" "$tmp/sandbox" "$tmp/outside" "$tmp/personal/ignored"
 IGNORE_PATHS=("$tmp/personal/ignored")
+
+# The floating notes pane owns "mem", even when it isn't running.
+SESSION_NAMES=()
+[[ $(unique_session_name "$tmp/mem") == mem-notes ]]
+SESSION_NAMES=(mem-notes)
+[[ $(unique_session_name "$tmp/mem") != mem-notes ]]
 
 expect_failure() {
     if "$@" >/dev/null 2>&1; then
