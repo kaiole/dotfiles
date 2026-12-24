@@ -159,6 +159,10 @@ The title is `<session>:<window index>`. The table is `EVENTS` in
   before opening any tree or going to the next agent. If the last turn
   since the agent started is your interrupt, the agent becomes `aborted`
   and seen, with no notification: you were there. pi says so itself.
+- **If pi exits without a `dismiss`**, even if the shell in its pane
+  stays open, the next list, tree or navigation command drops its record
+  and clears the pane's status. A tool taking the foreground while pi is
+  alive doesn't affect its status.
 - **A pane that died** without a `dismiss` (the agent was killed outright) is
   dropped the next time its server's records are read. So is a record from
   an earlier tmux server on the same socket, whose pane ids may be reused.
@@ -227,6 +231,11 @@ when the agent exits. The tree reads this option for the icons, styled in
 does, so it closes only an id the running daemon issued, and it checks the
 start time so a reused pid is never signalled.
 
+Pi launches `start` and `show` with `--app pi` directly via `execFile`.
+Keep that call direct: notifi records its parent's PID and start time
+(from Linux `/proc` or macOS `proc_pidinfo`) to detect exit and PID reuse.
+Claude's hooks run through a shell, so its records don't use that check.
+
 The list and navigation commands reconcile records against live panes and
 read up to 64 KB of each running Claude transcript since the prompt. No
 daemon or polling. `pick` also looks for a foreground command named `pi` or
@@ -251,7 +260,7 @@ notifi is one binary, a Rust crate, static on Linux:
 | `src/desktop.rs` | Which Hyprland window a tmux client is in; "on screen"; Focus |
 | `src/state.rs` | The records, their lock and the pane option |
 | `src/tmux.rs`, `src/hyprland.rs`, `src/dbus.rs` | Talking to tmux, Hyprland and dunst |
-| `src/run.rs` | Child processes, and what `/proc` says of a process |
+| `src/run.rs` | Child processes and process identity on Linux and macOS |
 
 It speaks to each program directly instead of starting that program's
 command: to Hyprland over its request socket, as `hyprctl` does; to dunst
@@ -410,7 +419,10 @@ on macOS with tmux 3.8 (running, pending, interruption and cleanup). Without `$X
 python3 scripts/notifi/test_notifi.py
 ```
 
-They build the crate, then run the command against disposable tmux servers
+The full suite needs Linux. On macOS, run the Pi exit checks with
+`TMPDIR=/tmp python3 scripts/notifi/test_notifi.py -k test_pi_`.
+
+The tests build the crate, then run the command against disposable tmux servers
 with attached clients (needs `script`), with stubs on `PATH` for
 `notify-send` and `ghostty`, and Hyprland and the session bus as sockets
 answered from the test. Nothing reaches the desktop. The tests exercise

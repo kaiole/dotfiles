@@ -969,6 +969,47 @@ class NotifiTest(unittest.TestCase):
         transcribe(said("user", INTERRUPTED))
         self.assertEqual(notifi(None, "running"), "test:0\t<1m")
 
+    def test_pi_killed_without_dismiss_leaves_a_live_shell(self):
+        # Like Pi's execFile, the agent starts notifi directly. Kill only
+        # the agent, not the pane, and leave another server's Pi alone.
+        notifi(self.local, "start", "--app", "pi")
+        server = self.remote
+        env = base_env() | {
+            "TMUX": f"{server.socket},{server.pid},0",
+            "TMUX_PANE": server.pane_id,
+        }
+        with subprocess.Popen(
+            ["/bin/sh", "-c", '"$0" start --app pi && read hold', NOTIFI],
+            stdin=subprocess.PIPE,
+            env=env,
+        ) as agent:
+            until(lambda: marks(server) == {server.pane_id: "running"})
+            self.assertEqual(len(notifi(None, "running").splitlines()), 2)
+            agent.kill()
+        self.assertEqual(notifi(None, "running"), "test:0\t<1m")
+        self.assertEqual(pane_of(server, "test:"), server.pane_id)
+        self.assertEqual(marks(server), {})
+        self.assertEqual(marks(self.local), {self.local.pane_id: "running"})
+        self.assertEqual(len(records()), 1)
+
+    def test_pi_pid_reuse_and_older_records(self):
+        notifi(self.remote, "show", "--app", "pi")
+        pending = "test:0\tTask Finished\tpending"
+        self.assertEqual(notifi(None, "pending"), pending)
+        (path,) = STATE.glob("*.json")
+        record = json.loads(path.read_text())
+        self.assertEqual(record["agent"]["pid"], os.getpid())
+        self.assertTrue(record["agent"]["started"])
+        record["agent"]["started"] = "earlier"
+        path.write_text(json.dumps(record))
+        self.assertEqual(notifi(None, "pending"), "")
+        self.assertEqual(marks(self.remote), {})
+        self.assertFalse(path.exists())
+
+        del record["agent"]  # Written before Pi's process was recorded.
+        path.write_text(json.dumps(record))
+        self.assertEqual(notifi(None, "pending"), pending)
+
     def test_a_pane_that_died_is_no_longer_pending(self):
         tmux(self.local, "new-window", "-d", "-t", "test:", "/bin/sh")
         doomed = pane_of(self.local, "test:1")

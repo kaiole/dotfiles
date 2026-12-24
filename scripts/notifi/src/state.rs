@@ -10,12 +10,48 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 
 use crate::run::{self, Running};
 use crate::{die, tmux};
 
 pub type State = Map<String, Value>;
+
+/// Pi calls notifi directly with execFile, so its process is our parent.
+/// Capture it before waiting for tmux or the lock. Claude's hook shell is
+/// short-lived and must not be mistaken for the agent.
+pub fn new(app: &str) -> State {
+    let mut state = State::new();
+    state.insert("app".into(), app.into());
+    if app == "pi" {
+        let pid = unsafe { libc::getppid() };
+        state.insert(
+            "agent".into(),
+            json!({"pid": pid, "started": run::start_time(pid)}),
+        );
+    }
+    state
+}
+
+/// An exit can skip dismiss and leave a shell in the same pane. Older
+/// records have no process identity; keep those until the usual cleanup.
+pub fn exited(state: &State) -> bool {
+    let Some(agent) = state.get("agent") else {
+        return false;
+    };
+    let Some(pid) = agent["pid"].as_i64().and_then(|n| i32::try_from(n).ok()) else {
+        return false;
+    };
+    if pid <= 1 {
+        return true; // Already orphaned when notifi started.
+    }
+    if let Some(started) = run::start_time(pid) {
+        return agent["started"].as_str().is_some_and(|old| old != started);
+    }
+    // A failed lookup alone isn't proof of exit. Signal 0 only probes.
+    (unsafe { libc::kill(pid, 0) } == -1)
+        && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+}
 
 pub fn directory() -> PathBuf {
     let runtime = env::var_os("XDG_RUNTIME_DIR")

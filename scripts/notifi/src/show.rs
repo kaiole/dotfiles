@@ -86,6 +86,7 @@ impl Desktop {
 /// the record: one at work already, and one with none, which was
 /// forgotten. The transcript is kept for `agents::interrupted`.
 pub fn start(app: &str, hook: bool) {
+    let mut state = state::new(app);
     let mut input = String::new();
     if hook {
         let _ = io::stdin().read_to_string(&mut input);
@@ -102,8 +103,6 @@ pub fn start(app: &str, hook: bool) {
     let _ = agents::close(&path, &mut Daemon::default());
     // Outside tmux there is no pane to tell that it still runs in.
     if let Some(((socket, pane), server)) = tmux::own().zip(tmux::server()) {
-        let mut state = State::new();
-        state.insert("app".into(), app.into());
         state.insert("since".into(), state::now().into());
         state.insert("socket".into(), socket.into());
         state.insert("pane".into(), pane.into());
@@ -126,6 +125,7 @@ pub fn start(app: &str, hook: bool) {
 /// Records that the agent in this pane stopped, and shows a notification;
 /// returns `sent` or why it was not sent.
 pub fn show(app: &str, event: &'static Event, force: bool) -> String {
+    let mut state = state::new(app);
     let (desktop, look) = (Desktop::ask(), tmux::look(true));
     let desktop = desktop.allowed();
     let mut own = look.and_then(Look::finish);
@@ -160,8 +160,6 @@ pub fn show(app: &str, event: &'static Event, force: bool) -> String {
     // user is looking at it. Nor is it at work any more.
     let _ = agents::close(&path, &mut daemon);
     let now = state::now();
-    let mut state = State::new();
-    state.insert("app".into(), app.into());
     state.insert("event".into(), event.name.into());
     state.insert("since".into(), now.into());
     if let Some(pane) = pane {

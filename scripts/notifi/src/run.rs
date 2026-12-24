@@ -1,4 +1,4 @@
-//! Other programs, and what /proc says of a process.
+//! Other programs, and what the kernel says of a process.
 
 use std::fs;
 use std::io::{ErrorKind, Read, Write};
@@ -132,8 +132,33 @@ fn stat(pid: i32, field: usize) -> Option<String> {
 }
 
 /// A process's start time, which tells it from a later reuse of its pid.
+#[cfg(not(target_os = "macos"))]
 pub fn start_time(pid: i32) -> Option<String> {
     stat(pid, 19)
+}
+
+#[cfg(target_os = "macos")]
+pub fn start_time(pid: i32) -> Option<String> {
+    let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::uninit();
+    let size = size_of::<libc::proc_bsdinfo>() as i32;
+    // PROC_PIDTBSDINFO fills one proc_bsdinfo; don't read a short result.
+    let read = unsafe {
+        libc::proc_pidinfo(
+            pid,
+            libc::PROC_PIDTBSDINFO,
+            0,
+            info.as_mut_ptr().cast(),
+            size,
+        )
+    };
+    if read != size {
+        return None;
+    }
+    let info = unsafe { info.assume_init() };
+    Some(format!(
+        "{}:{}",
+        info.pbi_start_tvsec, info.pbi_start_tvusec
+    ))
 }
 
 /// A process and its parents, up to but not including init.

@@ -260,11 +260,20 @@ impl Asked {
         }
         let mut agents = Vec::new();
         for (path, mut state) in self.records {
-            let notified = toast_up(&state, daemon);
             let pane = servers
                 .get(text(&state, "socket"))
                 .and_then(|server| server.panes.get(text(&state, "pane")))
                 .filter(|pane| pane.server == text(&state, "server"));
+            if state.contains_key("pane") && state::exited(&state) {
+                let _ = fs::remove_file(path);
+                end_toast(&state, daemon);
+                if pane.is_some() {
+                    // Finish under the lock so a new agent's mark wins.
+                    state::publish(&state, true).finish();
+                }
+                continue;
+            }
+            let notified = toast_up(&state, daemon);
             // Interrupted, it waits like one that was aborted: seen,
             // because the user was there to do it.
             if pane.is_some() && state.get("running").is_some_and(interrupted) {
