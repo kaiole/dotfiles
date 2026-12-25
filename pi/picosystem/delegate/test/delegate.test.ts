@@ -18,6 +18,8 @@ process.env.PI_CODING_AGENT_DIR = agentDir;
 process.env.PI_OFFLINE = "1";
 delete process.env.PI_SUBAGENT;
 mkdirSync(join(agentDir, "agents"), { recursive: true });
+mkdirSync(join(agentDir, "prompts"));
+writeFileSync(join(agentDir, "prompts", "again.md"), "EXPANDED");
 mkdirSync(workdir);
 after(() => rmSync(home, { recursive: true, force: true }));
 
@@ -60,7 +62,10 @@ function setup(settings: Record<string, unknown> = {}, sessionId = `parent-${++s
     appendUsage: (record: UsageRecord) => usage.push(record),
     registerTool: (tool: any) => tools.set(tool.name, tool),
     registerCommand: (name: string, command: any) => commands.set(name, command),
-    on: (event: string, handler: any) => handlers.set(event, handler),
+    on: (event: string, handler: any) => {
+      handlers.set(event, handler);
+      return () => handlers.delete(event);
+    },
     sendMessage: (message: any, options: any) => sent.push({ message, options }),
     getAllTools: () => [],
     getCommands: () => [],
@@ -68,11 +73,11 @@ function setup(settings: Record<string, unknown> = {}, sessionId = `parent-${++s
   };
   delegate(pi as any);
   const ctx = {
-    cwd: workdir, hasUI: false, isProjectTrusted: () => trusted,
+    cwd: workdir, hasUI: false, isProjectTrusted: () => trusted, hasPendingMessages: () => false,
     modelRegistry: { find: (provider: string, id: string) =>
       provider === "subagent-test" && ["mock", "second"].includes(id) ? { reasoning: true } : undefined },
     ui: { setStatus: (_key: string, text?: string) => statuses.push(text), notify: (message: string) => notifications.push(message) },
-    sessionManager: { getSessionId: () => sessionId },
+    sessionManager: { getSessionId: () => sessionId, getEntries: () => [] },
   };
   handlers.get("session_start")?.({ type: "session_start" }, ctx);
   const list = async () => {
@@ -84,7 +89,7 @@ function setup(settings: Record<string, unknown> = {}, sessionId = `parent-${++s
   const shutdown = async () => { await handlers.get("session_shutdown")?.({ type: "session_shutdown", reason: "quit" }, ctx); };
   open.push(shutdown);
   const emit = (type: string, event: object = {}) => handlers.get(type)?.({ type, ...event }, ctx);
-  return { tools, list, sent, statuses, activities, delivered, usage, call, sessionId, shutdown, emit };
+  return { tools, list, sent, statuses, activities, delivered, usage, call, sessionId, shutdown, emit, ctx };
 }
 
 async function until(check: () => boolean, ms: number) {
@@ -255,25 +260,155 @@ test("wait ignores foreground work and wakes on a queued background failure", as
   assert.equal((await foreground).details.status, "done");
 });
 
-test("wait handles results queued before the call, then blocks again once delivered", async () => {
-  const { call, emit, sent } = setup();
+test("a deferred cancellation wakes the parent until turn end; a follow-up does not", async () => {
+  const { call, emit, sent } = setup({ concurrency: 1 });
   await call("subagent", { agent: "mock", task: "HANG", background: true });
-  // Synchronous failures put two results in Pi's steering queue without racing a timer.
-  for (const name of ["first", "second"]) {
-    await call("subagent", { agent: "mock", name, task: "bad\0argument", background: true });
-  }
   const wait = () => call("subagent_wait", {}, { signal: AbortSignal.timeout(2000) });
-  assert.match((await wait()).content[0].text, /failed/);
+  const cancel = async () => {
+    const task = await call("subagent", { agent: "mock", task: "queued", background: true });
+    await call("subagent_cancel", { name: task.details.name });
+  };
+  // A cancellation during retry backoff is deferred even across agent_start.
+  await cancel();
+  emit("agent_start");
   emit("turn_start");
-  emit("message_start", { message: { role: "custom", ...sent[0]!.message } });
-  assert.match((await wait()).content[0].text, /queued for second/);
-  emit("turn_start");
-  emit("message_start", { message: { role: "custom", ...sent[1]!.message } });
+  assert.match((await wait()).content[0].text, /result is queued/);
+  emit("turn_end", { context: { pendingMessages: [sent[0]!.message] } });
   const waiting = wait();
   emit("input", { streamingBehavior: "followUp" });
+  await cancel();
+  assert.match((await waiting).content[0].text, /cancelled/);
+  emit("agent_settled", { aborted: true });
+  const next = wait();
+  emit("input", { streamingBehavior: "steer" });
+  assert.match((await next).content[0].text, /Interrupted/);
+});
+
+test("a selected follow-up doesn't consume a steer or result queued during turn preparation", async () => {
+  const { call, emit, sent, ctx } = setup();
+  await call("subagent", { agent: "mock", task: "HANG", background: true });
+  const followUp = { role: "user" };
+  emit("input", { streamingBehavior: "followUp" });
+  emit("turn_end", { context: { pendingMessages: [followUp] } });
+  // Pi has already selected the follow-up. New arrivals wait until after it.
+  await call("subagent", { agent: "mock", task: "bad\0argument", background: true });
+  emit("input", { streamingBehavior: "steer" });
+  ctx.hasPendingMessages = () => true;
+  const deliver = (message: object) => {
+    emit("message_start", { message });
+    emit("message_start", { message: { role: "assistant" } });
+  };
+  const wait = () => call("subagent_wait", {}, { signal: AbortSignal.timeout(2000) });
+  deliver(followUp);
+  assert.match((await wait()).content[0].text, /Interrupted/);
+  const result = { role: "custom", ...sent[0]!.message };
+  emit("turn_end", { context: { pendingMessages: [result] } });
+  deliver(result);
+  assert.match((await wait()).content[0].text, /Interrupted/);
+  const steer = { role: "user" };
+  emit("turn_end", { context: { pendingMessages: [steer] } });
+  ctx.hasPendingMessages = () => false;
+  deliver(steer);
+  const waiting = wait();
+  await call("subagent_cancel", { name: "mock-1" });
+  assert.match((await waiting).content[0].text, /cancelled/);
+});
+
+test("a follow-up during turn preparation cannot hide a duplicate steer behind a result", async () => {
+  const { call, emit, sent } = setup();
+  await call("subagent", { agent: "mock", task: "HANG", background: true });
+  emit("before_agent_start", { messageType: "user" });
+  emit("input", { streamingBehavior: "steer", text: "first" });
+  await call("subagent", { agent: "mock", task: "bad\0argument", background: true });
+  emit("input", { streamingBehavior: "steer", text: "prompt" });
+  const start = (message: object) => emit("message_start", { message });
+  start({ role: "user", content: "prompt" });
+  start({ role: "user", content: "first" });
+  start({ role: "assistant" });
+  const result = { role: "custom", ...sent[0]!.message };
+  emit("turn_end", { context: { pendingMessages: [result] } });
+  emit("input", { streamingBehavior: "followUp", text: "later" });
+  emit("turn_start");
+  start(result);
+  start({ role: "assistant" });
+  const wait = await call("subagent_wait", {}, { signal: AbortSignal.timeout(2000) });
+  assert.match(wait.content[0].text, /Interrupted/);
+});
+
+test("a visible steer cleared behind a selected result is gone before a follow-up", async () => {
+  const { call, emit, sent, ctx } = setup();
+  await call("subagent", { agent: "mock", task: "HANG", background: true });
+  await call("subagent", { agent: "mock", task: "bad\0argument", background: true });
+  emit("input", { streamingBehavior: "steer" });
+  ctx.hasPendingMessages = () => true;
+  const result = { role: "custom", ...sent[0]!.message };
+  emit("turn_end", { context: { pendingMessages: [result] } });
+  ctx.hasPendingMessages = () => false; // clear_queue while Pi prepares the result
+  emit("input", { streamingBehavior: "followUp" });
+  ctx.hasPendingMessages = () => true;
+  emit("turn_start");
+  emit("message_start", { message: result });
+  emit("message_start", { message: { role: "assistant" } });
+  const waiting = call("subagent_wait", {}, { signal: AbortSignal.timeout(2000) });
+  await call("subagent_cancel", { name: "mock-1" });
+  assert.match((await waiting).content[0].text, /cancelled/);
+});
+
+test("clearing while Pi prepares a selected steer drops the second steer", async () => {
+  const { call, emit } = setup();
+  await call("subagent", { agent: "mock", task: "HANG", background: true });
+  const first = { role: "user", content: "first" };
+  emit("input", { streamingBehavior: "steer", text: "first" });
+  emit("input", { streamingBehavior: "steer", text: "second" });
+  emit("turn_end", { context: { pendingMessages: [first] } });
+  // The first steer has left the queue. clear_queue removes only the second.
+  emit("turn_start");
+  emit("message_start", { message: first });
+  emit("message_start", { message: { role: "assistant" } });
+  const waiting = call("subagent_wait", {}, { signal: AbortSignal.timeout(2000) });
+  await call("subagent_cancel", { name: "mock-1" });
+  assert.match((await waiting).content[0].text, /cancelled/);
+});
+
+test("a steer before the first launch cannot consume a later result", async () => {
+  const { call, emit, sent, ctx } = setup();
+  ctx.hasPendingMessages = () => true;
+  const user = { role: "user" };
+  emit("input", { streamingBehavior: "steer" });
+  await call("subagent", { agent: "mock", task: "HANG", background: true });
+  await call("subagent", { agent: "mock", task: "bad\0argument", background: true });
+  emit("input", { streamingBehavior: "steer" });
+  emit("turn_end", { context: { pendingMessages: [user] } });
+  emit("message_start", { message: user });
+  emit("message_start", { message: { role: "assistant" } });
+  const wait = () => call("subagent_wait", {}, { signal: AbortSignal.timeout(2000) });
+  assert.match((await wait()).content[0].text, /Interrupted/);
+  emit("message_start", { message: { role: "custom", ...sent[0]!.message } });
+  assert.match((await wait()).content[0].text, /Interrupted/);
+});
+
+test("results queued only after the final turn preview survive abort", async () => {
+  const { call, emit, sent } = setup();
+  await call("subagent", { agent: "mock", task: "HANG", background: true });
+  emit("turn_end", { context: { pendingMessages: [] } });
+  for (let i = 0; i < 2; i++) await call("subagent", { agent: "mock", task: "bad\0argument", background: true });
+  emit("agent_settled", { aborted: true });
+  emit("message_start", { message: { role: "custom", ...sent[0]!.message } });
+  emit("message_start", { message: { role: "assistant" } });
+  const wait = await call("subagent_wait", {}, { signal: AbortSignal.timeout(2000) });
+  assert.match(wait.content[0].text, /result is queued/);
+});
+
+test("Esc can discard a queued result without leaving a phantom wakeup", async () => {
+  const { call, emit } = setup();
+  await call("subagent", { agent: "mock", task: "HANG", background: true });
+  await call("subagent", { agent: "mock", task: "bad\0argument", background: true });
+  emit("agent_settled", { aborted: true });
+  emit("agent_start");
+  emit("message_start", { message: { role: "assistant" } });
+  const waiting = call("subagent_wait", {}, { signal: AbortSignal.timeout(2000) });
   emit("input", { streamingBehavior: "steer" });
   assert.match((await waiting).content[0].text, /Interrupted/);
-  assert.equal(sent.length, 2);
 });
 
 test("aborting a wait leaves the worker available to other waiters", async () => {
@@ -386,7 +521,7 @@ test("truncation saves the full result and returns its path", async () => {
 function parent(prompt: string): any[] {
   const out = execFileSync("pi", ["--mode", "json", "--no-extensions", "-e", fileURLToPath(new URL("../index.ts", import.meta.url)),
     "-e", fixture, "--model", "subagent-test/mock", "--thinking", "off", "--no-session", "--", prompt],
-  { cwd: workdir, encoding: "utf8", env: { ...process.env, PI_SUBAGENT: "" } });
+  { cwd: workdir, encoding: "utf8", timeout: 20_000, env: { ...process.env, PI_SUBAGENT: "" } });
   return out.split("\n").filter(Boolean).map((line) => JSON.parse(line));
 }
 const answers = (events: any[]) => events.filter((e) => e.type === "message_end" && e.message.role === "assistant")
@@ -405,7 +540,7 @@ test("a real Pi parent waits once and sees the answer and usage exactly once", (
   const calls = events.filter((e) => e.type === "tool_execution_end");
   assert.deepEqual(calls.map((e) => e.toolName), ["subagent", "subagent_wait"]);
   assert.match(calls[0].result.content[0].text, /subagent_wait/);
-  assert.equal(calls[1].result.content[0].text, "mock-1: done.");
+  assert.match(calls[1].result.content[0].text, /mock-1: done|result is queued/);
   assert.equal(calls[1].result.usage, undefined);
   assert.equal(events.filter((e) => e.type === "entry_appended" && e.entry.type === "usage").length, 1);
   assert.equal(events.filter((e) => e.type === "message_end" && e.message.customType === "subagent-result").length, 1);
@@ -419,11 +554,171 @@ test("a busy parent sees a background result between its tool calls", async () =
   assert.equal(said.at(-1), "Saw the result mid-run");
 });
 
-test("a background result wakes an idle Pi parent before activity clears, and counts once", async () => {
-  const client = new RpcClient({
+function rpcParent() {
+  return new RpcClient({
     cliPath: process.env.PI_TEST_CLI ?? join(import.meta.dirname, "../node_modules/.bin/pi"), cwd: workdir, model: "subagent-test/mock",
-    args: ["--no-session", "--no-extensions", "-e", join(import.meta.dirname, "../index.ts"), "-e", fixture],
+    args: ["--no-session", "--no-extensions", "-e", fixture, "-e", join(import.meta.dirname, "../index.ts")],
   });
+}
+
+test("one-at-a-time steering drains interleaved results before waiting on a slow sibling", async () => {
+  const client = rpcParent();
+  const messages: string[] = [];
+  client.onEvent((e) => {
+    if (e.type !== "message_end") return;
+    const m = e.message;
+    if (m.role === "user" || (m.role === "custom" && m.customType === "subagent-result") ||
+        (m.role === "toolResult" && m.toolName === "subagent_wait")) messages.push(m.role);
+  });
+  try {
+    await client.start();
+    await client.setSteeringMode("one-at-a-time");
+    await client.promptAndWait("QUEUE", undefined, 15_000);
+    assert.deepEqual(messages, ["user", "custom", "toolResult", "user", "toolResult", "user", "toolResult", "custom"]);
+    const dir = taskDir((await client.getState()).sessionId, "slow");
+    const status = () => JSON.parse(readFileSync(join(dir, "meta.json"), "utf8")).status;
+    assert.equal(status(), "running");
+    await client.newSession();
+    assert.equal(status(), "cancelled");
+  } finally { await client.stop(); }
+});
+
+for (const prompt of ["DUPLICATE", "EXPANDED"]) {
+  test(`initial prompt and identical queued steer are separate deliveries: ${prompt}`, async () => {
+    const client = rpcParent();
+    try {
+      await client.start();
+      await client.setSteeringMode("one-at-a-time");
+      await client.promptAndWait("IDLE_HANG", undefined, 15_000);
+      const events = await client.promptAndWait(prompt, undefined, 10_000);
+      const messages = events.flatMap((e) => e.type === "message_end" ? [e.message] : []);
+      const users = messages.filter((m) => m.role === "user");
+      assert.equal(users.length, prompt === "DUPLICATE" ? 3 : 4);
+      assert.deepEqual(users.at(-1)?.content, users[0]?.content);
+      assert.ok(messages.some((m) => m.role === "toolResult" && m.toolName === "subagent_wait" &&
+        m.content[0]?.type === "text" && m.content[0].text === "Interrupted by user input."));
+    } finally { await client.stop(); }
+  });
+}
+
+for (const prompt of ["FLUSHED", "DEFERRED"]) {
+  test(`a cancellation during startup is ${prompt.toLowerCase()} in Pi`, async () => {
+    const client = rpcParent();
+    let waiting = false;
+    const messages: string[] = [];
+    client.onEvent((e) => {
+      if (e.type === "tool_execution_start" && e.toolName === "subagent_wait") waiting = true;
+      if (e.type !== "message_end") return;
+      const m = e.message;
+      if (m.role === "custom" && m.customType === "subagent-result") messages.push("cancelled");
+      if (m.role === "toolResult" && m.toolName === "subagent_wait") {
+        messages.push(m.content[0]?.type === "text" ? m.content[0].text : "");
+      }
+    });
+    try {
+      await client.start();
+      await client.promptAndWait("PAIR", undefined, 15_000);
+      const done = client.promptAndWait(prompt, undefined, 15_000);
+      if (prompt === "FLUSHED") {
+        await until(() => waiting, 10_000);
+        await client.steer("interrupt");
+      }
+      await done;
+      assert.deepEqual(messages, prompt === "FLUSHED"
+        ? ["cancelled", "Interrupted by user input."] : ["A background result is queued.", "cancelled"]);
+    } finally { await client.stop(); }
+  });
+}
+
+for (const prompt of ["DRAIN", "CLEARED", "CLEARED_STEER", "DURING"]) {
+  test(`RPC abort with a backlog across prompts: ${prompt}`, async () => {
+    const client = rpcParent();
+    let continued = 0;
+    let ending = false;
+    let delivered = 0;
+    let waiting = 0;
+    let startupSteer = false;
+    const waits: string[] = [];
+    client.onEvent((e) => {
+      if (e.type === "tool_execution_end" && e.toolName === "subagent_continue") continued++;
+      if (e.type === "entry_appended" && e.entry.type === "custom" && e.entry.customType === "ending") ending = true;
+      if (e.type === "tool_execution_start" && e.toolName === "subagent_wait") waiting++;
+      if (e.type !== "message_end") return;
+      const m = e.message;
+      if (m.role === "custom" && m.customType === "subagent-result") delivered++;
+      if (m.role === "user" && JSON.stringify(m.content).includes("during startup")) startupSteer = true;
+      if (m.role === "toolResult" && m.toolName === "subagent_wait") {
+        waits.push(m.content[0]?.type === "text" ? m.content[0].text : "");
+      }
+    });
+    try {
+      await client.start();
+      await client.setSteeringMode("one-at-a-time");
+      await client.prompt("ABORT_QUEUE");
+      await until(() => continued === 1, 10_000);
+      const abort = client.abort();
+      await until(() => ending, 10_000);
+      if (prompt === "DURING") await client.clearQueue();
+      writeFileSync(join(workdir, "release"), "");
+      await abort;
+      assert.ok(delivered < 2);
+      // The last two results arrived in agent_end, after the final turn preview.
+      const { sessionId } = await client.getState();
+      for (const name of ["late1", "late2"]) {
+        assert.equal(JSON.parse(readFileSync(join(taskDir(sessionId, name), "meta.json"), "utf8")).status, "done");
+      }
+      if (prompt === "DRAIN") {
+        await client.promptAndWait(prompt, undefined, 15_000);
+        assert.ok(waits.length > 0);
+        assert.equal(delivered, 4);
+      } else {
+        if (prompt !== "DURING") await client.clearQueue();
+        const done = client.promptAndWait(prompt, undefined, 15_000);
+        await until(() => waiting === (prompt === "DURING" ? 2 : 1), 10_000);
+        assert.equal(startupSteer, prompt === "CLEARED_STEER");
+        await client.steer("interrupt");
+        await done;
+        assert.deepEqual(waits, prompt === "DURING"
+          ? ["A background result is queued.", "Interrupted by user input."] : ["Interrupted by user input."]);
+      }
+    } finally {
+      await client.stop();
+      rmSync(join(workdir, "release"), { force: true });
+    }
+  });
+}
+
+test("aborting a real Pi wait leaves the worker to wake the idle parent once", async () => {
+  const client = rpcParent();
+  const release = join(workdir, "release");
+  let waiting = false;
+  let delivered = 0;
+  let settled = 0;
+  client.onEvent((e) => {
+    if (e.type === "tool_execution_start" && e.toolName === "subagent_wait") waiting = true;
+    if (e.type === "message_end" && e.message.role === "custom" && e.message.customType === "subagent-result") delivered++;
+    if (e.type === "agent_settled") settled++;
+  });
+  try {
+    await client.start();
+    await client.prompt("ABORT_WAIT");
+    await until(() => waiting, 10_000);
+    await client.clearQueue(); // the TUI clears steering before Esc aborts
+    await client.abort();
+    assert.equal(settled, 1);
+    assert.equal(delivered, 0);
+    writeFileSync(release, "");
+    await until(() => settled === 2, 15_000);
+    assert.equal(delivered, 1);
+    assert.match(await client.getLastAssistantText() ?? "", /Echo: GATE/);
+  } finally {
+    await client.stop();
+    rmSync(release, { force: true });
+  }
+});
+
+test("a background result wakes an idle Pi parent before activity clears, and counts once", async () => {
+  const client = rpcParent();
   let settled = 0;
   const activity: unknown[] = [];
   client.onEvent((e) => {

@@ -13,31 +13,128 @@ export default function delegate(pi: ExtensionAPI) {
   if (process.env.PI_SUBAGENT === "1") return;
   let runner: Runner | undefined;
   const wake = new EventEmitter();
-  const pending = new Set<string>();
-  let ready: string | undefined;
+  // One steering message per turn by default. Position each notice rather
+  // than counting task names: one worker can have two undelivered results.
+  let sequence = 0;
+  const results = new Map<unknown, number>();
+  let steers: number[] = [];
+  let cancellation: Outcome["details"] | undefined;
+  let starting: "prompt" | "steers" | undefined;
+  let preview: { head?: { role: string }; atTurnEnd: number; through: number; visible?: boolean } | undefined;
+  let offBoundary: (() => void) | undefined;
+
+  function discardSteers(through: number, after = 0) {
+    steers = steers.filter((n) => n <= after || n > through);
+  }
+
+  // Before a custom head, no user message has been delivered. A visible
+  // queue becoming empty proves a clear; an already empty UI proves nothing.
+  function observeClear(ctx: ExtensionContext) {
+    if (preview?.visible && !ctx.hasPendingMessages()) discardSteers(preview.atTurnEnd);
+  }
+
+  function discardResults(through: number) {
+    for (const [details, position] of results) {
+      if (position > through) break;
+      results.delete(details);
+    }
+  }
+
+  function clearPending() {
+    results.clear();
+    steers = [];
+    cancellation = undefined;
+    preview = undefined;
+    offBoundary?.();
+    offBoundary = undefined;
+  }
 
   function resume(text: string) {
-    ready = text;
+    // Only request Pi's turn preview while messages are pending. Cancellation
+    // notices are appended at turn end without a steering message_start.
+    offBoundary ??= pi.on("turn_end", ({ context }, ctx) => {
+      cancellation = undefined;
+      const [head] = context.pendingMessages;
+      if (!head || (!results.size && !steers.length)) return clearPending();
+      const visible = head.role === "custom" && steers.length > 0 && ctx.hasPendingMessages();
+      preview = { head, atTurnEnd: sequence, through: sequence, visible };
+    });
     wake.emit("resume", text);
   }
-  pi.on("turn_start", () => { ready = undefined; });
 
-  // A worker can finish while the model is deciding to wait. Pi may steer
-  // just one result per turn; don't wait on a slower sibling before delivery.
-  pi.on("message_start", ({ message }) => {
-    if (message.role === "custom" && message.customType === "subagent-result") {
-      pending.delete((message.details as { name: string }).name);
+  pi.on("before_agent_start", () => { starting = "prompt"; });
+  pi.on("turn_start", (_event, ctx) => {
+    observeClear(ctx);
+    // Pi has selected the head and prepared the turn but hasn't removed
+    // that head from the UI queue yet. An empty UI here means clear_queue
+    // can have dropped the tail. After delivery the UI is ambiguous: the
+    // prompt may already have removed a matching (even expanded) steer.
+    if (preview?.head?.role === "user" && steers.length > 1 && !ctx.hasPendingMessages()) {
+      const { through } = preview;
+      steers = steers.filter((n, i) => i === 0 || n > through);
     }
   });
-  pi.on("input", ({ streamingBehavior }) => {
-    if (streamingBehavior === "steer") resume("Interrupted by user input.");
+  pi.on("message_start", ({ message }, ctx) => {
+    // An idle result or fresh prompt goes before any old RPC backlog.
+    const initial = starting === "prompt" && (message.role === "user" || message.role === "custom");
+    if (initial) starting = "steers";
+    if (message.role === "assistant") starting = undefined;
+    const result = message.role === "custom" && message.customType === "subagent-result";
+    // A different first queued delivery proves the previewed batch was
+    // cleared. An empty UI at input time doesn't: a duplicate can be hidden.
+    if (!initial && preview?.head && message !== preview.head && (result || message.role === "user")) {
+      discardSteers(preview.atTurnEnd);
+    }
+    let position: number | undefined;
+    if (result) {
+      position = results.get(message.details);
+      results.delete(message.details);
+    } else if (message.role === "user" && !initial && steers.length) {
+      // Pi can select a follow-up, then receive steers while preparing
+      // that turn. Only infer FIFO order for startup or previewed steers.
+      if (starting === "steers" || (preview && steers[0]! <= preview.through)) position = steers.shift();
+      else if (!ctx.hasPendingMessages()) steers.shift();
+    }
+
+    // Steering is FIFO. An earlier undelivered result was cleared, even
+    // if newer workers finished after clear_queue but before abort settled.
+    if (!initial && position !== undefined) {
+      discardResults(position);
+      if (preview && position <= preview.through) preview = undefined;
+    }
+    if (message === preview?.head) preview = undefined;
+    if (message.role === "assistant" && preview) {
+      // No delivery from the previewed batch. Keep fresh arrivals only.
+      discardResults(preview.through);
+      discardSteers(preview.through);
+      preview = undefined;
+    }
+    if (offBoundary && !results.size && !steers.length && !cancellation) clearPending();
+  });
+  pi.on("input", ({ streamingBehavior }, ctx) => {
+    observeClear(ctx);
+    if (streamingBehavior !== "steer") return;
+    // Only late arrivals lack a previewed head to confirm delivery.
+    if (preview && steers.length && !ctx.hasPendingMessages()) discardSteers(preview.through, preview.atTurnEnd);
+    steers.push(++sequence);
+    resume("Interrupted by user input.");
+  });
+  // Abort need not clear the queue. Include messages sent by late workers
+  // while Pi was awaiting agent_end handlers after the last turn preview.
+  pi.on("agent_settled", ({ aborted }, ctx) => {
+    if (!aborted) return clearPending();
+    observeClear(ctx);
+    const atTurnEnd = preview?.atTurnEnd ?? 0;
+    if (steers.length && !ctx.hasPendingMessages()) discardSteers(sequence, atTurnEnd);
+    if (results.size || steers.length) preview = { head: preview?.head, atTurnEnd, through: sequence };
+    else clearPending();
   });
 
   function closeRunner() {
     const closing = runner?.dispose();
     runner = undefined;
-    pending.clear();
-    ready = undefined;
+    starting = undefined;
+    clearPending();
     wake.emit("resume", "Session closed.");
     return closing;
   }
@@ -50,7 +147,7 @@ export default function delegate(pi: ExtensionAPI) {
   function runnerFor(ctx: ExtensionContext): Runner {
     const root = join(getAgentDir(), "subagents", ctx.sessionManager.getSessionId());
     if (runner?.root === root) return runner;
-    void closeRunner();
+    if (runner) void closeRunner();
     const settings = (pi.getSettings() as Settings).subagents ?? {};
     const concurrency = Math.max(1, Math.floor(positive(settings.concurrency, 4)));
     runner = new Runner(root, concurrency, positive(settings.inactivityTimeout, 600) * 1000,
@@ -68,7 +165,8 @@ export default function delegate(pi: ExtensionAPI) {
           if (r.disposed) return;
           // Enqueue the answer before releasing waiters. Cancellation needs no new turn.
           const triggerTurn = outcome.details.status !== "cancelled";
-          if (triggerTurn) pending.add(task.name);
+          if (triggerTurn) results.set(outcome.details, ++sequence);
+          else cancellation = outcome.details;
           pi.sendMessage({ customType: "subagent-result", content: outcome.text, display: true, details: outcome.details },
             { deliverAs: "steer", triggerTurn });
           resume(`${task.name}: ${task.meta.status}.`);
@@ -91,6 +189,7 @@ export default function delegate(pi: ExtensionAPI) {
     await closing;
   });
 
+  const background = Type.Optional(Type.Boolean({ description: "Return immediately only if you have independent work. Then use subagent_wait instead of sleeping or polling." }));
   const model = Type.String({ description: "Exact provider/model ID" });
   const thinking = Type.String({ enum: THINKING_LEVELS, description: "Reasoning effort supported by this model" });
 
@@ -117,7 +216,7 @@ export default function delegate(pi: ExtensionAPI) {
         thinking,
         name: Type.Optional(Type.String({ description: "Task name, unique in this session; default <agent>-<n>" })),
         cwd: Type.Optional(Type.String({ description: "Working directory; default the parent's" })),
-        background: Type.Optional(Type.Boolean({ description: "Return at once; the result arrives later as a message" })),
+        background,
       }),
       async execute(_id, params, signal, onUpdate, ctx) {
         const { agents, warnings } = discoverAgents(ctx.cwd, ctx.isProjectTrusted());
@@ -149,7 +248,7 @@ export default function delegate(pi: ExtensionAPI) {
       message: Type.String(),
       model: Type.Optional(model),
       thinking: Type.Optional(thinking),
-      background: Type.Optional(Type.Boolean({ description: "Return at once; the result arrives later as a message" })),
+      background,
     }),
     async execute(_id, params, signal, onUpdate, ctx) {
       const r = runnerFor(ctx);
@@ -171,15 +270,16 @@ export default function delegate(pi: ExtensionAPI) {
     parameters: Type.Object({}),
     async execute(_id, _params, signal, _onUpdate, ctx) {
       const r = runnerFor(ctx);
-      let text = "No background workers running or queued.";
-      if (r.hasBackground) {
-        const next = pending.values().next();
-        if (!ready && !next.done) {
-          pending.delete(next.value);
-          ready = `Result queued for ${next.value}.`;
-        }
-        text = ready ?? (await once(wake, "resume", { signal }))[0];
+      // A cancellation can land either side of Pi's startup flush. Its
+      // session entry, not agent_start, tells us the notice was delivered.
+      if (cancellation && ctx.sessionManager.getEntries().some((e) => e.type === "custom_message" && e.details === cancellation)) {
+        cancellation = undefined;
       }
+      let text: string;
+      if (steers.length) text = "Interrupted by user input.";
+      else if (results.size || cancellation) text = "A background result is queued.";
+      else if (!r.hasBackground) text = "No background workers running or queued.";
+      else [text] = await once(wake, "resume", { signal });
       return { content: [{ type: "text", text }], details: {} };
     },
   });

@@ -1,4 +1,7 @@
-import { setTimeout as delay } from "node:timers/promises";
+import { once } from "node:events";
+import { existsSync, watch } from "node:fs";
+import { setImmediate, setTimeout as delay } from "node:timers/promises";
+import { Type } from "typebox";
 import { createAssistantMessageEventStream, getCurrentSystemPrompt, getCurrentTools, type AssistantMessage, type ToolCall } from "@earendil-works/pi-ai";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
@@ -12,9 +15,65 @@ export default function (pi: ExtensionAPI) {
   pi.on("agent_settled", (_event, ctx) => {
     if (ctx.mode === "tui") ctx.ui.notify("Mock turn settled", "info");
   });
+  pi.on("before_agent_start", async (event, ctx) => {
+    if (ctx.mode !== "rpc" || event.messageType !== "user") return;
+    // Pin cancellation to either side of Pi's startup flush, before
+    // delegate's own handlers. Activity follows enqueueing the notice.
+    const cancel = () => new Promise<void>((resolve) => {
+      const off = pi.events.on("delegate:activity", () => { off(); resolve(); });
+      pi.sendUserMessage("/subagents cancel mock-2", { expandPromptTemplates: true });
+    });
+    if (event.prompt === "FLUSHED") await cancel();
+    if (event.prompt === "DEFERRED") {
+      const off = pi.on("agent_start", () => { off(); return cancel(); });
+    }
+    if (event.prompt === "DUPLICATE" || event.prompt === "EXPANDED") {
+      if (event.prompt === "EXPANDED") pi.sendUserMessage("earlier steer", { deliverAs: "steer" });
+      pi.sendUserMessage("first steer", { deliverAs: "steer" });
+      pi.sendUserMessage(event.prompt === "EXPANDED" ? "/again" : event.prompt, { deliverAs: "steer", expandPromptTemplates: true });
+      await setImmediate();
+    }
+    if (event.prompt === "CLEARED_STEER") {
+      pi.sendUserMessage("during startup", { deliverAs: "steer" });
+      await setImmediate();
+    }
+  });
   pi.on("session_start", (_event, ctx) => {
     if (ctx.mode !== "rpc") return;
     pi.events.on("delegate:activity", (counts) => pi.appendEntry("activity", { counts, idle: ctx.isIdle() }));
+    // Queue two completions of the same task around two steers in one batch.
+    // The invalid spawn argument fails synchronously; the slow worker stays live.
+    pi.registerTool({
+      name: "stage_queue", label: "Stage queue", description: "Test steering order",
+      parameters: Type.Object({ abort: Type.Boolean() }),
+      async execute(_id, { abort }, signal, _update, ctx) {
+        const worker = { agent: "mock", model: "subagent-test/mock", thinking: "off", background: true };
+        await ctx.executeTool("subagent", { ...worker, task: "HANG", name: "slow" }, { signal });
+        await ctx.executeTool("subagent", { ...worker, task: "bad\0first", name: "fast" }, { signal });
+        if (abort) {
+          for (const name of ["late1", "late2"]) {
+            await ctx.executeTool("subagent", { ...worker, name, task: "GATE" }, { signal });
+          }
+          // Finish two workers after the final turn_end but before agent_settled.
+          const off = pi.on("agent_end", async () => {
+            off();
+            await new Promise<void>((resolve) => {
+              const done = pi.events.on("delegate:activity", (counts) => {
+                if ((counts as { active: number }).active === 1) { done(); resolve(); }
+              });
+              pi.appendEntry("ending", {});
+            });
+          });
+        } else {
+          pi.sendUserMessage("steer one", { deliverAs: "steer" });
+          pi.sendUserMessage("steer two", { deliverAs: "steer" });
+          await setImmediate(); // let Pi process the input hooks before the next completion
+        }
+        await ctx.executeTool("subagent_continue", { name: "fast", message: "bad\0second", background: true }, { signal });
+        if (abort && signal && !signal.aborted) await once(signal, "abort");
+        return { content: [{ type: "text", text: "Staged" }], details: {} };
+      },
+    });
   });
   pi.registerProvider("subagent-test", {
     api: "subagent-test-api", apiKey: "test-only", baseUrl: "http://unused.invalid",
@@ -36,6 +95,13 @@ export default function (pi: ExtensionAPI) {
         stream.push({ type: "start", partial: output });
         if (last === "EXIT3") process.exit(3);
         await delay(last === "HANG" ? 60_000 : last === "WAIT" ? 400 : 20, undefined, { signal: options?.signal });
+        if (last === "GATE") {
+          // The parent chooses when this worker may finish.
+          const watcher = watch(".");
+          try {
+            while (!existsSync("release")) await once(watcher, "change", { signal: options?.signal });
+          } finally { watcher.close(); }
+        }
         if (last === "ERROR") throw new Error("Deliberate mock failure.");
         if (last === "PROMPT_CHECK") {
           const prompt = getCurrentSystemPrompt(context.messages);
@@ -43,7 +109,7 @@ export default function (pi: ExtensionAPI) {
         }
         const toolResult = context.messages.at(-1)?.role === "toolResult" ? context.messages.at(-1) : undefined;
         const busy = users[0] === "BUSY";
-        const join = users[0] === "JOIN";
+        const join = users[0] === "JOIN" || users[0] === "ABORT_WAIT";
         const calls = context.messages.filter((m) => m.role === "toolResult").length;
         const seen = users.some((u) => u.includes("Echo: inner"));
         let toolCall: ToolCall | undefined;
@@ -60,9 +126,17 @@ export default function (pi: ExtensionAPI) {
           toolCall = { type: "toolCall", id: `exa-${calls}`, name, arguments: calls === 0
             ? { query: "Node.js native TypeScript type stripping", objective: "Find the official Node.js TypeScript docs", numResults: 2 }
             : { urls: ["https://nodejs.org/api/typescript.html"], maxCharacters: 2000 } };
-        } else if ((busy || join || last === "IDLE" || last === "IDLE_HANG") && calls === 0) {
-          toolCall = { type: "toolCall", id: "bg-call", name: "subagent", arguments: {
-            agent: "mock", model: "subagent-test/mock", thinking: "off", task: busy ? "inner" : last === "IDLE_HANG" ? "HANG" : "WAIT", background: true,
+        } else if ((users[0] === "QUEUE" || users[0] === "ABORT_QUEUE") && !calls) {
+          toolCall = { type: "toolCall", id: "stage", name: "stage_queue", arguments: { abort: users[0] === "ABORT_QUEUE" } };
+        } else if ((users[0] === "QUEUE" && calls < 4) || (users.some((u) => u.startsWith("CLEARED")) && calls === 1) ||
+            (users[0] === "PAIR" && users.length > 1 && calls === 2) || (users.includes("DURING") && calls <= 2) ||
+            (users[0] === "IDLE_HANG" && last === "first steer" && calls === 1) ||
+            (users.includes("DRAIN") && users.filter((u) => u.includes("[subagent ")).length < 4 && calls < 6)) {
+          toolCall = { type: "toolCall", id: `queue-${calls}`, name: "subagent_wait", arguments: {} };
+        } else if ((last === "PAIR" && calls < 2) || ((busy || join || last === "IDLE" || last === "IDLE_HANG") && calls === 0)) {
+          toolCall = { type: "toolCall", id: `bg-${calls}`, name: "subagent", arguments: {
+            agent: "mock", model: "subagent-test/mock", thinking: "off", background: true,
+            task: busy ? "inner" : last === "IDLE_HANG" || last === "PAIR" ? "HANG" : last === "ABORT_WAIT" ? "GATE" : "WAIT",
           } };
         } else if (join && calls === 1) toolCall = { type: "toolCall", id: "wait", name: "subagent_wait", arguments: {} };
         else if (busy && !seen && calls <= 20) toolCall = { type: "toolCall", id: `nap-${calls}`, name: "bash", arguments: { command: "sleep 0.5" } };

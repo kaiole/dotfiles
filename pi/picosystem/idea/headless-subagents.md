@@ -218,9 +218,10 @@ Use the mock provider from `delegate/test/fixtures/mock-provider.ts`.
 - Abort kills the whole process group (a worker running `sleep` in `bash`
   is gone).
 - A busy parent sees a background result between its tool calls. Cancel
-  removes a queued task. A waiting parent receives the answer once, even if
-  the worker finishes before the wait starts. Foreground work doesn't wake
-  a wait; aborting a wait leaves background work alone.
+  removes a queued task. Waits let Pi deliver interleaved steers and worker
+  messages one at a time, even for two completions of the same worker.
+  Foreground work doesn't wake a wait. Aborting a wait leaves the worker
+  to wake the idle parent once; a session switch stops outstanding workers.
 - `subagent_continue` preserves the session and capabilities across model
   and thinking changes, also after a reload.
 - Truncation saves the full result and returns its path.
