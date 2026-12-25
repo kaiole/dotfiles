@@ -1,0 +1,3 @@
+[general]
+hotkey = "cmd+space"
+launch_at_login = true

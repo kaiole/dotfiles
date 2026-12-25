@@ -109,6 +109,8 @@ links=(
   'linux  fontconfig                        .config/fontconfig'
   'linux  user-dirs.dirs                    .config/user-dirs.dirs'
   'darwin aerospace                         .config/aerospace'
+  'darwin mini/config.toml                  .config/mini/config.toml'
+  'darwin mini/theme.toml                   .config/mini/theme.toml'
 )
 
 # Rust binaries, built in place below: notifi wherever there is tmux,

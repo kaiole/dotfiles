@@ -2,8 +2,8 @@
 
 ## dotfiles
 
-Personal config for Linux (Hyprland) and macOS. `scripts/install` symlinks each
-directory into place; [`AGENTS.md`](AGENTS.md) lists exactly where each one goes.
+Personal config for Linux (Hyprland) and macOS. `scripts/install` symlinks config
+files and directories into place; [`AGENTS.md`](AGENTS.md) lists exactly where each one goes.
 
 ## What's configured
 
@@ -19,6 +19,7 @@ directory into place; [`AGENTS.md`](AGENTS.md) lists exactly where each one goes
 | `pacman/` | makepkg (AUR build flags) | Linux |
 | `systemd/` | systemd user units (`media-clean` and `dev-sync` timers) | Linux |
 | `aerospace/` | [AeroSpace](https://github.com/nikitabobko/AeroSpace) (tiling WM) | macOS |
+| `mini/` | [mini](https://github.com/kaiole/mini) (app launcher) | macOS |
 | `nvim/` | [Neovim](https://neovim.io/) | both |
 | `tmux/` | [tmux](https://github.com/tmux/tmux) | both |
 | `zsh/` | zsh (host + ROS container) | both |
@@ -38,7 +39,7 @@ directory into place; [`AGENTS.md`](AGENTS.md) lists exactly where each one goes
 `playerctl`, `hyprpicker`, `grim`, `slurp`, `wl-clipboard`, `satty`, `awww` (wallpapers),
 `cargo` (builds `wall_select`), `libvips` (its rofi fallback), and a browser (autostart runs `helium-browser`).
 
-**macOS:** `aerospace`, `ghostty`.
+**macOS:** `aerospace`, `ghostty`, `mini`.
 
 **Both:** `zsh`, `tmux`, `neovim`, `yazi`, `sioyek`, `git`, `fzf`, `ripgrep`,
 `fd`, `jq` (Claude status line), and a C compiler + `make` (nvim builds
@@ -91,7 +92,7 @@ After `theme set`:
 - **Next launch:** rofi, yazi, btop, fastfetch, satty, hyprlock, new shells.
 - **By hand:** Helium (press **Reload** on the Palette theme in
   `chrome://extensions`).
-- **Not themed:** Sioyek.
+- **Not themed:** Sioyek, mini.
 
 One-time setup that `scripts/install` can't do:
 
@@ -100,6 +101,8 @@ One-time setup that `scripts/install` can't do:
   install.
 - **Helium:** `chrome://extensions` → Developer mode → **Load unpacked** →
   `~/dotfiles/helium/theme`.
+- **mini:** Free up **⌘Space** in System Settings → Keyboard → Keyboard
+  Shortcuts → Spotlight, then open mini once to register it at login.
 - **Ghostty on macOS** reloads through AppleScript; allow Automation access, or
   press **Cmd+Shift+,**.
 
