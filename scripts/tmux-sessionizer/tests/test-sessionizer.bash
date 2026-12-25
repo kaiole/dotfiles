@@ -9,11 +9,12 @@ trap 'rm -rf -- "$tmp"' EXIT
 mkdir -p "$tmp/personal" "$tmp/sandbox" "$tmp/outside" "$tmp/personal/ignored"
 IGNORE_PATHS=("$tmp/personal/ignored")
 
-# The floating notes pane owns "mem", even when it isn't running.
+# The floating notes pane owns "_mem", even when it isn't running.
 SESSION_NAMES=()
-[[ $(unique_session_name "$tmp/mem") == mem-notes ]]
-SESSION_NAMES=(mem-notes)
-[[ $(unique_session_name "$tmp/mem") != mem-notes ]]
+[[ $(unique_session_name "$tmp/mem") == mem ]]
+[[ $(unique_session_name "$tmp/_mem") == _mem-notes ]]
+SESSION_NAMES=(_mem-notes)
+[[ $(unique_session_name "$tmp/_mem") != _mem-notes ]]
 
 expect_failure() {
     if "$@" >/dev/null 2>&1; then

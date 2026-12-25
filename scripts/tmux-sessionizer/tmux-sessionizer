@@ -106,8 +106,8 @@ name_exists() {
 unique_session_name() {
     local path="$1" name parent suffix=2 base
     name=$(basename "$path" | tr '.:/ ' '____')
-    # tmux/mem.sh owns (and sometimes kills) the hidden session "mem".
-    [[ "$name" != mem ]] || name=mem-notes
+    # tmux/mem.sh owns (and sometimes kills) the hidden session "_mem".
+    [[ "$name" != _mem ]] || name=_mem-notes
     [[ -n "$name" ]] || name=root
     parent="$path"
     while name_exists "$name" && [[ "$parent" != / ]]; do
