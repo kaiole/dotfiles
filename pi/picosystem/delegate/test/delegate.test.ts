@@ -253,7 +253,7 @@ test("session shutdown kills background workers and drops their results", async 
   assert.equal(pgrep(id), false);
   assert.equal(meta("mock-1").status, "cancelled");
   assert.equal(meta("mock-2").status, "cancelled");
-  assert.deepEqual(activities, [{ active: 1, queued: 0 }, { active: 1, queued: 1 }, { active: 0, queued: 0 }]);
+  assert.deepEqual(activities, [{ active: 1, queued: 0 }, { active: 1, queued: 1 }]);
   assert.equal(sent.length, 0);
   assert.equal(statuses.at(-1), undefined);
 });

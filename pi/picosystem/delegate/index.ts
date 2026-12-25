@@ -52,7 +52,9 @@ export default function delegate(pi: ExtensionAPI) {
   pi.on("session_shutdown", async (_event, ctx) => {
     const closing = runner?.dispose();
     runner = undefined;
-    activity(ctx, 0, 0);
+    // Teardown cancels work; don't signal a normal drain to activity
+    // watchers that haven't received session_shutdown yet.
+    ctx.ui.setStatus("subagents", undefined);
     await closing;
   });
 
