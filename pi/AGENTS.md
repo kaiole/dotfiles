@@ -13,7 +13,7 @@ fresh Pi to pick up new defaults; `/reload` refreshes extensions and resources.
 | `keybindings.json` | `config/keybindings.json` | TUI key overrides |
 | `AGENTS.md` | `config/global.md` | Pi global instructions, separate from `../claude/CLAUDE.md` |
 | `themes` | `themes/` | Generated `palette.json`; edit `../theme/templates/pi/themes/palette.json` per `../theme/AGENTS.md`, not the output |
-| `prompts` | `prompts/` | Direct `.md` children become `/` commands |
+| `prompts` | `prompts/` | Direct `.md` children become `/` commands. `/go [task or context]` delegates execution through verification. Bare `/go` uses the agreed-upon task. |
 | `extensions/immortalize` | `picosystem/immortalize/` | Bare extension: `/immortalize [name]` promotes a `qpi` (`pi --no-session`) conversation to a saved session |
 | `extensions/tmux-sessionizer` | `picosystem/tmux-sessionizer/` | Bare extension: `ctrl+f` → `~/.local/bin/tmux-sessionizer` |
 | `extensions/split-editor.json` | `config/split-editor.json` | Settings for the split-editor package |
