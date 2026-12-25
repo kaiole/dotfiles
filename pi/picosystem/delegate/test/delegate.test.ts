@@ -83,7 +83,8 @@ function setup(settings: Record<string, unknown> = {}, sessionId = `parent-${++s
     tools.get(name).execute("call-id", name === "subagent" ? { model: "subagent-test/mock", thinking: "off", ...params } : params, opts.signal, (update: any) => opts.onUpdate?.(update.content[0].text), ctx);
   const shutdown = async () => { await handlers.get("session_shutdown")?.({ type: "session_shutdown", reason: "quit" }, ctx); };
   open.push(shutdown);
-  return { tools, list, sent, statuses, activities, delivered, usage, call, sessionId, shutdown };
+  const emit = (type: string, event: object = {}) => handlers.get(type)?.({ type, ...event }, ctx);
+  return { tools, list, sent, statuses, activities, delivered, usage, call, sessionId, shutdown, emit };
 }
 
 async function until(check: () => boolean, ms: number) {
@@ -242,14 +243,65 @@ test("a background result is steered into the parent", async () => {
   assert.deepEqual(sent[0]!.options, { deliverAs: "steer", triggerTurn: true });
 });
 
-test("session shutdown kills background workers and drops their results", async () => {
+test("wait ignores foreground work and wakes on a queued background failure", async () => {
+  const { call, sent } = setup({ concurrency: 1 });
+  const foreground = call("subagent", { agent: "mock", task: "WAIT" });
+  assert.match((await call("subagent_wait", {})).content[0].text, /No background/);
+  await call("subagent", { agent: "mock", task: "ERROR", background: true });
+  const result = await call("subagent_wait", {}, { signal: AbortSignal.timeout(15_000) });
+  assert.equal(result.content[0].text, "mock-2: failed.");
+  assert.equal(sent.length, 1);
+  assert.match(sent[0]!.message.content, /Deliberate mock failure/);
+  assert.equal((await foreground).details.status, "done");
+});
+
+test("wait handles results queued before the call, then blocks again once delivered", async () => {
+  const { call, emit, sent } = setup();
+  await call("subagent", { agent: "mock", task: "HANG", background: true });
+  // Synchronous failures put two results in Pi's steering queue without racing a timer.
+  for (const name of ["first", "second"]) {
+    await call("subagent", { agent: "mock", name, task: "bad\0argument", background: true });
+  }
+  const wait = () => call("subagent_wait", {}, { signal: AbortSignal.timeout(2000) });
+  assert.match((await wait()).content[0].text, /failed/);
+  emit("turn_start");
+  emit("message_start", { message: { role: "custom", ...sent[0]!.message } });
+  assert.match((await wait()).content[0].text, /queued for second/);
+  emit("turn_start");
+  emit("message_start", { message: { role: "custom", ...sent[1]!.message } });
+  const waiting = wait();
+  emit("input", { streamingBehavior: "followUp" });
+  emit("input", { streamingBehavior: "steer" });
+  assert.match((await waiting).content[0].text, /Interrupted/);
+  assert.equal(sent.length, 2);
+});
+
+test("aborting a wait leaves the worker available to other waiters", async () => {
+  const { call, sent } = setup();
+  await call("subagent", { agent: "mock", task: "one" });
+  const started = await call("subagent_continue", { name: "mock-1", message: "two", background: true });
+  assert.match(started.content[0].text, /subagent_wait/);
+  const controller = new AbortController();
+  const interrupted = call("subagent_wait", {}, { signal: controller.signal });
+  const waiting = call("subagent_wait", {}, { signal: AbortSignal.timeout(15_000) });
+  controller.abort();
+  await assert.rejects(interrupted, { name: "AbortError" });
+  await assert.rejects(call("subagent_wait", {}, { signal: controller.signal }), { name: "AbortError" });
+  assert.equal((await waiting).content[0].text, "mock-1: done.");
+  assert.equal(sent.length, 1);
+  assert.match(sent[0]!.message.content, /Echo: one \| two/);
+});
+
+test("session shutdown releases waiters, kills background workers and drops their results", async () => {
   const { call, sent, shutdown, statuses, activities, sessionId } = setup({ concurrency: 1 });
   await call("subagent", { agent: "mock", task: "HANG", background: true });
   await call("subagent", { agent: "mock", task: "queued", background: true });
   const meta = (name: string) => JSON.parse(readFileSync(join(taskDir(sessionId, name), "meta.json"), "utf8"));
   const id = meta("mock-1").sessionId;
   await until(() => pgrep(id), 15_000);
+  const waiting = call("subagent_wait", {});
   await shutdown();
+  assert.match((await waiting).content[0].text, /Session closed/);
   assert.equal(pgrep(id), false);
   assert.equal(meta("mock-1").status, "cancelled");
   assert.equal(meta("mock-2").status, "cancelled");
@@ -288,7 +340,9 @@ test("cancel removes a queued task before it starts", async () => {
   assert.match(queued.content[0].text, /\(queued\)/);
   await assert.rejects(call("subagent_continue", { name: "second", message: "x", model: "subagent-test/second" }), /still queued/);
   assert.match(await list(), /second · mock · subagent-test\/mock off · queued/);
+  const waiting = call("subagent_wait", {});
   assert.match((await call("subagent_cancel", { name: "second" })).content[0].text, /^Cancelled second/);
+  assert.equal((await waiting).content[0].text, "second: cancelled.");
   await until(() => sent.length === 2, 15_000);
   const dir = taskDir(sessionId, "second");
   assert.equal(JSON.parse(readFileSync(join(dir, "meta.json"), "utf8")).status, "cancelled");
@@ -344,6 +398,18 @@ test("a real pi parent loads the extension and gets the worker's answer", async 
   assert.equal(end.result.usage.totalTokens, 12);
   assert.equal(events.some((e) => e.type === "entry_appended" && e.entry.type === "usage"), false);
   assert.match(answers(events).at(-1)!, /^Tool said: \[subagent mock-1 .*\]\nEcho: inner$/);
+});
+
+test("a real Pi parent waits once and sees the answer and usage exactly once", () => {
+  const events = parent("JOIN");
+  const calls = events.filter((e) => e.type === "tool_execution_end");
+  assert.deepEqual(calls.map((e) => e.toolName), ["subagent", "subagent_wait"]);
+  assert.match(calls[0].result.content[0].text, /subagent_wait/);
+  assert.equal(calls[1].result.content[0].text, "mock-1: done.");
+  assert.equal(calls[1].result.usage, undefined);
+  assert.equal(events.filter((e) => e.type === "entry_appended" && e.entry.type === "usage").length, 1);
+  assert.equal(events.filter((e) => e.type === "message_end" && e.message.customType === "subagent-result").length, 1);
+  assert.match(answers(events).at(-1)!, /Echo: WAIT/);
 });
 
 test("a busy parent sees a background result between its tool calls", async () => {

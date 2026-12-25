@@ -63,7 +63,10 @@ overrides. The `subagent` description lists discovered profiles and gives
 Luna/Sol/Astra selection guidance (`picosystem/delegate/index.ts`).
 `subagent_continue` keeps the session and capabilities; optional `model`
 and `thinking` changes persist independently. Tool results and `/subagents`
-show the selection and transitions. See [the design](picosystem/idea/headless-subagents.md).
+show the selection and transitions. Prefer foreground calls (parallel in
+one turn). Use `background: true` only when the parent has independent work,
+then `subagent_wait` instead of sleeping or polling. Results still arrive
+automatically. See [the design](picosystem/idea/headless-subagents.md).
 `subagents.concurrency` is 4; `subagents.inactivityTimeout` defaults to 600 seconds.
 [Exa](https://docs.exa.ai/reference/exa-mcp) is rate-limited. If unavailable,
 the parent can retrieve public primary sources directly over HTTP.

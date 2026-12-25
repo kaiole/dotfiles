@@ -5,7 +5,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 /**
  * Offline provider for the worker tests, loaded into real pi workers with -e. It echoes the user
  * messages; the last one picks other behavior: ERROR, EXIT3, HANG, WAIT, SLEEP, HUGE, PROMPT_CHECK, SPAWN.
- * A first message BUSY plays a parent that keeps working while a background worker runs.
+ * BUSY keeps working while a background worker runs; JOIN waits explicitly.
  */
 export default function (pi: ExtensionAPI) {
   // The tmux test must not submit /reload while the parent is still streaming.
@@ -43,6 +43,7 @@ export default function (pi: ExtensionAPI) {
         }
         const toolResult = context.messages.at(-1)?.role === "toolResult" ? context.messages.at(-1) : undefined;
         const busy = users[0] === "BUSY";
+        const join = users[0] === "JOIN";
         const calls = context.messages.filter((m) => m.role === "toolResult").length;
         const seen = users.some((u) => u.includes("Echo: inner"));
         let toolCall: ToolCall | undefined;
@@ -59,7 +60,11 @@ export default function (pi: ExtensionAPI) {
           toolCall = { type: "toolCall", id: `exa-${calls}`, name, arguments: calls === 0
             ? { query: "Node.js native TypeScript type stripping", objective: "Find the official Node.js TypeScript docs", numResults: 2 }
             : { urls: ["https://nodejs.org/api/typescript.html"], maxCharacters: 2000 } };
-        } else if ((busy || last === "IDLE" || last === "IDLE_HANG") && calls === 0) toolCall = { type: "toolCall", id: "bg-call", name: "subagent", arguments: { agent: "mock", model: "subagent-test/mock", thinking: "off", task: busy ? "inner" : last === "IDLE_HANG" ? "HANG" : "WAIT", background: true } };
+        } else if ((busy || join || last === "IDLE" || last === "IDLE_HANG") && calls === 0) {
+          toolCall = { type: "toolCall", id: "bg-call", name: "subagent", arguments: {
+            agent: "mock", model: "subagent-test/mock", thinking: "off", task: busy ? "inner" : last === "IDLE_HANG" ? "HANG" : "WAIT", background: true,
+          } };
+        } else if (join && calls === 1) toolCall = { type: "toolCall", id: "wait", name: "subagent_wait", arguments: {} };
         else if (busy && !seen && calls <= 20) toolCall = { type: "toolCall", id: `nap-${calls}`, name: "bash", arguments: { command: "sleep 0.5" } };
         else if (!busy && (last === "SLEEP" || last === "SPAWN") && !toolResult) {
           toolCall = last === "SLEEP"

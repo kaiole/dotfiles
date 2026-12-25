@@ -1,3 +1,4 @@
+import { EventEmitter, once } from "node:events";
 import { join } from "node:path";
 import { getAgentDir, type AgentToolUpdateCallback, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
@@ -11,6 +12,35 @@ export default function delegate(pi: ExtensionAPI) {
   // Depth guard: a worker whose profile loads this extension anyway gets no subagent tools.
   if (process.env.PI_SUBAGENT === "1") return;
   let runner: Runner | undefined;
+  const wake = new EventEmitter();
+  const pending = new Set<string>();
+  let ready: string | undefined;
+
+  function resume(text: string) {
+    ready = text;
+    wake.emit("resume", text);
+  }
+  pi.on("turn_start", () => { ready = undefined; });
+
+  // A worker can finish while the model is deciding to wait. Pi may steer
+  // just one result per turn; don't wait on a slower sibling before delivery.
+  pi.on("message_start", ({ message }) => {
+    if (message.role === "custom" && message.customType === "subagent-result") {
+      pending.delete((message.details as { name: string }).name);
+    }
+  });
+  pi.on("input", ({ streamingBehavior }) => {
+    if (streamingBehavior === "steer") resume("Interrupted by user input.");
+  });
+
+  function closeRunner() {
+    const closing = runner?.dispose();
+    runner = undefined;
+    pending.clear();
+    ready = undefined;
+    wake.emit("resume", "Session closed.");
+    return closing;
+  }
 
   function activity(ctx: ExtensionContext, active: number, queued: number) {
     ctx.ui.setStatus("subagents", active + queued ? `agents ${active} running${queued ? ` · ${queued} queued` : ""}` : undefined);
@@ -20,7 +50,7 @@ export default function delegate(pi: ExtensionAPI) {
   function runnerFor(ctx: ExtensionContext): Runner {
     const root = join(getAgentDir(), "subagents", ctx.sessionManager.getSessionId());
     if (runner?.root === root) return runner;
-    void runner?.dispose();
+    void closeRunner();
     const settings = (pi.getSettings() as Settings).subagents ?? {};
     const concurrency = Math.max(1, Math.floor(positive(settings.concurrency, 4)));
     runner = new Runner(root, concurrency, positive(settings.inactivityTimeout, 600) * 1000,
@@ -31,16 +61,20 @@ export default function delegate(pi: ExtensionAPI) {
   async function run(r: Runner, task: Task, message: string, background: boolean | undefined, signal?: AbortSignal, onUpdate?: AgentToolUpdateCallback) {
     if (background) {
       r.start(task, message, {
+        background: true,
         // Foreground usage is already accounted for on the tool result.
         onUsage: (record) => pi.appendUsage(record),
         onFinish(outcome) {
           if (r.disposed) return;
-          // Steer between tool batches, or start a new turn when idle. Cancellation needs no reply.
+          // Enqueue the answer before releasing waiters. Cancellation needs no new turn.
+          const triggerTurn = outcome.details.status !== "cancelled";
+          if (triggerTurn) pending.add(task.name);
           pi.sendMessage({ customType: "subagent-result", content: outcome.text, display: true, details: outcome.details },
-            { deliverAs: "steer", triggerTurn: outcome.details.status !== "cancelled" });
+            { deliverAs: "steer", triggerTurn });
+          resume(`${task.name}: ${task.meta.status}.`);
         },
       });
-      return { content: [{ type: "text" as const, text: `Started ${describe(task.meta)} in the background (${task.meta.status}). Its result arrives as a message when it finishes.` }], details: { name: task.name, ...selectionDetails(task.meta) } };
+      return { content: [{ type: "text" as const, text: `Started ${describe(task.meta)} in the background (${task.meta.status}). Its result arrives automatically. When independent work runs out, call subagent_wait instead of sleeping or polling.` }], details: { name: task.name, ...selectionDetails(task.meta) } };
     }
     const outcome = await new Promise<Outcome>((onFinish) => r.start(task, message, {
       signal, onFinish,
@@ -50,8 +84,7 @@ export default function delegate(pi: ExtensionAPI) {
   }
 
   pi.on("session_shutdown", async (_event, ctx) => {
-    const closing = runner?.dispose();
-    runner = undefined;
+    const closing = closeRunner();
     // Teardown cancels work; don't signal a normal drain to activity
     // watchers that haven't received session_shutdown yet.
     ctx.ui.setStatus("subagents", undefined);
@@ -74,7 +107,7 @@ export default function delegate(pi: ExtensionAPI) {
         "openai-codex/gpt-6.2-sol: medium for implementation and debugging, high for research, complex fixes and independent reviews.",
         "openai-codex/gpt-6.3-astra (most expensive): high for architecture and high-stakes reviews, xhigh for subtle correctness problems or conflicting evidence.",
         "Give it a self-contained task; it does not see your conversation. By default the call waits and returns the worker's final answer; several calls in one turn run in parallel.",
-        "background: true returns at once; the result arrives by itself between your later tool calls, or starts a turn when you are idle, so don't poll for it or redo the worker's task meanwhile.",
+        "Use background: true only when you have independent work to do. Results arrive between tool calls or wake you when idle. When you need a result, call subagent_wait; don't sleep, poll or redo the worker's task.",
         "A blocked worker says what it needs; answer with subagent_continue. Workers cannot spawn workers.",
       ].join(" "),
       parameters: Type.Object({
@@ -128,6 +161,26 @@ export default function delegate(pi: ExtensionAPI) {
         Object.assign(loadout, next);
       }
       return run(r, task, params.message, params.background, signal, onUpdate);
+    },
+  });
+
+  pi.registerTool({
+    name: "subagent_wait",
+    label: "Wait for subagent",
+    description: "Wait for the next background worker to finish. Returns immediately if a result is queued or no background workers remain. The answer arrives separately as a subagent-result message.",
+    parameters: Type.Object({}),
+    async execute(_id, _params, signal, _onUpdate, ctx) {
+      const r = runnerFor(ctx);
+      let text = "No background workers running or queued.";
+      if (r.hasBackground) {
+        const next = pending.values().next();
+        if (!ready && !next.done) {
+          pending.delete(next.value);
+          ready = `Result queued for ${next.value}.`;
+        }
+        text = ready ?? (await once(wake, "resume", { signal }))[0];
+      }
+      return { content: [{ type: "text", text }], details: {} };
     },
   });
 

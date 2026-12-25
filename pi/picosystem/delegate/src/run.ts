@@ -25,6 +25,7 @@ export function selectionDetails({ loadout: { agent, model, thinking }, previous
 export interface Task { name: string; dir: string; meta: Meta; child?: ChildProcess; cause?: string }
 export interface Outcome { ok: boolean; text: string; usage: Usage; details: Record<string, unknown> }
 interface Hooks {
+  background?: boolean;
   signal?: AbortSignal;
   onUpdate?: (text: string) => void;
   onUsage?: (record: UsageRecord) => void;
@@ -157,6 +158,10 @@ export class Runner {
     if (hooks.signal?.aborted) return void abort();
     hooks.signal?.addEventListener("abort", abort, { once: true });
     this.pump();
+  }
+
+  get hasBackground(): boolean {
+    return [...this.live.values(), ...this.queue].some(({ hooks }) => hooks.background);
   }
 
   /** A queued task is just removed; a running one is killed. */
