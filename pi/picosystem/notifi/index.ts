@@ -16,7 +16,7 @@ export default function (pi: ExtensionAPI) {
 	let enabled = true;
 	let phase: Phase | undefined;
 	// UI prompt and event bus handlers aren't awaited. Keep writes to the
-	// pane in order, including the final dismiss before a reload or exit.
+	// pane in order and drain them before reload or exit.
 	let tail = Promise.resolve("");
 	function send(ctx: ExtensionContext, ...args: string[]) {
 		tail = tail.then(() => notifi(...args));
@@ -45,9 +45,16 @@ export default function (pi: ExtensionAPI) {
 		}
 	});
 
-	watchActivity(pi, (next, ctx) => {
+	watchActivity(pi, async (next, ctx, _workers, shutdownReason) => {
 		if (phase === next) return;
+		const previous = phase;
 		phase = next;
+		// /reload keeps the same Pi process and pane. Leave pending/seen
+		// untouched, but don't carry over cancelled workers or dialogs.
+		if (shutdownReason === "reload" && previous !== "running" && previous !== "attention") {
+			await tail;
+			return;
+		}
 		if (next === "running" || next === "shutdown" || (ctx.hasUI && enabled)) return publish(ctx);
 	});
 

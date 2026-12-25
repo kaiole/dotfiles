@@ -239,7 +239,8 @@ Claude's hooks run through a shell, so its records don't use that check.
 The list and navigation commands reconcile records against live panes and
 read up to 64 KB of each running Claude transcript since the prompt. No
 daemon or polling. `pick` also looks for a foreground command named `pi` or
-`claude` so an idle harness without a record appears in the all view. With
+`claude` so an idle harness without a record appears in the all view. When
+tmux reports `node`, the picker also checks for Pi's `π - ` title prefix. With
 a record, the harness name comes from `--app` even if a tool has the tty.
 
 `pick` gives native `choose-tree` a filter of matching pane IDs and a
@@ -353,7 +354,7 @@ they fail on a tmux that stops doing it.
 | Agent | Where | Shows | Starts | Dismisses |
 | --- | --- | --- | --- | --- |
 | Claude Code | `hooks` in `claude/settings.json` | `Stop` → `finished`, `StopFailure` → `error`, `PermissionRequest` → `attention` | `UserPromptSubmit`, `PostToolUse`, `PostToolUseFailure`, all with `--hook` | `SessionEnd` |
-| pi | `pi/picosystem/notifi/` | `agent_settled` after compaction and worker delivery → `finished`, `error` or `aborted`; blocking UI prompt → `attention` | Agent or compaction starts, prompt closes | `session_shutdown` |
+| pi | `pi/picosystem/notifi/` | `agent_settled` after compaction and worker delivery → `finished`, `error` or `aborted`; blocking UI prompt → `attention` | Agent or compaction starts, prompt closes | Quit or session replacement; `/reload` keeps pending and seen records |
 
 Claude Code notes, measured on v2.1.321:
 
@@ -419,7 +420,7 @@ on macOS with tmux 3.8 (running, pending, interruption and cleanup). Without `$X
 python3 scripts/notifi/test_notifi.py
 ```
 
-The full suite needs Linux. On macOS, run the Pi exit checks with
+The full suite needs Linux. On macOS, run the Pi checks with
 `TMPDIR=/tmp python3 scripts/notifi/test_notifi.py -k test_pi_`.
 
 The tests build the crate, then run the command against disposable tmux servers

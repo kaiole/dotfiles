@@ -43,5 +43,5 @@ test("Pi runtime: both adapters agree across prompts, worker delivery and reload
 		await runner.emit({ type: "session_shutdown", reason: "reload" });
 	}
 	assert.deepEqual(failures, []);
-	assert.deepEqual(calls(), ["start", "show attention", "start", "show aborted", "dismiss"]);
+	assert.deepEqual(calls(), ["start", "show attention", "start", "show aborted"]);
 });

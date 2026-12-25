@@ -1,4 +1,4 @@
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext, SessionShutdownEvent } from "@earendil-works/pi-coding-agent";
 
 type Outcome = "finished" | "error" | "aborted";
 export type Phase = "running" | "attention" | Outcome | "shutdown";
@@ -6,7 +6,9 @@ export type Phase = "running" | "attention" | Outcome | "shutdown";
 /** The same lifecycle for notifi and woke, even when only one package is loaded. */
 export function watchActivity(
 	pi: ExtensionAPI,
-	update: (phase: Phase, ctx: ExtensionContext, workers: boolean) => void | Promise<void>,
+	update: (
+		phase: Phase, ctx: ExtensionContext, workers: boolean, shutdownReason?: SessionShutdownEvent["reason"],
+	) => void | Promise<void>,
 ) {
 	let agent = false;
 	let compacting = false;
@@ -86,12 +88,12 @@ export function watchActivity(
 			if (context && (agent || compacting || context.isIdle())) void sync(context);
 		});
 	});
-	pi.on("session_shutdown", (_event, ctx) => {
+	pi.on("session_shutdown", ({ reason }, ctx) => {
 		if (closed) return;
 		closed = true;
 		clearImmediate(drain);
 		unsubscribe();
 		context = undefined;
-		return update("shutdown", ctx, false);
+		return update("shutdown", ctx, false, reason);
 	});
 }

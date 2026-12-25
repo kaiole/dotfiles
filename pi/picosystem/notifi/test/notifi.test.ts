@@ -108,6 +108,22 @@ test("one attention per blocking span, not idle pickers; slow show cannot overta
 	assert.deepEqual(calls().slice(4), [start, show("attention"), dismiss]);
 });
 
+test("reload keeps the last stop across fresh runtimes until quit", async () => {
+	const h = harness();
+	await h.fire("agent_start");
+	await h.end();
+	await h.fire("agent_settled");
+	await h.fire("session_shutdown", { reason: "reload" });
+	const reloaded = harness();
+	await reloaded.fire("session_start", { reason: "reload" });
+	await reloaded.fire("session_shutdown", { reason: "reload" });
+	assert.deepEqual(calls(), [start, show("finished")]);
+	const last = harness();
+	await last.fire("session_start", { reason: "reload" });
+	await last.fire("session_shutdown", { reason: "quit" });
+	assert.deepEqual(calls(), [start, show("finished"), dismiss]);
+});
+
 test("worker drain waits for result delivery, including a slow before_agent_start", async () => {
 	const h = harness();
 	await h.fire("agent_start");

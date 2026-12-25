@@ -51,7 +51,9 @@ pub struct Server {
 fn pane_format(browser: bool) -> String {
     // Only the tree needs to look up every foreground process.
     let command = if browser {
-        "#{pane_current_command}"
+        // Node-based Pi reports "node" on macOS. Require its terminal
+        // title too: neither an arbitrary Node app nor a stale title suffices.
+        "#{?#{&&:#{==:#{pane_current_command},node},#{m:π - *,#{pane_title}}},pi,#{pane_current_command}}"
     } else {
         ""
     };

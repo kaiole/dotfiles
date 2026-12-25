@@ -15,6 +15,7 @@ import signal
 import socket
 import struct
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -159,8 +160,13 @@ def attach(
     """
     server = server or servers["local"]
     command = f"exec tmux -S '{server.socket}' attach-session -t {session}"
+    script = (
+        ["script", "-q", "/dev/null", "/bin/sh", "-c", command]
+        if sys.platform == "darwin"
+        else ["script", "-qfc", command, "/dev/null"]
+    )
     client = subprocess.Popen(
-        ["script", "-qfc", command, "/dev/null"],
+        script,
         env=base_env(),
         stdin=subprocess.PIPE,
         stdout=stdout,
@@ -1317,6 +1323,34 @@ class NotifiTest(unittest.TestCase):
         keys("a", "r", "p", "s")
         until(lambda: "arps" in tmux(server, "capture-pane", "-p"))
         self.assertEqual(table(), "root")
+
+    def test_pi_tree_recognizes_idle_node_only_with_a_pi_title(self):
+        server = self.remote
+        if not shutil.which("node"):
+            self.skipTest("needs Node.js")
+        tmux(
+            server, "new-session", "-ds", "idle", "node", "-e",
+            "setTimeout(() => {}, 60000)",
+        )
+        self.addCleanup(tmux, server, "kill-session", "-t", "idle")
+        attach("test", server)
+        until(
+            lambda: tmux(
+                server, "list-panes", "-t", "idle:", "-F", "#{pane_current_command}"
+            ) == "node"
+        )
+        tmux(server, "select-pane", "-t", "test:", "-T", "π - stale")
+        self.addCleanup(tmux, server, "select-pane", "-t", "test:", "-T", "")
+        tmux(server, "select-pane", "-t", "idle:", "-T", "other")
+        notifi(server, "pick")
+        mode = ("list-panes", "-t", "test:", "-F", "#{pane_mode}")
+        self.assertEqual(tmux(server, *mode), "")
+        tmux(server, "select-pane", "-t", "idle:", "-T", "π - project")
+        notifi(server, "pick")
+        self.assertEqual(tmux(server, *mode), "tree-mode")
+        tmux(server, "send-keys", "-K", "Enter")
+        until(lambda: client_sessions(server) == "idle")
+        self.assertEqual(marks(server), {})
 
     def test_tree_detects_idle_harness_and_reconciles_interrupts(self):
         server = self.remote
