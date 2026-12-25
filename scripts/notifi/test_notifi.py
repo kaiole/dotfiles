@@ -1324,33 +1324,93 @@ class NotifiTest(unittest.TestCase):
         until(lambda: "arps" in tmux(server, "capture-pane", "-p"))
         self.assertEqual(table(), "root")
 
-    def test_pi_tree_recognizes_idle_node_only_with_a_pi_title(self):
+    def test_pi_reload_and_replacement_in_the_picker(self):
+        pi = shutil.which("pi")
+        if not pi or not shutil.which("node"):
+            self.skipTest("needs Pi and Node.js")
         server = self.remote
-        if not shutil.which("node"):
-            self.skipTest("needs Node.js")
+        packages = CRATE.parents[1] / "pi/picosystem"
+        mock = packages / "delegate/test/fixtures/mock-provider.ts"
+        agent = ROOT / "agent"
+        (agent / "agents").mkdir(parents=True)
+        (agent / "agents/mock.md").write_text(
+            "---\nname: mock\ndescription: Offline test\ntools: read\n"
+            f"extensions: [{json.dumps(str(mock))}]\n---\nTest worker.\n"
+        )
+        # Delegate first: disposing a worker must not announce a normal stop
+        # before Notifi's own shutdown handler runs.
+        (agent / "settings.json").write_text(json.dumps({
+            "packages": [str(packages / name) for name in ("delegate", "notifi")]
+        }))
+        wrapper = BIN / "notifi"
+        wrapper.write_text(
+            '#!/bin/sh\necho "$1" >> "$NOTIFI_TEST_DIR/calls"\n'
+            f'exec "{NOTIFI}" "$@"\n'
+        )
+        wrapper.chmod(0o755)
+        self.addCleanup(wrapper.unlink)
         tmux(
-            server, "new-session", "-ds", "idle", "node", "-e",
-            "setTimeout(() => {}, 60000)",
+            server, "new-session", "-ds", "idle", "-c", str(ROOT),
+            "-x", "140", "-y", "40", pi, "--offline", "--no-session",
+            "--no-mcp", "--no-approve",
+            "--agent-dir", str(agent), "-e", str(mock), "--model", "subagent-test/mock",
         )
         self.addCleanup(tmux, server, "kill-session", "-t", "idle")
+        pane = pane_of(server, "idle:")
         attach("test", server)
-        until(
-            lambda: tmux(
-                server, "list-panes", "-t", "idle:", "-F", "#{pane_current_command}"
-            ) == "node"
-        )
-        tmux(server, "select-pane", "-t", "test:", "-T", "π - stale")
-        self.addCleanup(tmux, server, "select-pane", "-t", "test:", "-T", "")
-        tmux(server, "select-pane", "-t", "idle:", "-T", "other")
-        notifi(server, "pick")
-        mode = ("list-panes", "-t", "test:", "-F", "#{pane_mode}")
-        self.assertEqual(tmux(server, *mode), "")
-        tmux(server, "select-pane", "-t", "idle:", "-T", "π - project")
+
+        def screen():
+            return tmux(server, "capture-pane", "-pt", pane)
+
+        def command(text):
+            tmux(server, "send-keys", "-t", pane, text, "Enter")
+
+        def replace(text):
+            count = read("calls").count("register-pi")
+            # The new extension registers before the editor regains focus.
+            ready = "Reloaded keybindings" if text == "/reload" else "New session started"
+            self.assertNotIn(ready, screen())
+            command(text)
+            until(lambda: read("calls").count("register-pi") > count and ready in screen(), 10)
+
+        until(lambda: "mock" in screen() and "register-pi" in read("calls"), 10)
+        # Use a fresh chat for each case so a previous reload confirmation
+        # cannot satisfy the next wait.
+        for status in ("pending", "seen"):
+            command("hello")
+            until(lambda: marks(server).get(pane) == "pending", 10)
+            if status == "seen":
+                notifi(server, "pick", "pending")
+                tmux(server, "send-keys", "-K", "Enter")
+                until(lambda: marks(server).get(pane) == "seen")
+            before = records()
+            replace("/reload")
+            self.assertEqual(records(), before)
+            self.assertEqual(marks(server), {pane: status})
+            replace("/new")
+            self.assertEqual(records(), [])
+
+        command("IDLE_HANG")
+        until(lambda: "Mock turn settled" in screen(), 10)
+        self.assertIn("Tool said: Started", screen())
+        self.assertEqual(marks(server), {pane: "running"})
+        replace("/reload")
+        self.assertEqual(records(), [])
+        self.assertEqual(read("calls").splitlines().count("show"), 2)
+        mode = ("list-panes", "-t", "idle:", "-F", "#{pane_mode}")
         notifi(server, "pick")
         self.assertEqual(tmux(server, *mode), "tree-mode")
-        tmux(server, "send-keys", "-K", "Enter")
-        until(lambda: client_sessions(server) == "idle")
-        self.assertEqual(marks(server), {})
+        tmux(server, "send-keys", "-K", "q")
+        tmux(server, "set-option", "-p", "-t", pane, "remain-on-exit", "on")
+        command("/quit")
+        info = ("display-message", "-p", "-t", pane)
+        until(lambda: tmux(server, *info, "#{pane_dead}") == "1", 10)
+        tmux(server, "respawn-pane", "-t", pane, "node", "-e", "setTimeout(() => {}, 60000)")
+        until(lambda: tmux(server, *info, "#{pane_current_command}") == "node")
+        self.assertTrue(tmux(server, *info, "#{@notifi-pi}"))
+        tmux(server, "select-pane", "-t", pane, "-T", "π - stale")
+        notifi(server, "pick")
+        self.assertEqual(tmux(server, *mode), "")
 
     def test_tree_detects_idle_harness_and_reconciles_interrupts(self):
         server = self.remote

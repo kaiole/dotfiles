@@ -37,12 +37,14 @@ export default function (pi: ExtensionAPI) {
 		}
 	}
 
-	pi.on("session_start", (_event, ctx) => {
+	pi.on("session_start", async (_event, ctx) => {
 		for (const entry of ctx.sessionManager.getEntries()) {
 			if (entry.type !== "custom" || entry.customType !== STATE_ENTRY) continue;
 			const state = entry.data as { enabled?: unknown } | undefined;
 			if (typeof state?.enabled === "boolean") enabled = state.enabled;
 		}
+		// tmux can report Node rather than Pi before there is a stop record.
+		if (ctx.mode === "tui" && process.env.TMUX_PANE) await send(ctx, "register-pi");
 	});
 
 	watchActivity(pi, async (next, ctx, _workers, shutdownReason) => {

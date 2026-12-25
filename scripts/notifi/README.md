@@ -61,6 +61,7 @@ to it, unless you were looking at it.
 notifi show [--event EVENT] [--app NAME] [--force] [-v]
 notifi start [--app NAME] [--hook]
 notifi dismiss [--app NAME]
+notifi register-pi
 notifi pending
 notifi seen
 notifi running
@@ -240,8 +241,11 @@ The list and navigation commands reconcile records against live panes and
 read up to 64 KB of each running Claude transcript since the prompt. No
 daemon or polling. `pick` also looks for a foreground command named `pi` or
 `claude` so an idle harness without a record appears in the all view. When
-tmux reports `node`, the picker also checks for Pi's `π - ` title prefix. With
-a record, the harness name comes from `--app` even if a tool has the tty.
+tmux reports `node`, the picker checks the PID and start time saved in the
+pane option `@notifi-pi` by `notifi register-pi`, called directly by Pi at
+TUI startup and reload. A stale option or title after Pi exits doesn't
+identify the next Node program as Pi. With a record, the harness name comes
+from `--app` even if a tool has the tty.
 
 `pick` gives native `choose-tree` a filter of matching pane IDs and a
 row format, then exits. The selection callback (`notifi visit`) resolves
@@ -422,6 +426,10 @@ python3 scripts/notifi/test_notifi.py
 
 The full suite needs Linux. On macOS, run the Pi checks with
 `TMPDIR=/tmp python3 scripts/notifi/test_notifi.py -k test_pi_`.
+
+With Pi and Node installed, the reload check runs the real Pi TUI with an
+offline mock provider and a temporary agent directory. It checks pending and
+seen records, session replacement, worker cancellation and idle discovery.
 
 The tests build the crate, then run the command against disposable tmux servers
 with attached clients (needs `script`), with stubs on `PATH` for

@@ -50,12 +50,10 @@ pub struct Server {
 
 fn pane_format(browser: bool) -> String {
     // Only the tree needs to look up every foreground process.
-    let command = if browser {
-        // Node-based Pi reports "node" on macOS. Require its terminal
-        // title too: neither an arbitrary Node app nor a stale title suffices.
-        "#{?#{&&:#{==:#{pane_current_command},node},#{m:π - *,#{pane_title}}},pi,#{pane_current_command}}"
+    let (command, registration) = if browser {
+        ("#{pane_current_command}", "#{@notifi-pi}")
     } else {
-        ""
+        ("", "")
     };
     [
         "P",
@@ -64,6 +62,7 @@ fn pane_format(browser: bool) -> String {
         "#{session_id}",
         "#{window_id}",
         command,
+        registration,
         "#S:#{window_index}",
     ]
     .join("\t")
@@ -160,6 +159,29 @@ pub fn survey(socket: &str, stay: bool, browser: bool) -> Running {
     ask(socket, &[&panes[..], &clients[..]].concat(), stay)
 }
 
+/// Pi calls this directly on TUI startup. A pane can outlive its Pi, so
+/// only trust the option while the same process is alive, even after SIGKILL.
+pub fn register_pi() {
+    let Some((socket, pane)) = own() else { return };
+    let pid = unsafe { libc::getppid() };
+    if let Some(started) = run::start_time(pid) {
+        let identity = format!("{pid}:{started}");
+        start(
+            &socket,
+            &["set-option", "-p", "-t", &pane, "@notifi-pi", &identity],
+        )
+        .finish();
+    }
+}
+
+fn live_pi(identity: &str) -> bool {
+    let Some((pid, started)) = identity.split_once(':') else {
+        return false;
+    };
+    pid.parse::<i32>()
+        .is_ok_and(|pid| pid > 1 && run::start_time(pid).as_deref() == Some(started))
+}
+
 /// Has the pane say what its agent is, or with None that it has none: a
 /// tmux to wait for, where another may follow it, or to leave to itself.
 pub fn mark(socket: &str, pane: &str, label: Option<&str>) -> Running {
@@ -246,18 +268,22 @@ pub fn read(socket: &str, mut asked: Running) -> Server {
     };
     for line in listing.lines() {
         if let Some(pane) = line.strip_prefix("P\t") {
-            let fields: Vec<&str> = pane.splitn(6, '\t').collect();
+            let fields: Vec<&str> = pane.splitn(7, '\t').collect();
             // tmux answers for a dead pane too, with an empty id, session
             // and window.
-            if fields.len() == 6 && fields[..4].iter().all(|f| !f.is_empty()) {
+            if fields.len() == 7 && fields[..4].iter().all(|f| !f.is_empty()) {
                 let pane = Pane {
                     id: fields[0].into(),
                     socket: socket.into(),
                     server: fields[1].into(),
                     session_id: fields[2].into(),
                     window_id: fields[3].into(),
-                    title: fields[5].into(),
-                    command: fields[4].into(),
+                    title: fields[6].into(),
+                    command: match fields[4] {
+                        "node" if live_pi(fields[5]) => "pi",
+                        command => command,
+                    }
+                    .into(),
                 };
                 server.panes.insert(pane.id.clone(), pane);
             }

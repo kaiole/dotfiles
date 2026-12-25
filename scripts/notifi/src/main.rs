@@ -39,6 +39,7 @@ use dbus::Daemon;
 const USAGE: &str = "    notifi show [--event EVENT] [--app NAME] [--force] [-v]
     notifi start [--app NAME] [--hook]
     notifi dismiss [--app NAME]
+    notifi register-pi
     notifi pending
     notifi seen
     notifi running
@@ -48,13 +49,14 @@ const USAGE: &str = "    notifi show [--event EVENT] [--app NAME] [--force] [-v]
     notifi status";
 
 /// Each command's options; those that take an argument end in "=".
-const OPTIONS: [(&str, &[&str]); 9] = [
+const OPTIONS: [(&str, &[&str]); 10] = [
     (
         "show",
         &["-v", "--verbose", "--force", "--event=", "--app="],
     ),
     ("start", &["--app=", "--hook"]),
     ("dismiss", &["--app="]),
+    ("register-pi", &[]),
     ("pending", &[]),
     ("seen", &[]),
     ("running", &[]),
@@ -149,6 +151,7 @@ fn main() {
             print(if allowed { "allowed" } else { "blocked" });
         }
         "dismiss" => agents::dismiss(&options.app),
+        "register-pi" => tmux::register_pi(),
         "start" => show::start(&options.app, options.has("--hook")),
         "pending" | "seen" | "running" => list(command),
         "next" if options.has("--tmux") => agents::next_here(),

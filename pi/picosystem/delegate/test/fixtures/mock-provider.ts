@@ -8,6 +8,10 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
  * A first message BUSY plays a parent that keeps working while a background worker runs.
  */
 export default function (pi: ExtensionAPI) {
+  // The tmux test must not submit /reload while the parent is still streaming.
+  pi.on("agent_settled", (_event, ctx) => {
+    if (ctx.mode === "tui") ctx.ui.notify("Mock turn settled", "info");
+  });
   pi.on("session_start", (_event, ctx) => {
     if (ctx.mode !== "rpc") return;
     pi.events.on("delegate:activity", (counts) => pi.appendEntry("activity", { counts, idle: ctx.isIdle() }));
@@ -55,7 +59,7 @@ export default function (pi: ExtensionAPI) {
           toolCall = { type: "toolCall", id: `exa-${calls}`, name, arguments: calls === 0
             ? { query: "Node.js native TypeScript type stripping", objective: "Find the official Node.js TypeScript docs", numResults: 2 }
             : { urls: ["https://nodejs.org/api/typescript.html"], maxCharacters: 2000 } };
-        } else if ((busy || last === "IDLE") && calls === 0) toolCall = { type: "toolCall", id: "bg-call", name: "subagent", arguments: { agent: "mock", model: "subagent-test/mock", thinking: "off", task: busy ? "inner" : "WAIT", background: true } };
+        } else if ((busy || last === "IDLE" || last === "IDLE_HANG") && calls === 0) toolCall = { type: "toolCall", id: "bg-call", name: "subagent", arguments: { agent: "mock", model: "subagent-test/mock", thinking: "off", task: busy ? "inner" : last === "IDLE_HANG" ? "HANG" : "WAIT", background: true } };
         else if (busy && !seen && calls <= 20) toolCall = { type: "toolCall", id: `nap-${calls}`, name: "bash", arguments: { command: "sleep 0.5" } };
         else if (!busy && (last === "SLEEP" || last === "SPAWN") && !toolResult) {
           toolCall = last === "SLEEP"

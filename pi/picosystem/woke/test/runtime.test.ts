@@ -9,6 +9,7 @@ import { eventually, stubs } from "./stubs.ts";
 // No model, user configuration, system inhibitor or real notification command.
 test("Pi runtime: both adapters agree across prompts, worker delivery and reload", { skip: !process.env.PI_SDK }, async () => {
 	const { root, locks } = stubs();
+	process.env.TMUX_PANE = "%1"; // Exercise TUI registration even outside tmux.
 	const log = join(root, "calls.log");
 	writeFileSync(join(root, "notifi"), `#!/bin/sh\necho "$1 $5" >> "${log}"\n`, { mode: 0o755 });
 	const calls = () => existsSync(log) ? readFileSync(log, "utf8").trim().split("\n").map(s => s.trim()) : [];
@@ -43,5 +44,5 @@ test("Pi runtime: both adapters agree across prompts, worker delivery and reload
 		await runner.emit({ type: "session_shutdown", reason: "reload" });
 	}
 	assert.deepEqual(failures, []);
-	assert.deepEqual(calls(), ["start", "show attention", "start", "show aborted"]);
+	assert.deepEqual(calls(), ["register-pi", "start", "show attention", "start", "show aborted"]);
 });
