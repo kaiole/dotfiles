@@ -29,6 +29,7 @@ extension.
 ```ts
 subagent({ agent, task, model, thinking, name?, cwd?, background? })
 subagent_continue({ name, message, model?, thinking?, background? })
+subagent_wait({})
 subagent_cancel({ name })
 ```
 
@@ -45,6 +46,12 @@ subagent_cancel({ name })
   Keep the saved capabilities and conversation. Optional model and thinking
   overrides persist independently; omit both to keep the latest selection.
   Start a fresh worker for an independent opinion.
+- `subagent_wait`: when independent work runs out, wait for the next
+  background completion (including failure or cancellation) instead of
+  sleeping or polling. Return immediately if a result is waiting for delivery
+  or no background work remains. The tool reports status only; the normal
+  message carries the answer and usage is still recorded once. Steering
+  interrupts the wait. Esc stops waiting without cancelling the workers.
 - `subagent_cancel`: kill a background or queued worker. Esc in the parent
   already cancels synchronous ones.
 - Fan-out: several `subagent` calls in one turn run in parallel (pi's default
@@ -211,7 +218,10 @@ Use the mock provider from `delegate/test/fixtures/mock-provider.ts`.
 - Abort kills the whole process group (a worker running `sleep` in `bash`
   is gone).
 - A busy parent sees a background result between its tool calls. Cancel
-  removes a queued task.
+  removes a queued task. Waits let Pi deliver interleaved steers and worker
+  messages one at a time, even for two completions of the same worker.
+  Foreground work doesn't wake a wait. Aborting a wait leaves the worker
+  to wake the idle parent once; a session switch stops outstanding workers.
 - `subagent_continue` preserves the session and capabilities across model
   and thinking changes, also after a reload.
 - Truncation saves the full result and returns its path.

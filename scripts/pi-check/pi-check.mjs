@@ -211,7 +211,7 @@ async function main() {
     console.warn('WARN  defaults differ from openai-codex/gpt-6.3-astra at medium');
   }
   await check('hybrid tools and extensions', () => {
-    for (const name of ['read', 'bash', 'edit', 'write', 'codemode', 'pdf_inspect', 'pdf_search', 'pdf_read', 'pdf_render', 'subagent', 'subagent_cancel', 'subagent_continue']) {
+    for (const name of ['read', 'bash', 'edit', 'write', 'codemode', 'pdf_inspect', 'pdf_search', 'pdf_read', 'pdf_render', 'subagent', 'subagent_cancel', 'subagent_continue', 'subagent_wait']) {
       assert.ok(host.tools.includes(name), `missing ${name}`);
     }
   });
