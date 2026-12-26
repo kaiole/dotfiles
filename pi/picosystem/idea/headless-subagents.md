@@ -79,6 +79,9 @@ Choose access independently of the task brief and model:
 The parent supplies the responsibility and chooses an exact provider/model
 and supported thinking level. The tool description gives advice based on
 complexity, verifiability and consequences, not a fixed mapping from access.
+Distinguish gathering evidence from judging it: Luna can find every use of an
+API, Sol can trace how its callers interact, and Astra is preferred for
+decisions about the API's design.
 The tool allowlist limits operations; it is not a filesystem sandbox.
 
 Discovery at session start (also on reload): bundled `agents/`, then
@@ -146,8 +149,8 @@ A worker with `bash` can still run `pi -p` itself. Accepted.
 
 ## Queue
 
-- `subagents.concurrency` in settings, default 4. Calls past the limit wait,
-  FIFO. A spawn is never refused.
+- `subagents.concurrency` defaults to 8 per parent session. Extra calls queue
+  in submission order rather than being rejected.
 - A queued synchronous call shows "queued (n ahead)" through `onUpdate`.
 - Status line: `agents 3 running · 5 queued` while any run.
 

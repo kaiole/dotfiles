@@ -57,14 +57,17 @@ and Git inspection (status, diff, log, show), `workspace` adds editing and
 shell execution to local search, and `web` exposes only Exa search and fetch.
 Only `web` reloads `builtin:mcp` under `--no-extensions`, without project MCP
 overrides. The `subagent` description lists discovered profiles and gives
-Luna/Sol/Astra selection guidance (`picosystem/delegate/index.ts`).
+quality-first Luna/Sol/Astra guidance (`picosystem/delegate/index.ts`).
+In an open session, `/reload` refreshes this guidance but cancels running
+and queued workers. Check `/subagents` first.
 `subagent_continue` keeps the session and capabilities; optional `model`
 and `thinking` changes persist independently. Tool results and `/subagents`
 show the selection and transitions. Prefer foreground calls (parallel in
 one turn). Use `background: true` only when the parent has independent work,
 then `subagent_wait` instead of sleeping or polling. Results still arrive
 automatically. See [the design](picosystem/idea/headless-subagents.md).
-`subagents.concurrency` is 4; `subagents.inactivityTimeout` defaults to 600 seconds.
+`subagents.concurrency` is 8 per parent session; extra calls queue in order.
+`subagents.inactivityTimeout` defaults to 600 seconds.
 [Exa](https://docs.exa.ai/reference/exa-mcp) is rate-limited. If unavailable,
 the parent can retrieve public primary sources directly over HTTP.
 

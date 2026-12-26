@@ -40,6 +40,6 @@
   "hideThinkingBlock": true,
   "enableAnalytics": false,
   "subagents": {
-    "concurrency": 4
+    "concurrency": 8
   }
 }

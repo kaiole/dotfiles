@@ -78,7 +78,7 @@ function schemas(dir, settings) {
     const schema = json(join(dir, 'schemas', `${name}.schema.json`));
     if (name === 'settings') {
       schema.properties.subagents = { type: 'object', additionalProperties: false, required: ['concurrency'],
-        properties: { concurrency: { const: 4 }, inactivityTimeout: { type: 'number', exclusiveMinimum: 0 } } };
+        properties: { concurrency: { const: 8 }, inactivityTimeout: { type: 'number', exclusiveMinimum: 0 } } };
       assert.ok(data.subagents, 'missing subagents settings');
     }
     if (name === 'settings' || name === 'keybindings') schema.additionalProperties = false;

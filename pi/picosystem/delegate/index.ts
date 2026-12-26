@@ -149,7 +149,7 @@ export default function delegate(pi: ExtensionAPI) {
     if (runner?.root === root) return runner;
     if (runner) void closeRunner();
     const settings = (pi.getSettings() as Settings).subagents ?? {};
-    const concurrency = Math.max(1, Math.floor(positive(settings.concurrency, 4)));
+    const concurrency = Math.max(1, Math.floor(positive(settings.concurrency, 8)));
     runner = new Runner(root, concurrency, positive(settings.inactivityTimeout, 600) * 1000,
       (active, queued) => activity(ctx, active, queued));
     return runner;
@@ -201,10 +201,11 @@ export default function delegate(pi: ExtensionAPI) {
       promptGuidelines: ["Use codemode for programmatic batches and subagents when independent reasoning is useful. Keep delegated tasks focused."],
       description: [
         "Run a headless worker. Choose the least access needed.", profiles,
-        "Choose model and thinking independently of access. Consider the delegated task's complexity, how easily you can check the answer and the cost of a mistake. Spend more on hard-to-verify or consequential work.",
-        "openai-codex/gpt-6-luna (fast, low cost): low for mechanical tasks, medium for focused exploration.",
-        "openai-codex/gpt-6.2-sol: medium for implementation and debugging, high for research, complex fixes and independent reviews.",
-        "openai-codex/gpt-6.3-astra (most expensive): high for architecture and high-stakes reviews, xhigh for subtle correctness problems or conflicting evidence.",
+        "Choose model and thinking independently of access. Prioritize quality. Prefer Astra when a worker's judgment will drive your decision or mistakes are hard to detect.",
+        "openai-codex/gpt-6-luna: low for mechanical tasks, high for focused repository exploration, xhigh for exhaustive searches across code or documents.",
+        "openai-codex/gpt-6.2-sol: medium for routine implementation and debugging; high for tracing interactions between components, gathering sources and routine fact-checking.",
+        "openai-codex/gpt-6.3-astra: high for routine independent reviews; xhigh for substantial reviews, complex implementation, architecture, difficult reasoning, consequential research or weighing conflicting evidence. Escalate to max for exceptionally difficult problems that remain unresolved.",
+        "For an independent review, start a fresh worker without the implementer's conclusions.",
         "Give it a self-contained task; it does not see your conversation. By default the call waits and returns the worker's final answer; several calls in one turn run in parallel.",
         "Use background: true only when you have independent work to do. Results arrive between tool calls or wake you when idle. When you need a result, call subagent_wait; don't sleep, poll or redo the worker's task.",
         "A blocked worker says what it needs; answer with subagent_continue. Workers cannot spawn workers.",
