@@ -35,8 +35,32 @@ def stop(message, code):
     raise SystemExit(code)
 
 
+def use_macos_agent(env):
+    if sys.platform != "darwin" or env.get("SSH_AUTH_SOCK"):
+        return
+    # SSH and tmux can lack the GUI login's socket. launchctl getenv
+    # would query the caller's domain, not the user's GUI domain.
+    service = f"gui/{os.getuid()}/com.openssh.ssh-agent"
+    try:
+        output = subprocess.check_output(
+            ["/bin/launchctl", "print", service],
+            stderr=subprocess.DEVNULL,
+            timeout=1,
+        )
+        for line in os.fsdecode(output).splitlines():
+            key, _, value = line.strip().partition(" => ")
+            if key == "SSH_AUTH_SOCK" and os.path.isabs(value):
+                if Path(value).is_socket():
+                    env[key] = value
+                return
+    except (OSError, subprocess.SubprocessError):
+        pass  # No GUI login or agent; let Git use its normal credentials.
+
+
 def git(*args, index=None, timeout=None):
     env = os.environ.copy()
+    if args[0] in ("fetch", "push"):
+        use_macos_agent(env)
     if index:
         env["GIT_INDEX_FILE"] = str(index)
     with subprocess.Popen(

@@ -3,13 +3,56 @@
 import fcntl
 import json
 import os
+import runpy
+import socket
 import subprocess
+import sys
 import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from unittest.mock import patch
 
 COMMAND = Path(__file__).resolve().with_name("dev-sync")
+use_macos_agent = runpy.run_path(str(COMMAND))["use_macos_agent"]
+
+
+class AgentTest(unittest.TestCase):
+    @patch("subprocess.check_output")
+    def test_skip_lookup_with_forwarded_agent_or_on_linux(self, lookup):
+        forwarded = {"SSH_AUTH_SOCK": "/forwarded"}
+        with patch.object(sys, "platform", "darwin"):
+            use_macos_agent(forwarded)
+        with patch.object(sys, "platform", "linux"):
+            use_macos_agent({})
+        lookup.assert_not_called()
+        self.assertEqual(forwarded["SSH_AUTH_SOCK"], "/forwarded")
+
+    @patch("sys.platform", "darwin")
+    @patch("subprocess.check_output")
+    def test_use_gui_agent_when_missing(self, lookup):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = str(Path(tmp) / "agent")
+            lookup.return_value = f"\tSSH_AUTH_SOCK => {path}\n".encode()
+            env = {}
+            with socket.socket(socket.AF_UNIX) as agent:
+                agent.bind(path)
+                use_macos_agent(env)
+            self.assertEqual(env, {"SSH_AUTH_SOCK": path})
+        service = f"gui/{os.getuid()}/com.openssh.ssh-agent"
+        self.assertEqual(
+            lookup.call_args.args[0], ["/bin/launchctl", "print", service]
+        )
+
+    @patch("sys.platform", "darwin")
+    @patch("subprocess.check_output")
+    def test_missing_gui_agent_is_optional(self, lookup):
+        env = {}
+        lookup.return_value = b"SSH_AUTH_SOCK => /dev/null\n"
+        use_macos_agent(env)
+        lookup.side_effect = subprocess.TimeoutExpired("launchctl", 1)
+        use_macos_agent(env)
+        self.assertEqual(env, {})
 
 
 class VaultTest(unittest.TestCase):
@@ -29,6 +72,7 @@ class VaultTest(unittest.TestCase):
             "GIT_COMMITTER_NAME": "Test",
             "GIT_COMMITTER_EMAIL": "a@example.org",
             "GIT_ALLOW_PROTOCOL": "file",
+            "SSH_AUTH_SOCK": os.devnull,  # Don't query the real GUI agent.
         }
         self.git(self.root, "init", "-b", "main", str(self.a))
         (self.a / "task.md").write_text("first\nsecond\nthird\n")

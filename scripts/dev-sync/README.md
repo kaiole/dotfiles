@@ -121,6 +121,10 @@ is not a delivery receipt.
   `dev-sync` asynchronously, like the timer. `PI_OFFLINE=1` disables the Pi
   hooks' Git traffic, not the timer. A single lock in `.git` serializes
   sync and lifecycle changes across sessions.
+- On macOS, if an SSH or tmux session lacks `SSH_AUTH_SOCK`, `dev-sync`
+  looks up your GUI login's launchd SSH agent for fetch and push only.
+  It leaves an existing agent (including a forwarded one) alone. The key
+  must already be available to the agent for noninteractive use.
 - Without a reachable origin the snapshot remains local. A rejected push is
   never forced. Retry with `dev-sync`. If another edit arrived during fetch,
   the next run snapshots it before trying to apply remote changes again.
