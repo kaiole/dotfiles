@@ -1,6 +1,6 @@
-//! Desktop notifications for coding agents in tmux, on Hyprland with dunst.
+//! Desktop notifications for coding agents in tmux, on macOS and Hyprland.
 //!
-//! `show` notifies for the agent in this tmux pane and returns at once; a
+//! `show` notifies for the agent in this tmux pane. On Hyprland a
 //! detached waiter stays until the notification closes and runs its Focus
 //! action. An agent whose notification is closed without that stays pending,
 //! and one that was gone to, or that stopped in view, stays seen: `pending`
@@ -10,7 +10,7 @@
 //! it runs. `dismiss` forgets the agent from any later process. `start`
 //! says that the agent is at work again, and `running` lists those.
 //!
-//! Where there is no desktop to notify, an agent in tmux is recorded the
+//! On macOS (banners only) or without a desktop, an agent is recorded the
 //! same and tmux shows it: `pick` opens a native tree, `next --tmux`
 //! goes to them, and each pane says its agent's state in an option. See
 //! README.md.
@@ -179,7 +179,12 @@ fn main() {
                 print(&outcome);
             }
             if outcome.starts_with("failed") {
-                die(format!("notifi: notify-send {outcome}"));
+                let sender = if cfg!(target_os = "macos") {
+                    "osascript"
+                } else {
+                    "notify-send"
+                };
+                die(format!("notifi: {sender} {outcome}"));
             }
         }
     }

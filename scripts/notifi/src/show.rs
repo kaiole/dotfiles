@@ -1,6 +1,5 @@
 //! What an agent says of itself. `show`: it stopped, with the notification
-//! and the waiter that stays behind with it, or without one where there is
-//! no desktop to notify. `start`: it is at work.
+//! and on Hyprland the waiter that stays behind with it. `start`: it is at work.
 
 use std::env;
 use std::fs;
@@ -25,8 +24,7 @@ const SSH_VARIABLES: [&str; 3] = ["SSH_CONNECTION", "SSH_TTY", "SSH_CLIENT"];
 /// A tmux server can be told with `set-option -s @notifi-desktop on|off`;
 /// by default (`auto`) it may unless it was started over SSH. The server's
 /// global environment is checked rather than the agent's, which can keep
-/// stale SSH variables after a reattach. Only Linux has the desktop that
-/// this notifies: elsewhere none may.
+/// stale SSH variables after a reattach.
 pub enum Desktop {
     Known(bool),
     /// tmux was asked for the option and for its environment.
@@ -35,7 +33,7 @@ pub enum Desktop {
 
 impl Desktop {
     pub fn ask() -> Desktop {
-        if !cfg!(target_os = "linux") {
+        if !cfg!(any(target_os = "linux", target_os = "macos")) {
             return Desktop::Known(false);
         }
         let set = |name: &&str| env::var_os(name).is_some_and(|value| !value.is_empty());
@@ -122,6 +120,21 @@ pub fn start(app: &str, hook: bool) {
     }
 }
 
+/// Notification Center owns the banner after submission. Pass titles as
+/// data, not AppleScript source. DefaultSoundName is AppKit's default sound.
+fn macos_notification(title: &str, body: &str) -> String {
+    const SCRIPT: &str = r#"on run argv
+    display notification (item 2 of argv) with title (item 1 of argv) sound name "DefaultSoundName"
+end run"#;
+    let mut command = Command::new("osascript");
+    command.args(["-e", SCRIPT, "--", title, body]);
+    if run::start(&mut command).finish().is_some() {
+        "sent".into()
+    } else {
+        "failed: could not submit notification".into()
+    }
+}
+
 /// Records that the agent in this pane stopped, and shows a notification;
 /// returns `sent` or why it was not sent.
 pub fn show(app: &str, event: &'static Event, force: bool) -> String {
@@ -141,19 +154,6 @@ pub fn show(app: &str, event: &'static Event, force: bool) -> String {
         return "blocked".into();
     }
     let path = state::path(app);
-    let mut command = Command::new("notify-send");
-    command
-        .arg(format!("--app-name={app}"))
-        .arg(format!("--urgency={}", event.urgency))
-        .arg(format!("--expire-time={}", event.expire_ms))
-        .args(["--print-id", "--wait"])
-        .args(pane.map(|_| "--action=focus=Focus"))
-        .args(["--", pane.map_or(app, |pane| &pane.title), event.body])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    run::detach(&mut command);
-
     let lock = state::lock();
     let mut daemon = Daemon::default();
     // Whatever the agent was waiting with is stale: it has moved on, or the
@@ -167,21 +167,28 @@ pub fn show(app: &str, event: &'static Event, force: bool) -> String {
         state.insert("pane".into(), pane.id.as_str().into());
         state.insert("server".into(), pane.server.as_str().into());
     }
-    if let Some((pane, server)) = &own
-        && !desktop
-    {
-        // No desktop to notify, so the record is all: tmux shows it, by
-        // the pane's option. In view is what tmux knows of that, a client
-        // with focus on the pane's window, and whatever the event, since
-        // there is no notification to show in spite of it. One that would
-        // expire is seen as it is there.
-        let visible = !force && tmux::visible(pane, &server.clients);
-        if visible || event.expire_ms != 0 {
-            state.insert("seen".into(), now.into());
+    if !desktop || cfg!(target_os = "macos") {
+        // No Focus action or waiter. tmux alone knows what is in view,
+        // and its record must survive even if the banner fails.
+        let visible = !force
+            && own
+                .as_ref()
+                .is_some_and(|(pane, server)| tmux::visible(pane, &server.clients));
+        if pane.is_some() {
+            if visible || event.expire_ms != 0 {
+                state.insert("seen".into(), now.into());
+            }
+            state::write(&path, &state);
+            state::publish_by(asked, &state, false);
         }
-        state::write(&path, &state);
-        state::publish_by(asked, &state, false);
-        return if visible { "visible" } else { "kept" }.into();
+        drop(lock);
+        if visible && (!desktop || event.focus_aware) {
+            return "visible".into();
+        }
+        if !desktop || event.name == "aborted" {
+            return if pane.is_some() { "kept" } else { "skipped" }.into();
+        }
+        return macos_notification(pane.map_or(app, |pane| &pane.title), event.body);
     }
     if let Some((pane, server)) = &own
         && event.focus_aware
@@ -202,6 +209,18 @@ pub fn show(app: &str, event: &'static Event, force: bool) -> String {
     };
     // notify-send --wait lives exactly as long as the notification. It
     // prints the id at once and the chosen action, if any, at the end.
+    let mut command = Command::new("notify-send");
+    command
+        .arg(format!("--app-name={app}"))
+        .arg(format!("--urgency={}", event.urgency))
+        .arg(format!("--expire-time={}", event.expire_ms))
+        .args(["--print-id", "--wait"])
+        .args(pane.map(|_| "--action=focus=Focus"))
+        .args(["--", pane.map_or(app, |pane| &pane.title), event.body])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    run::detach(&mut command);
     let mut sender = match command.spawn() {
         Ok(sender) => sender,
         Err(error) => return failed(asked, &error.to_string()),

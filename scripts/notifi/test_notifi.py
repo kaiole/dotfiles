@@ -26,7 +26,11 @@ from typing import NamedTuple
 
 CRATE = Path(__file__).resolve().parent
 NOTIFI = CRATE / "target" / "release" / "notifi"
-ROOT = Path(tempfile.mkdtemp(prefix="notifi-test-"))
+MACOS = sys.platform == "darwin"
+linux_only = unittest.skipUnless(sys.platform == "linux", "requires Hyprland backend")
+macos_only = unittest.skipUnless(MACOS, "requires macOS backend")
+# The default macOS temp directory can overflow a Unix socket path.
+ROOT = Path(tempfile.mkdtemp(prefix="notifi-test-", dir="/tmp" if MACOS else None))
 BIN, LOGS, STATE = ROOT / "bin", ROOT / "logs", ROOT / "run" / "notifi"
 # Where notifi looks for Hyprland instances: one directory each.
 HYPR = ROOT / "run" / "hypr"
@@ -39,6 +43,11 @@ echo >> "$NOTIFI_TEST_DIR/notify-send.log"
 echo 7
 if [ -n "$NOTIFI_TEST_ACTION" ]; then echo "$NOTIFI_TEST_ACTION"; exit 0; fi
 exec sleep 30
+""",
+    "osascript": r"""
+printf '%s\037' "$@" >> "$NOTIFI_TEST_DIR/osascript.log"
+printf '\036' >> "$NOTIFI_TEST_DIR/osascript.log"
+exit "${NOTIFI_TEST_EXIT:-0}"
 """,
     "ghostty": r"""
 {
@@ -117,7 +126,11 @@ def start_server(name: str, ssh_started: bool = False) -> Server:
 
 
 def notifi(
-    server: Server | None, *args: str, stdin: str = "", **extra: str
+    server: Server | None,
+    *args: str,
+    stdin: str = "",
+    expected_exit: int = 0,
+    **extra: str,
 ) -> str:
     """Runs notifi as an agent in the server's first pane would.
 
@@ -138,8 +151,8 @@ def notifi(
         text=True,
         timeout=10,
     )
-    assert done.returncode == 0, done.stderr
-    return done.stdout.strip()
+    assert done.returncode == expected_exit, done.stderr
+    return (done.stderr if expected_exit else done.stdout).strip()
 
 
 def until(condition, timeout: float = 3) -> None:
@@ -162,7 +175,7 @@ def attach(
     command = f"exec tmux -S '{server.socket}' attach-session -t {session}"
     script = (
         ["script", "-q", "/dev/null", "/bin/sh", "-c", command]
-        if sys.platform == "darwin"
+        if MACOS
         else ["script", "-qfc", command, "/dev/null"]
     )
     client = subprocess.Popen(
@@ -362,7 +375,11 @@ def read(name: str) -> str:
 
 
 def deliveries() -> list[list[str]]:
-    lines = filter(None, read("notify-send.log").split("\n"))
+    if MACOS:
+        # AppleScript itself spans lines.
+        lines = filter(None, read("osascript.log").split("\x1e"))
+    else:
+        lines = filter(None, read("notify-send.log").split("\n"))
     return [line.split("\x1f")[:-1] for line in lines]
 
 
@@ -498,6 +515,7 @@ class NotifiTest(unittest.TestCase):
         daemon.update(owner=None, displayed=0)
         bus_log.clear()
 
+    @linux_only
     def test_local_server_allows_delivery_despite_stale_ssh_variables(self):
         outcome = notifi(
             self.local,
@@ -513,6 +531,74 @@ class NotifiTest(unittest.TestCase):
                 + ["--", "test:0", "Task Finished"]
             ],
         )
+
+    @macos_only
+    def test_macos_banners_leave_agents_available_in_tmux(self):
+        for event, body in (
+            ("finished", "Task Finished"),
+            ("attention", "Needs Input"),
+            ("error", "Task Failed"),
+        ):
+            notifi(self.local, "start", "--app", "pi")
+            outcome = notifi(
+                self.local, "show", "--app", "pi", "--event", event, "-v",
+                SSH_CONNECTION="stale from an old attach",
+            )
+            self.assertEqual(outcome, "sent")
+            self.assertEqual(deliveries()[-1][-3:], ["--", "test:0", body])
+            self.assertEqual(showing(), [])
+            self.assertEqual(notifi(None, "pending"), f"test:0\t{body}\tpending")
+        self.assertEqual(len(deliveries()), 3)
+        attach("other")
+        notifi(self.local, "next", "--tmux", TMUX=self.key("other"))
+        self.assertEqual(client_sessions(), "test")
+        self.assertEqual(notifi(None, "seen"), "test:0\tTask Failed")
+        notifi(self.local, "dismiss")
+        self.assertEqual(records(), [])
+
+    @macos_only
+    def test_macos_suppresses_visible_stops_and_manual_interruptions(self):
+        attach("test")
+        for event in ("finished", "attention"):
+            outcome = notifi(self.local, "show", "--event", event, "-v")
+            self.assertEqual(outcome, "visible")
+            self.assertEqual(marks(self.local), {self.local.pane_id: "seen"})
+        self.assertEqual(deliveries(), [])
+        notifi(self.local, "show", "--event", "error")
+        notifi(self.local, "show", "--force")
+        blur(self.local)
+        notifi(self.local, "show", "--event", "attention")
+        self.assertEqual(marks(self.local), {self.local.pane_id: "pending"})
+        notifi(self.local, "show", "--event", "aborted")
+        self.assertEqual(notifi(None, "seen"), "test:0\tTask Aborted")
+        self.assertEqual(
+            [args[-1] for args in deliveries()],
+            ["Task Failed", "Task Finished", "Needs Input"],
+        )
+
+    @macos_only
+    def test_macos_plain_notification_passes_title_as_data(self):
+        title = '-e "quoted" π'
+        notifi(None, "show", "--app", title)
+        notifi(None, "show", "--event", "aborted")
+        notifi(None, "show", SSH_TTY="/dev/ttys001")
+        (args,) = deliveries()
+        self.assertEqual(args[-3:], ["--", title, "Task Finished"])
+        self.assertNotIn(title, args[1])
+        self.assertIn('sound name "DefaultSoundName"', args[1])
+        # Compile the actual script without posting to Notification Center.
+        subprocess.run(
+            ["osacompile", "-o", ROOT / "notification.scpt", *args[:-3]],
+            check=True,
+        )
+        self.assertEqual(records(), [])
+
+    @macos_only
+    def test_macos_failed_submission_keeps_the_waiting_agent(self):
+        error = notifi(self.local, "show", expected_exit=1, NOTIFI_TEST_EXIT="1")
+        self.assertIn("osascript failed", error)
+        self.assertEqual(notifi(None, "pending"), "test:0\tTask Finished\tpending")
+        self.assertEqual(marks(self.local), {self.local.pane_id: "pending"})
 
     def test_ssh_started_server_keeps_the_agent_without_a_notification(self):
         pane = self.remote.pane_id
@@ -565,6 +651,7 @@ class NotifiTest(unittest.TestCase):
         notifi(self.remote, "show", "--event", "error")
         self.assertEqual(len(deliveries()), 1)
 
+    @linux_only
     def test_outside_tmux_is_a_plain_notification_and_none_over_ssh(self):
         notifi(None, "show", "--app", "claude", "--event", "error")
         self.assertEqual(
@@ -579,6 +666,7 @@ class NotifiTest(unittest.TestCase):
         notifi(None, "dismiss", "--app", "claude")
         self.assertEqual(showing(), [])
 
+    @linux_only
     def test_each_event_has_its_own_text_urgency_and_expiry(self):
         notifi(self.local, "show", "--event", "aborted")
         notifi(self.local, "show", "--event=attention")
@@ -592,6 +680,7 @@ class NotifiTest(unittest.TestCase):
         )
         self.assertEqual(attention[-1], "Needs Input")
 
+    @linux_only
     def test_focus_aware_events_are_skipped_while_the_window_is_on_screen(self):
         hyprland(attach("test"))
         for event, body in (
@@ -612,6 +701,7 @@ class NotifiTest(unittest.TestCase):
         notifi(self.local, "show")
         self.assertEqual(len(deliveries()), 3)
 
+    @linux_only
     def test_a_notification_is_replaced_and_closed_once_the_window_is_seen(
         self,
     ):
@@ -630,6 +720,7 @@ class NotifiTest(unittest.TestCase):
         self.assertFalse(alive(second))
         self.assertEqual(len(bus_calls("CloseNotification")), 2)
 
+    @linux_only
     def test_focus_after_a_hyprland_restart_reuses_the_live_window(self):
         hyprland(attach("other"))
         notifi(
@@ -646,6 +737,7 @@ class NotifiTest(unittest.TestCase):
         until(lambda: client_sessions() == "test")
         self.assertFalse((LOGS / "ghostty.log").exists())
 
+    @linux_only
     def test_focus_opens_ghostty_when_no_window_hosts_a_client(self):
         tmux(self.local, "new-window", "-d", "-t", "test:", "/bin/sh")
         tmux(self.local, "select-window", "-t", "test:1")
@@ -671,6 +763,7 @@ class NotifiTest(unittest.TestCase):
         until(lambda: tmux(self.local, *window) == self.local.window_id)
         tmux(self.local, "kill-window", "-t", "test:1")
 
+    @linux_only
     def test_dismiss_closes_it_unless_the_daemon_that_issued_it_is_gone(self):
         daemon["owner"] = ":1.5"
         notifi(self.local, "show")
@@ -690,6 +783,7 @@ class NotifiTest(unittest.TestCase):
         self.assertFalse(alive(pid))
         self.assertEqual(len(bus_calls("CloseNotification")), 1)
 
+    @linux_only
     def test_closing_the_notification_leaves_the_agent_pending(self):
         notifi(self.local, "show", "--event", "attention")
         self.assertEqual(notifi(None, "pending"), "")
@@ -704,6 +798,7 @@ class NotifiTest(unittest.TestCase):
         self.assertEqual(notifi(None, "pending"), "")
         self.assertEqual(bus_calls("CloseNotification"), [])
 
+    @linux_only
     def test_a_new_notification_ends_the_pending_state(self):
         notifi(self.local, "show")
         close_notifications()
@@ -719,6 +814,7 @@ class NotifiTest(unittest.TestCase):
         self.assertEqual(notifi(self.local, "show", "-v"), "visible")
         self.assertEqual(notifi(None, "pending"), "test:0\tTask Finished\tseen")
 
+    @linux_only
     def test_a_notification_that_expires_leaves_the_agent_seen(self):
         notifi(self.local, "show", "--event", "aborted")
         # Outside tmux there is no pane to go back to: nothing is kept.
@@ -728,6 +824,7 @@ class NotifiTest(unittest.TestCase):
         self.assertEqual(notifi(None, "pending"), "test:0\tTask Aborted\tseen")
         self.assertEqual(len(records()), 1)
 
+    @linux_only
     def test_closing_it_with_the_pane_on_screen_leaves_the_agent_seen(self):
         notifi(self.local, "show", "--event", "error")
         hyprland(attach("test"))  # the user went to look
@@ -738,6 +835,7 @@ class NotifiTest(unittest.TestCase):
         notifi(self.local, "dismiss")
         self.assertEqual(records(), [])
 
+    @linux_only
     def test_next_goes_to_the_pending_agents_then_round_the_seen_ones(self):
         other = pane_of(self.local, "other:")
         notifi(self.local, "show", "--event", "error", TMUX_PANE=other)
@@ -782,6 +880,7 @@ class NotifiTest(unittest.TestCase):
         notifi(self.local, "dismiss", TMUX_PANE=other)
         self.assertEqual(notifi(None, "pending"), "test:0\tTask Finished\tseen")
 
+    @linux_only
     def test_next_can_take_only_pending_or_only_seen_agents(self):
         notifi(self.local, "show", TMUX_PANE=pane_of(self.local, "other:"))
         notifi(self.local, "show")
@@ -795,6 +894,7 @@ class NotifiTest(unittest.TestCase):
         self.assertEqual(notifi(None, "next", "--seen"), "other:0")
         self.assertEqual(notifi(None, "next", "--seen"), "test:0")
 
+    @linux_only
     def test_go_runs_the_action_on_screen_or_else_goes_to_the_next(self):
         notifi(self.local, "show")
         close_notifications()
@@ -819,6 +919,7 @@ class NotifiTest(unittest.TestCase):
         self.assertEqual(out, "test:0")
         self.assertEqual(notifi(None, "seen"), "test:0\tTask Finished")
 
+    @linux_only
     def test_the_focus_action_leaves_the_agent_seen(self):
         hyprland(attach("other"))
         notifi(self.local, "show", NOTIFI_TEST_ACTION="focus")
@@ -832,6 +933,7 @@ class NotifiTest(unittest.TestCase):
         )
         until(lambda: notifi(None, "pending") == "test:0\tTask Aborted\tseen")
 
+    @linux_only
     def test_an_agent_that_starts_is_running_until_it_stops(self):
         notifi(self.local, "show", "--event", "attention")
         (pid,) = showing()
@@ -869,6 +971,7 @@ class NotifiTest(unittest.TestCase):
         self.assertEqual(records(), [])
         self.assertEqual(notifi(None, "running"), "")
 
+    @linux_only
     def test_next_running_goes_round_the_agents_at_work(self):
         hyprland(attach("test"))
         self.assertEqual(notifi(None, "next", "--running"), "")
@@ -1040,6 +1143,7 @@ class NotifiTest(unittest.TestCase):
         self.assertEqual(notifi(None, "pending"), "")
         self.assertEqual(records(), [])
 
+    @linux_only
     def test_a_notification_lost_with_its_daemon_is_pending(self):
         daemon["owner"] = ":1.5"
         notifi(self.local, "show")
@@ -1056,6 +1160,7 @@ class NotifiTest(unittest.TestCase):
         self.assertEqual(bus_calls("CloseNotification"), [])
         self.assertEqual(notifi(None, "seen"), "test:0\tTask Finished")
 
+    @linux_only
     def test_each_pane_says_what_its_agent_is(self):
         pane = self.local.pane_id
         notifi(self.local, "start")
@@ -1152,6 +1257,7 @@ class NotifiTest(unittest.TestCase):
             notifi(None, "pending"), "test:0\tTask Failed\tpending"
         )
 
+    @linux_only
     def test_next_in_tmux_takes_an_agent_from_its_notification(self):
         notifi(self.local, "show")
         (sender,) = showing()
@@ -1415,8 +1521,11 @@ class NotifiTest(unittest.TestCase):
     def test_tree_detects_idle_harness_and_reconciles_interrupts(self):
         server = self.remote
         idle = BIN / "pi"
-        idle.symlink_to(shutil.which("sleep"))
-        tmux(server, "new-session", "-ds", "idle", str(idle), "60")
+        # macOS reports the target of a symlink to sleep. Copy our own
+        # binary as pi and let it wait for hook input on the empty pty.
+        shutil.copy(NOTIFI, idle)
+        self.addCleanup(idle.unlink)
+        tmux(server, "new-session", "-ds", "idle", str(idle), "start", "--hook")
         self.addCleanup(tmux, server, "kill-session", "-t", "idle")
         attach("test", server)
         until(

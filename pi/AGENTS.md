@@ -45,7 +45,7 @@ Both Pi and Claude append arguments when there is no placeholder. Keep
 | `browse/` | `ctrl+b` for Vim-style transcript navigation and copying. Fullscreen TUI private dependencies live in `viewport.ts`. |
 | `footer/` | Project, model, reasoning, context, `⸸` for ephemeral sessions and extension statuses. `usage.ts` reads Codex limits from responses; the dashboard fallback uses stored OAuth, never waits on a turn and is disabled with `PI_OFFLINE=1`. |
 | `delegate/` | Headless workers. `/subagents` lists tasks, `/subagents cancel <name>` stops one. Profiles in `agents/`, task dirs in `~/.pi/agent/subagents/`. |
-| `notifi/` | Running, attention, completion and failure via `notifi` (tmux on both platforms, desktop on Hyprland). See `../scripts/notifi/README.md`. |
+| `notifi/` | Running, attention, completion and failure via `notifi` (tmux on both platforms, native macOS banners, dunst on Hyprland). See `../scripts/notifi/README.md`. |
 | `woke/` | Inhibits idle sleep while work remains (Linux logind or macOS caffeinate); `/woke` reports status. |
 | `dev-memory/` | Gives the `dev-memory` skill a private `~/mem/dev` workspace and an effort-name index. Refreshes it at the first model request and syncs at settlement. Adds local `@` idea completion in the editor. |
 

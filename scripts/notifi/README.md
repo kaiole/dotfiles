@@ -1,10 +1,27 @@
 # notifi
 
-Desktop notifications for coding agents running in tmux, on Hyprland with
-dunst and Ghostty, and the same agents listed in tmux itself, wherever tmux
-runs. An agent calls `notifi show` when it finishes or needs you, `notifi
-start` when it goes to work on your answer, and `notifi dismiss` when it
-exits. pi and Claude Code both use it.
+Desktop notifications for pi and Claude Code on macOS and Hyprland, and an
+agent list in tmux itself. An agent calls `notifi show` when it finishes or
+needs you, `notifi start` when it goes to work on your answer, and
+`notifi dismiss` when it exits.
+
+### On macOS
+
+A native notification names the tmux session and window (for example,
+`work:2`) and says **Task Finished**, **Needs Input** or **Task Failed**.
+Failures always notify; the first two stay quiet when a focused tmux client
+is showing that window. Manual interruptions are silent and count as seen.
+Use **prefix y** to go to a waiting agent or **prefix g** to pick one.
+Banners have no Focus action. Notification Center manages them, so starting
+another turn or visiting the agent doesn't clear a delivered banner.
+
+Try `/notifi test` in pi. Allow notifications for Script Editor if prompted.
+`sent` means the built-in `osascript` accepted the request, not that you saw
+it. Check System Settings → Notifications and Focus if you don't see a banner
+or hear the requested default sound. If `notifi status` says `blocked`,
+check the SSH rule under [Behavior](#behavior).
+
+### On Hyprland
 
 - **Super+N** closes the notification (`dunstctl close`) and leaves its agent
   **pending** until you go to it.
@@ -51,9 +68,8 @@ The bindings in `tmux/agents.conf` use one-key tables on the invoking client.
 Ordinary trees and shells keep their own keys. In the picker's search, filter
 and command prompts the letters are text; Enter accepts and Escape cancels.
 
-Without a desktop to notify, which is a tmux server started over SSH and any
-macOS, there is no notification: an agent that stops is pending until you go
-to it, unless you were looking at it.
+Without a desktop to notify (for example, a server started over SSH), an
+agent that stops is pending until you go to it, unless you were looking at it.
 
 ## Commands
 
@@ -76,11 +92,12 @@ returns at once. It prints nothing unless `-v`, which prints the outcome:
 
 | Outcome | Meaning |
 | --- | --- |
-| `sent` | The notification is up |
+| `sent` | Notification submitted |
 | `visible` | No notification: the agent's tmux window is on screen, so it is seen at once |
-| `kept` | No notification: this tmux server has no desktop to notify, so the agent is on record for tmux to show |
+| `kept` | Recorded in tmux without notifying (no desktop or a macOS interruption) |
 | `blocked` | Skipped: outside tmux, with no desktop to notify |
-| `failed: <why>` | `notify-send` failed; also on stderr, exit status 1 |
+| `skipped` | Silent interruption outside tmux on macOS |
+| `failed: <why>` | `notify-send` or `osascript` failed; also on stderr, exit status 1 |
 
 `start` says that this pane's agent is at work: it ends what the agent was
 waiting with, as `dismiss` does, and records it as running until its next
@@ -89,7 +106,7 @@ standard input: a prompt (`UserPromptSubmit`) starts the agent, and any
 other hook only an agent that stopped and went on, so one that is running
 already, or one with no record, is left as it is.
 
-`dismiss` forgets this pane's agent: it closes its notification, or ends its
+`dismiss` forgets this pane's agent: it closes a dunst notification or ends its
 pending, seen or running state, and does nothing if the pane has none of them.
 It is for lifecycle hooks, not a picker action. `status` prints `allowed`
 or `blocked`. `--app` is the notification's
@@ -110,8 +127,8 @@ notification on screen it runs the action of the top one, as
 `dunstctl action` does, whether or not it is an agent's; with none it is
 `next`. `running` prints one line per agent at work,
 `<title><TAB><how long>` (`<1m`, `12m`, `1h05m`), longest first.
-`pending`, `seen`, `running`, `next` and `go` run from
-anywhere, not only from a pane.
+`pending`, `seen` and `running` run from anywhere, not only from a pane.
+Desktop navigation (`go` and `next` without `--tmux`) needs Hyprland.
 
 `next --tmux` and `pick` are for a tmux key bind, whose `$TMUX` names the
 server and the session of the client the key was pressed in. They take only
@@ -126,6 +143,9 @@ this".
 
 ## Events
 
+Urgency, expiry and skipping in this table are for Hyprland. For macOS see
+[On macOS](#on-macos).
+
 | Event | Text | Urgency | Expires | Skipped while on screen |
 | --- | --- | --- | --- | --- |
 | `finished` (default) | Task Finished | normal | never | yes |
@@ -138,7 +158,7 @@ The title is `<session>:<window index>`. The table is `EVENTS` in
 
 ## Behavior
 
-- **One notification per pane.** `show` first closes whatever that pane
+- **One notification per pane on Hyprland.** `show` first closes whatever that pane
   already has up, even when it then skips because the window is on screen.
 - **Every stop is kept.** An agent in a tmux pane that called `show` is on
   record, pending or seen, until its next prompt, stop or exit. An agent
@@ -167,7 +187,7 @@ The title is `<session>:<window index>`. The table is `EVENTS` in
 - **A pane that died** without a `dismiss` (the agent was killed outright) is
   dropped the next time its server's records are read. So is a record from
   an earlier tmux server on the same socket, whose pane ids may be reused.
-- **On screen** means a tmux client is showing the pane's window, and that
+- **On screen on Hyprland** means a tmux client is showing the pane's window, and that
   client runs in a Hyprland window on a workspace some monitor is showing
   (special workspaces count). Clients are matched to Hyprland windows by
   process ancestry. `--force` skips this check.
@@ -189,13 +209,11 @@ The title is `<session>:<window index>`. The table is `EVENTS` in
   ```sh
   tmux set-option -s @notifi-desktop on    # or off, or auto (default)
   ```
-- **Without a desktop** (such a server, `off`, or a build that is not for
-  Linux) an agent in tmux is recorded as everywhere else, with no
-  notification: `show` leaves it pending, or seen if it stopped in view or
-  with an event that expires (`aborted`). In view is what tmux knows of it:
-  an attached client whose terminal has focus is showing the pane's window.
-  That holds for every event, `error` too, since there is no notification
-  to show in spite of it; `--force` skips the check. tmux learns of focus
+- **On macOS or without a desktop**, `show` records the agent as pending,
+  or seen if it stopped in view or was interrupted (`aborted`). In view
+  means an attached client whose terminal has focus is showing the pane's
+  window. `--force` skips that check, not the SSH rule or the suppression
+  of macOS interruptions. tmux learns of focus
   from the terminal (`focus-events on`, and a terminal that reports it):
   one that doesn't counts as focused for as long as it is attached.
 - **In tmux's own view** an agent belongs to the server it runs in. The
@@ -204,7 +222,11 @@ The title is `<session>:<window index>`. The table is `EVENTS` in
 
 ## How it works
 
-`show` starts `notify-send --print-id --wait --action=focus=Focus`, which
+On macOS, `show` writes the tmux record without a `toast` and releases the
+lock before asking `osascript` to display a notification. Even if that fails,
+the agent is still available in tmux. There is no waiter.
+
+On Hyprland, `show` starts `notify-send --print-id --wait --action=focus=Focus`, which
 lives exactly as long as the notification, and writes a record to
 `$XDG_RUNTIME_DIR/notifi/<socket + pane id>.json`: the event, the time, the
 harness (`app`, from `--app`), the pane (socket, pane id, tmux server pid) and the notification (`toast`: id,
@@ -405,18 +427,14 @@ To build, cargo (Rust 1.98 here); `scripts/install` builds it and links
 `target/release/notifi`, on Linux and macOS. On Linux it also takes glibc's
 static library, which Arch's `glibc` has.
 
-For the desktop, Linux only: `notify-send` (libnotify), `tmux` (3.8 here),
+For the Linux desktop: `notify-send` (libnotify), `tmux` (3.8 here),
 `ghostty`, Hyprland, and a notification daemon that supports actions. `go`
 asks dunst what is on screen (the interface `dunstctl` uses); with another
 daemon it is `next`.
 
-The tree uses tmux 3.8's `run-shell` arguments and pane options. The macOS
-build is the tmux part only: `show` answers `kept` or `visible` and never
-notifies, and `go` and `next` without `--tmux` have no
-Hyprland to work with. It compiles for `aarch64-apple-darwin`
-(`cargo check --target aarch64-apple-darwin`). The pi adapter was checked
-on macOS with tmux 3.8 (running, pending, interruption and cleanup). Without `$XDG_RUNTIME_DIR`, as there, the records are in
-`/tmp/notifi-<uid>/notifi/`.
+The tree uses tmux 3.8's `run-shell` arguments and pane options. macOS
+notifications need no extra software. Without `$XDG_RUNTIME_DIR`, as on
+macOS, the records are in `/tmp/notifi-<uid>/notifi/`.
 
 ## Tests
 
@@ -424,8 +442,8 @@ on macOS with tmux 3.8 (running, pending, interruption and cleanup). Without `$X
 python3 scripts/notifi/test_notifi.py
 ```
 
-The full suite needs Linux. On macOS, run the Pi checks with
-`TMPDIR=/tmp python3 scripts/notifi/test_notifi.py -k test_pi_`.
+The same command runs the shared tests and the current platform's desktop
+checks on Linux and macOS.
 
 With Pi and Node installed, the reload check runs the real Pi TUI with an
 offline mock provider and a temporary agent directory. It checks pending and
@@ -433,7 +451,7 @@ seen records, session replacement, worker cancellation and idle discovery.
 
 The tests build the crate, then run the command against disposable tmux servers
 with attached clients (needs `script`), with stubs on `PATH` for
-`notify-send` and `ghostty`, and Hyprland and the session bus as sockets
+`osascript`, `notify-send` and `ghostty`, and Hyprland and the session bus as sockets
 answered from the test. Nothing reaches the desktop. The tests exercise
 the native tree on the SSH-started server through an attached client
 with `send-keys`, using the real bindings and icon format. The pi
