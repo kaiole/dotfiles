@@ -58,7 +58,7 @@ are live after a reload.
   the Obsidian rule; change all three together.
 - **Colors** come from the theme (`../theme/AGENTS.md`). Never hard-code one,
   and never edit `hyprlock-colors.conf`; it is generated.
-- **Hyprcast** paths point at a dev build in `~/personal/hyprcast`
+- **Hyprcast** paths point at a dev build in `~/personal/vibes/hyprcast`
   (`autostart.lua`, Super+D/V); replace them when it's installed.
 
 ## Verify

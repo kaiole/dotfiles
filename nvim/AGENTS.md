@@ -79,7 +79,7 @@ These are entry points; read the owning file for exact modes and overrides.
 | C/C++ header/source navigation | `lua/config/cpp.lua`: buffer-local `<leader>hd` switch, `<leader>hs` split/reuse window; clangd lookup → adjacent `.cpp`/`.hpp` fallback → editable creation path with file completion; missing parent directories require confirmation; new sources are empty, headers get `#pragma once` |
 | Undo history | `lua/plugins/undotree.lua`: `<leader>u` toggles mbbill/undotree (tree plus diff panel; `g:undotree_*` options); persistence configured in `lua/config/set.lua` |
 | Session launcher | `lua/config/sessionizer.lua` (set up from `map.lua`): `<C-f>` → `~/.local/bin/tmux-sessionizer`; in ROS distrobox panes (`$ROS_TMUX_STATE`) it instead reports normal mode so host tmux opens the picker; source in `~/dotfiles/scripts/tmux-sessionizer/` (`ROS.md`) |
-| Command center | `lua/plugins/command_center.lua` → local plugin `~/personal/command-center` (owns its behavior); skipped if missing |
+| Command center | `lua/plugins/command_center.lua` → local plugin `~/personal/vibes/command-center` (owns its behavior); skipped if missing |
 
 Obsidian vault support (`~/vault`) is the markdown-oxide language server,
 configured in `lua/plugins/lsp.lua`: wiki-link/heading/block completion,

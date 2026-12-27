@@ -1,4 +1,4 @@
-local path = vim.fn.expand("~/personal/command-center")
+local path = vim.fn.expand("~/personal/vibes/command-center")
 
 -- Local plugin outside the dotfiles; skip it where ~/personal isn't checked out.
 if vim.fn.isdirectory(path) == 0 then

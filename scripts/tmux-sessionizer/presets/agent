@@ -1,3 +1,3 @@
-tmux new-window -t "$TS_SESSION:" -c "$TS_PATH" -n vim 'nvim; exec $SHELL'
-tmux new-window -t "$TS_SESSION:" -c "$TS_PATH" -n agent
-tmux select-window -t "$TS_SESSION:vim"
+pane=$(tmux display-message -p -t "$TS_SESSION:^" '#{pane_id}') || exit
+tmux rename-window -t "$pane" agent
+tmux respawn-pane -k -t "$pane" -c "$TS_PATH"

@@ -44,6 +44,25 @@ ln -s "$tmp/outside" "$tmp/tree/b/link"
     ! grep -F "$HOME/mem/" "$tmp/private-roots" >/dev/null
 )
 
+# Personal projects are one level below each creation root.
+(
+    HOME="$tmp/home"
+    XDG_CONFIG_HOME="$tmp/config-home"
+    mkdir -p "$XDG_CONFIG_HOME" "$HOME/personal/rec/parser/src" \
+        "$HOME/personal/vibes/tool/src" "$HOME/dotfiles"
+    ln -s "$(cd "$(dirname "$0")/.." && pwd -P)" "$XDG_CONFIG_HOME/tmux-sessionizer"
+    load_config
+    find_dirs create > "$tmp/projects"
+    for path in rec rec/parser vibes vibes/tool; do
+        grep -Fx "$HOME/personal/$path" "$tmp/projects" >/dev/null
+    done
+    ! grep -F '/src' "$tmp/projects" >/dev/null
+    [[ $(preset_for_path "$HOME/personal/rec/parser") == dev ]]
+    [[ $(preset_for_path "$HOME/personal/vibes/tool") == agent ]]
+    [[ $(preset_for_path "$HOME/cfc") == agent ]]
+    [[ $(preset_for_path "$HOME/dotfiles") == dev ]]
+)
+
 # Missing preset roots must not shift the remaining root-to-preset mapping.
 (
     mkdir -p "$tmp/config/tmux-sessionizer/presets"

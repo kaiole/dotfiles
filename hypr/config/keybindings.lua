@@ -24,8 +24,9 @@ hl.bind(main_mod .. " + P", hl.dsp.exec_cmd("hyprpicker -a"))
 -- Zen: show/hide waybar.
 hl.bind(main_mod .. " + Z", hl.dsp.exec_cmd("pkill -USR1 -x waybar"))
 -- Local release build; replace this path when Hyprcast is installed.
-hl.bind(main_mod .. " + D", hl.dsp.exec_cmd(home .. "/personal/hyprcast/build/release/overlay/hyprcast-overlay toggle"))
-hl.bind(main_mod .. " + V", hl.dsp.exec_cmd(home .. "/personal/hyprcast/build/release/overlay/hyprcast-overlay restart"))
+local hyprcast = home .. "/personal/vibes/hyprcast/build/release/overlay/hyprcast-overlay"
+hl.bind(main_mod .. " + D", hl.dsp.exec_cmd(hyprcast .. " toggle"))
+hl.bind(main_mod .. " + V", hl.dsp.exec_cmd(hyprcast .. " restart"))
 
 -- Notifications. Super+N closes the newest; an agent's (notifi) then stays
 -- pending. Super+Y runs the action of the one that is up (Focus, Edit), or
