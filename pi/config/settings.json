@@ -1,13 +1,19 @@
 {
-  "lastChangelogVersion": "1.11.0",
+  "lastChangelogVersion": "1.12.0",
   "defaultProvider": "openai-codex",
   "defaultModel": "gpt-6.3-astra",
   "defaultThinkingLevel": "medium",
   "compaction": {
     "modelOverrides": {
-      "openai-codex/gpt-6.3-astra": { "reserveTokens": 72000 },
-      "openai-codex/gpt-6.2-sol": { "reserveTokens": 300000 },
-      "openai-codex/gpt-6-luna": { "reserveTokens": 144000 }
+      "openai-codex/gpt-6.3-astra": {
+        "reserveTokens": 72000
+      },
+      "openai-codex/gpt-6.2-sol": {
+        "reserveTokens": 300000
+      },
+      "openai-codex/gpt-6-luna": {
+        "reserveTokens": 144000
+      }
     }
   },
   "defaultTools": [

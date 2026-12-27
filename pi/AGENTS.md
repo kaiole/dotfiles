@@ -86,7 +86,7 @@ web workers share the local `~/.pi/agent/mcp-auth.json`; never sync it.
 
 ## Verify
 
-Tested with Pi 1.11.0. Use the Node.js Pi distribution (Node 22.19+), npm,
+Tested with Pi 1.12.0. Use the Node.js Pi distribution (Node 22.19+), npm,
 Git, tmux, nvim, fzf, ripgrep and the dotfiles commands. Install Poppler and qpdf
 for PDFs (`brew install poppler qpdf` or Arch `pacman -S poppler qpdf`).
 Tesseract plus language data is optional. Once per checkout, and after lockfile
