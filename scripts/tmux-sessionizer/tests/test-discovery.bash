@@ -44,23 +44,40 @@ ln -s "$tmp/outside" "$tmp/tree/b/link"
     ! grep -F "$HOME/mem/" "$tmp/private-roots" >/dev/null
 )
 
-# Personal projects are one level below each creation root.
+# Only explicit collections list children, including nested dotfiles and ROS roots.
 (
     HOME="$tmp/home"
     XDG_CONFIG_HOME="$tmp/config-home"
     mkdir -p "$XDG_CONFIG_HOME" "$HOME/personal/rec/parser/src" \
-        "$HOME/personal/vibes/tool/src" "$HOME/dotfiles"
+        "$HOME/personal/vibes/tool/src" "$HOME/dotfiles/scripts/notifi" \
+        "$HOME/dotfiles/pi/picosystem/footer" "$HOME/dotfiles/.ruff_cache" \
+        "$HOME/.local/share/distrobox/ros-home/personal/robot" \
+        "$HOME/vault/books/book" "$HOME/vault/papers/paper" \
+        "$HOME/.config" "$HOME/.codex" "$HOME/.ssh" "$HOME/.pi"
+    for path in prod downloads images media; do
+        mkdir -p "$HOME/$path/child"
+    done
     ln -s "$(cd "$(dirname "$0")/.." && pwd -P)" "$XDG_CONFIG_HOME/tmux-sessionizer"
     load_config
     find_dirs create > "$tmp/projects"
-    for path in rec rec/parser vibes vibes/tool; do
-        grep -Fx "$HOME/personal/$path" "$tmp/projects" >/dev/null
+    for path in personal/rec personal/rec/parser personal/vibes personal/vibes/tool \
+        dotfiles/scripts/notifi dotfiles/pi/picosystem/footer vault/books/book \
+        vault/papers/paper .local/share/distrobox/ros-home/personal/robot \
+        prod downloads images media; do
+        grep -Fx "$HOME/$path" "$tmp/projects" >/dev/null
     done
-    ! grep -F '/src' "$tmp/projects" >/dev/null
+    for path in .local .config .codex .ssh .pi dotfiles/.ruff_cache \
+        prod/child downloads/child images/child media/child \
+        personal/rec/parser/src personal/vibes/tool/src; do
+        if grep -Fx "$HOME/$path" "$tmp/projects"; then exit 1; fi
+    done
+    [[ $(preset_for_path "$HOME/prod") == agent ]]
+    [[ $(preset_for_path "$HOME/.local/share/distrobox/ros-home/personal/robot") == ros ]]
     [[ $(preset_for_path "$HOME/personal/rec/parser") == dev ]]
     [[ $(preset_for_path "$HOME/personal/vibes/tool") == agent ]]
     [[ $(preset_for_path "$HOME/cfc") == agent ]]
-    [[ $(preset_for_path "$HOME/dotfiles") == dev ]]
+    [[ $(preset_for_path "$HOME/dotfiles") == agent ]]
+    [[ $(preset_for_path "$HOME/dotfiles/scripts") == agent ]]
 )
 
 # Missing preset roots must not shift the remaining root-to-preset mapping.
