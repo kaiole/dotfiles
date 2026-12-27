@@ -44,9 +44,31 @@ echo 7
 if [ -n "$NOTIFI_TEST_ACTION" ]; then echo "$NOTIFI_TEST_ACTION"; exit 0; fi
 exec sleep 30
 """,
+    "mac-helper": r"""
+if [ "$1" = remove ]; then
+    echo "$2" >> "$NOTIFI_TEST_DIR/remove.log"
+    exit 0
+fi
+printf '%s\037' "$@" >> "$NOTIFI_TEST_DIR/show.log"
+printf '\036' >> "$NOTIFI_TEST_DIR/show.log"
+if [ -n "$NOTIFI_TEST_RESTART" ]; then
+    "$HOME/.local/bin/notifi" start
+fi
+if [ -n "$NOTIFI_TEST_EXIT" ]; then echo "permission denied" >&2; fi
+exit "${NOTIFI_TEST_EXIT:-0}"
+""",
     "osascript": r"""
 printf '%s\037' "$@" >> "$NOTIFI_TEST_DIR/osascript.log"
 printf '\036' >> "$NOTIFI_TEST_DIR/osascript.log"
+if [ -n "$NOTIFI_TEST_RESTART" ]; then
+    "$HOME/.local/bin/notifi" start
+fi
+if [ -n "$NOTIFI_TEST_ATTACH" ]; then
+    IFS= read -r tty < "$NOTIFI_TEST_DIR/new-tty"
+    echo "new:$tty"
+    exit 0
+fi
+echo "${NOTIFI_TEST_TTY:-$7}"
 exit "${NOTIFI_TEST_EXIT:-0}"
 """,
     "ghostty": r"""
@@ -376,8 +398,7 @@ def read(name: str) -> str:
 
 def deliveries() -> list[list[str]]:
     if MACOS:
-        # AppleScript itself spans lines.
-        lines = filter(None, read("osascript.log").split("\x1e"))
+        lines = filter(None, read("show.log").split("\x1e"))
     else:
         lines = filter(None, read("notify-send.log").split("\n"))
     return [line.split("\x1f")[:-1] for line in lines]
@@ -457,6 +478,13 @@ def setUpModule() -> None:
         directory.mkdir(parents=True)
     (ROOT / ".local/bin").mkdir(parents=True)
     (ROOT / ".local/bin/notifi").symlink_to(NOTIFI)
+    if MACOS:
+        helper = ROOT / "Applications/Notifi.app/Contents/MacOS/Notifi"
+        helper.parent.mkdir(parents=True)
+        helper.symlink_to(BIN / "mac-helper")
+        subprocess.run(
+            ["swiftc", "-typecheck", CRATE / "macos/Notifi.swift"], check=True
+        )
     bus = socket.socket(socket.AF_UNIX)
     bus.bind(str(ROOT / "bus"))
     bus.listen()
@@ -545,7 +573,8 @@ class NotifiTest(unittest.TestCase):
                 SSH_CONNECTION="stale from an old attach",
             )
             self.assertEqual(outcome, "sent")
-            self.assertEqual(deliveries()[-1][-3:], ["--", "test:0", body])
+            banner = records()[0]["banner"]
+            self.assertEqual(deliveries()[-1], ["show", banner, "test:0", body])
             self.assertEqual(showing(), [])
             self.assertEqual(notifi(None, "pending"), f"test:0\t{body}\tpending")
         self.assertEqual(len(deliveries()), 3)
@@ -553,6 +582,8 @@ class NotifiTest(unittest.TestCase):
         notifi(self.local, "next", "--tmux", TMUX=self.key("other"))
         self.assertEqual(client_sessions(), "test")
         self.assertEqual(notifi(None, "seen"), "test:0\tTask Failed")
+        until(lambda: len(read("remove.log").splitlines()) == 3)
+        self.assertCountEqual(read("remove.log").splitlines(), [d[1] for d in deliveries()])
         notifi(self.local, "dismiss")
         self.assertEqual(records(), [])
 
@@ -583,22 +614,116 @@ class NotifiTest(unittest.TestCase):
         notifi(None, "show", "--event", "aborted")
         notifi(None, "show", SSH_TTY="/dev/ttys001")
         (args,) = deliveries()
-        self.assertEqual(args[-3:], ["--", title, "Task Finished"])
-        self.assertNotIn(title, args[1])
-        self.assertIn('sound name "DefaultSoundName"', args[1])
-        # Compile the actual script without posting to Notification Center.
-        subprocess.run(
-            ["osacompile", "-o", ROOT / "notification.scpt", *args[:-3]],
-            check=True,
-        )
+        self.assertEqual(args, ["show", "", title, "Task Finished"])
         self.assertEqual(records(), [])
 
     @macos_only
     def test_macos_failed_submission_keeps_the_waiting_agent(self):
         error = notifi(self.local, "show", expected_exit=1, NOTIFI_TEST_EXIT="1")
-        self.assertIn("osascript failed", error)
+        self.assertIn("Notifi.app failed: permission denied", error)
+        self.assertNotIn("banner", records()[0])
         self.assertEqual(notifi(None, "pending"), "test:0\tTask Finished\tpending")
         self.assertEqual(marks(self.local), {self.local.pane_id: "pending"})
+
+    @macos_only
+    def test_click_follows_a_moved_pane_and_switches_the_client(self):
+        server = self.local
+        pane = tmux(server, "split-window", "-dP", "-F", "#{pane_id}", "-t", "test:", "/bin/sh")
+        self.addCleanup(tmux, server, "kill-pane", "-t", pane)
+        notifi(server, "show", TMUX_PANE=pane)
+        banner = records()[0]["banner"]
+        tmux(server, "join-pane", "-d", "-s", pane, "-t", "other:")
+        attach("test")
+        tty = tmux(server, "list-clients", "-F", "#{client_tty}")
+        notifi(None, "focus-banner", banner)
+        self.assertEqual(client_sessions(), "other")
+        self.assertEqual(pane_of(server, "other:"), pane)
+        self.assertEqual(marks(server), {pane: "seen"})
+        self.assertNotIn("banner", records()[0])
+        args = read("osascript.log").split("\x1f")[:-1]
+        session = tmux(server, "display-message", "-pt", pane, "#{session_id}")
+        self.assertEqual(args[2:], ["--", shutil.which("tmux"), server.socket, session, tty])
+        subprocess.run(
+            ["osacompile", "-o", ROOT / "focus.scpt", *args[:2]], check=True
+        )
+        until(lambda: banner in read("remove.log"))
+
+    @macos_only
+    def test_click_prefers_same_session_and_checks_ghostty_result(self):
+        attach("test")
+        tty = tmux(self.local, "list-clients", "-F", "#{client_tty}")
+        attach("other")
+        notifi(self.local, "show", "--force")
+        banner = records()[0]["banner"]
+        for extra in ({"NOTIFI_TEST_EXIT": "1"}, {"NOTIFI_TEST_TTY": "/dev/gone"}):
+            notifi(None, "focus-banner", banner, expected_exit=1, **extra)
+            self.assertEqual(marks(self.local), {self.local.pane_id: "pending"})
+        notifi(None, "focus-banner", banner)
+        self.assertEqual(read("osascript.log").split("\x1f")[6], tty)
+        self.assertCountEqual(client_sessions().splitlines(), ["test", "other"])
+        self.assertEqual(marks(self.local), {self.local.pane_id: "seen"})
+
+    @macos_only
+    def test_click_without_a_ghostty_client_opens_the_right_session(self):
+        notifi(self.local, "show")
+        # The script is asked to create a window with no clients yet.
+        # Give it the TTY of a client attached after that request.
+        fifo = LOGS / "new-tty"
+        os.mkfifo(fifo)
+
+        def new_window():
+            until(lambda: read("osascript.log"))
+            attach("test")
+            tty = tmux(self.local, "list-clients", "-F", "#{client_tty}")
+            fifo.write_text(tty + "\n")
+
+        worker = threading.Thread(target=new_window, daemon=True)
+        worker.start()
+        notifi(None, "focus-banner", records()[0]["banner"], NOTIFI_TEST_ATTACH="1")
+        worker.join(timeout=1)
+        self.assertEqual(client_sessions(), "test")
+        args = read("osascript.log").split("\x1f")[:-1]
+        self.assertEqual(args[-2:], [self.local.socket, self.local.session_id])
+        self.assertEqual(notifi(None, "seen"), "test:0\tTask Finished")
+
+    @macos_only
+    def test_stale_click_cannot_visit_a_replacement_or_dead_pane(self):
+        notifi(self.local, "show")
+        old = records()[0]["banner"]
+        notifi(self.local, "show")
+        new = records()[0]["banner"]
+        self.assertNotEqual(old, new)
+        notifi(None, "focus-banner", old)
+        self.assertEqual(marks(self.local), {self.local.pane_id: "pending"})
+        notifi(self.local, "dismiss")
+        notifi(None, "focus-banner", new)
+        pane = tmux(self.local, "new-window", "-dP", "-F", "#{pane_id}", "/bin/sh")
+        notifi(self.local, "show", TMUX_PANE=pane)
+        dead = records()[0]["banner"]
+        tmux(self.local, "kill-pane", "-t", pane)
+        notifi(None, "focus-banner", dead)
+        self.assertEqual(read("osascript.log"), "")
+        self.assertEqual(notifi(None, "pending"), "")
+        until(lambda: {old, new, dead} <= set(read("remove.log").splitlines()))
+
+    @macos_only
+    def test_prompt_during_automation_cancels_the_tmux_switch(self):
+        attach("other")
+        notifi(self.local, "show")
+        banner = records()[0]["banner"]
+        notifi(self.local, "focus-banner", banner, NOTIFI_TEST_RESTART="1")
+        self.assertEqual(client_sessions(), "other")
+        self.assertEqual(marks(self.local), {self.local.pane_id: "running"})
+        until(lambda: banner in read("remove.log"))
+
+    @macos_only
+    def test_prompt_during_submission_removes_the_late_banner(self):
+        notifi(self.local, "show", NOTIFI_TEST_RESTART="1")
+        banner = deliveries()[0][1]
+        until(lambda: read("remove.log").splitlines().count(banner) == 2)
+        self.assertEqual(marks(self.local), {self.local.pane_id: "running"})
+        notifi(None, "focus-banner", banner)
+        self.assertEqual(read("osascript.log"), "")
 
     def test_ssh_started_server_keeps_the_agent_without_a_notification(self):
         pane = self.remote.pane_id

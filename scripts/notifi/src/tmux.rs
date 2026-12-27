@@ -111,7 +111,7 @@ pub fn own() -> Option<(String, String)> {
 }
 
 /// tmux, found on $PATH here because it is started with an empty environment.
-fn program() -> &'static PathBuf {
+pub fn program() -> &'static PathBuf {
     static PROGRAM: OnceLock<PathBuf> = OnceLock::new();
     PROGRAM.get_or_init(|| {
         env::split_paths(&env::var_os("PATH").unwrap_or_default())

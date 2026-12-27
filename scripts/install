@@ -128,6 +128,10 @@ for crate in $crates; do
   links+=("$os scripts/$crate/target/release/$crate .local/bin/$crate")
 done
 
+if [[ $os == darwin && -n $crates ]]; then
+  links+=('darwin scripts/notifi/target/release/Notifi.app Applications/Notifi.app')
+fi
+
 # install.skip (untracked) lists the links this machine keeps as its own
 # files, one per line, written as in the table or with a leading ~/.
 skip=()
@@ -207,6 +211,12 @@ else
       broken+=1
     }
   done
+  if [[ $os == darwin && -n $crates ]]; then
+    "$scripts/notifi/macos/build" || {
+      print -u2 -- "install: Notifi.app failed to build"
+      broken+=1
+    }
+  fi
   # Render theme templates (generated files are gitignored).
   "$scripts/theme/theme" || broken+=1
 fi

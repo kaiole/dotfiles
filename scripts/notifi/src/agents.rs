@@ -107,6 +107,10 @@ pub fn close(path: &Path, daemon: &mut Daemon) -> Option<State> {
 
 /// Closes the record's notification, if that is up.
 fn end_toast(state: &State, daemon: &mut Daemon) {
+    #[cfg(target_os = "macos")]
+    if let Some(id) = state.get("banner").and_then(Value::as_str) {
+        crate::macos::remove(id);
+    }
     let (Some(pid), Some(toast)) = (state::sender(state), state::toast(state)) else {
         return;
     };
@@ -308,6 +312,8 @@ impl Asked {
                 });
             } else if !notified {
                 let _ = fs::remove_file(path);
+                #[cfg(target_os = "macos")]
+                end_toast(&state, daemon);
                 // A dead pane says nothing any more; a live one, of a
                 // record that makes no sense, is not to say it for good.
                 if pane.is_some() {
@@ -372,6 +378,7 @@ impl Found {
             let mut state = state::read(path).unwrap_or_default();
             end_toast(&state, daemon);
             state.remove("toast");
+            state.remove("banner");
             state.insert("seen".into(), state::now().into());
             state::write(path, &state);
         }

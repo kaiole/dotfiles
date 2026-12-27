@@ -10,8 +10,8 @@
 //! it runs. `dismiss` forgets the agent from any later process. `start`
 //! says that the agent is at work again, and `running` lists those.
 //!
-//! On macOS (banners only) or without a desktop, an agent is recorded the
-//! same and tmux shows it: `pick` opens a native tree, `next --tmux`
+//! On macOS (Notifi.app calls back on click) or without a desktop, the
+//! same record is available in tmux: `pick` opens a native tree, `next --tmux`
 //! goes to them, and each pane says its agent's state in an option. See
 //! README.md.
 //!
@@ -22,6 +22,8 @@ mod agents;
 mod dbus;
 mod desktop;
 mod hyprland;
+#[cfg(target_os = "macos")]
+mod macos;
 mod pick;
 mod run;
 mod show;
@@ -134,6 +136,12 @@ fn main() {
     if command == "-h" || command == "--help" {
         return print(format!("usage:\n{USAGE}"));
     }
+    #[cfg(target_os = "macos")]
+    if let [cmd, id] = words.as_slice()
+        && cmd == "focus-banner"
+    {
+        return macos::focus(id);
+    }
     if command == "pick" || command == "visit" {
         return pick::run(command, &words[1..]);
     }
@@ -180,7 +188,7 @@ fn main() {
             }
             if outcome.starts_with("failed") {
                 let sender = if cfg!(target_os = "macos") {
-                    "osascript"
+                    "Notifi.app"
                 } else {
                     "notify-send"
                 };

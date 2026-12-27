@@ -11,15 +11,22 @@ A native notification names the tmux session and window (for example,
 `work:2`) and says **Task Finished**, **Needs Input** or **Task Failed**.
 Failures always notify; the first two stay quiet when a focused tmux client
 is showing that window. Manual interruptions are silent and count as seen.
-Use **prefix y** to go to a waiting agent or **prefix g** to pick one.
-Banners have no Focus action. Notification Center manages them, so starting
-another turn or visiting the agent doesn't clear a delivered banner.
+**Click the banner or its entry in Notification Center** to bring Ghostty
+forward and select that agent's tmux session, window and pane. Prefer a
+Ghostty client already on the session, then the most recently used one.
+If none is attached to this server, open a new Ghostty window and attach.
 
-Try `/notifi test` in pi. Allow notifications for Script Editor if prompted.
-`sent` means the built-in `osascript` accepted the request, not that you saw
-it. Check System Settings → Notifications and Focus if you don't see a banner
-or hear the requested default sound. If `notifi status` says `blocked`,
-check the SSH rule under [Behavior](#behavior).
+Closing a banner leaves a pending agent pending. Clicking it, visiting
+through **prefix y** or **prefix g**, starting another turn, or exiting
+clears it. Ordinary tmux navigation doesn't change the record or banner.
+
+**First use:** run `/notifi test` in pi inside tmux. Allow notifications
+for **Notifi**, switch away, then click the notification and allow Notifi
+to control **Ghostty**. Retry the test if the permission prompt timed out.
+Check System Settings → Notifications and Focus for banners or sound, and
+Privacy & Security → Automation for Ghostty access. `sent` means Notification
+Center accepted the request, not that you saw it. If `notifi status` says
+`blocked`, check the SSH rule under [Behavior](#behavior).
 
 ### On Hyprland
 
@@ -97,7 +104,7 @@ returns at once. It prints nothing unless `-v`, which prints the outcome:
 | `kept` | Recorded in tmux without notifying (no desktop or a macOS interruption) |
 | `blocked` | Skipped: outside tmux, with no desktop to notify |
 | `skipped` | Silent interruption outside tmux on macOS |
-| `failed: <why>` | `notify-send` or `osascript` failed; also on stderr, exit status 1 |
+| `failed: <why>` | `notify-send` or `Notifi.app` failed; also on stderr, exit status 1 |
 
 `start` says that this pane's agent is at work: it ends what the agent was
 waiting with, as `dismiss` does, and records it as running until its next
@@ -106,8 +113,8 @@ standard input: a prompt (`UserPromptSubmit`) starts the agent, and any
 other hook only an agent that stopped and went on, so one that is running
 already, or one with no record, is left as it is.
 
-`dismiss` forgets this pane's agent: it closes a dunst notification or ends its
-pending, seen or running state, and does nothing if the pane has none of them.
+`dismiss` forgets this pane's agent: it closes its notification and
+ends its pending, seen or running state, and does nothing if the pane has none of them.
 It is for lifecycle hooks, not a picker action. `status` prints `allowed`
 or `blocked`. `--app` is the notification's
 app name; outside tmux it is also the title and the identity, and there is
@@ -158,14 +165,14 @@ The title is `<session>:<window index>`. The table is `EVENTS` in
 
 ## Behavior
 
-- **One notification per pane on Hyprland.** `show` first closes whatever that pane
+- **One notification per pane.** `show` first closes whatever that pane
   already has up, even when it then skips because the window is on screen.
 - **Every stop is kept.** An agent in a tmux pane that called `show` is on
   record, pending or seen, until its next prompt, stop or exit. An agent
   outside tmux has no pane to go back to.
 - **Pending.** The tree includes agents with a notification still up.
   Closing one without Focus while its pane is off screen leaves it pending.
-  Desktop `next` and the `pending` command skip those still notifying.
+  On Hyprland, desktop `next` and `pending` skip those still notifying.
 - **Seen.** Going to an agent with Focus, `pick` or `next` leaves it seen. So does
   what takes no going to: an event skipped because the pane is on screen, a
   notification closed while it is, and one that expires (`aborted`), where
@@ -191,7 +198,7 @@ The title is `<session>:<window index>`. The table is `EVENTS` in
   client runs in a Hyprland window on a workspace some monitor is showing
   (special workspaces count). Clients are matched to Hyprland windows by
   process ancestry. `--force` skips this check.
-- **Focus** is worked out when you press it, not when the notification was
+- **Focus on Hyprland** is worked out when you press it, not when the notification was
   sent. It selects the pane in tmux, picks an attached client (one already on
   the pane's session first, then the most recently active), focuses its
   Hyprland window and switches it to the session. If no client lives in a
@@ -222,9 +229,14 @@ The title is `<session>:<window index>`. The table is `EVENTS` in
 
 ## How it works
 
-On macOS, `show` writes the tmux record without a `toast` and releases the
-lock before asking `osascript` to display a notification. Even if that fails,
-the agent is still available in tmux. There is no waiter.
+On macOS, `show` writes a unique `banner` ID to the tmux record and releases
+the lock before Notifi.app submits the notification. Failure leaves the agent
+available in tmux. No waiter: Notification Center can relaunch the app on
+click. The app runs `notifi focus-banner <id>`. Rust checks the record, server
+PID and live pane, then asks Ghostty to focus a terminal by its TTY. After
+Automation permission it checks again before switching tmux and marking the
+agent seen. For a new window it waits briefly for that TTY to attach. A late
+click or removal can't target a newer notification for the same pane.
 
 On Hyprland, `show` starts `notify-send --print-id --wait --action=focus=Focus`, which
 lives exactly as long as the notification, and writes a record to
@@ -276,7 +288,7 @@ so a window containing a shell and one matching agent takes you to the
 agent. It rereads the records: an agent that finished while the tree was
 open is now seen. No record lock is held during browsing.
 
-notifi is one binary, a Rust crate, static on Linux:
+The CLI is a Rust crate, static on Linux. macOS also has a Swift helper:
 
 | File | What is in it |
 | --- | --- |
@@ -285,6 +297,7 @@ notifi is one binary, a Rust crate, static on Linux:
 | `src/agents.rs` | The events; the agents from the records, and whether a running one was interrupted; `next`, `go`, `dismiss` |
 | `src/pick.rs` | `pick`: native tree, filters and selection callback |
 | `src/desktop.rs` | Which Hyprland window a tmux client is in; "on screen"; Focus |
+| `src/macos.rs`, `macos/` | Notification Center submission, removal and clicks; Ghostty AppleScript; Swift app build |
 | `src/state.rs` | The records, their lock and the pane option |
 | `src/tmux.rs`, `src/hyprland.rs`, `src/dbus.rs` | Talking to tmux, Hyprland and dunst |
 | `src/run.rs` | Child processes and process identity on Linux and macOS |
@@ -432,9 +445,14 @@ For the Linux desktop: `notify-send` (libnotify), `tmux` (3.8 here),
 asks dunst what is on screen (the interface `dunstctl` uses); with another
 daemon it is `next`.
 
-The tree uses tmux 3.8's `run-shell` arguments and pane options. macOS
-notifications need no extra software. Without `$XDG_RUNTIME_DIR`, as on
-macOS, the records are in `/tmp/notifi-<uid>/notifi/`.
+On macOS, install Xcode Command Line Tools and Ghostty 1.4+ with
+`macos-applescript` enabled (the default). `scripts/install` runs
+`macos/build` to compile, ad-hoc sign and register Notifi.app, linked at
+`~/Applications/Notifi.app`. Rebuilding the helper may require granting
+Automation permission again. No launch agent or Dock icon.
+
+The tree uses tmux 3.8's `run-shell` arguments and pane options. Without
+`$XDG_RUNTIME_DIR`, as on macOS, the records are in `/tmp/notifi-<uid>/notifi/`.
 
 ## Tests
 
@@ -450,9 +468,10 @@ offline mock provider and a temporary agent directory. It checks pending and
 seen records, session replacement, worker cancellation and idle discovery.
 
 The tests build the crate, then run the command against disposable tmux servers
-with attached clients (needs `script`), with stubs on `PATH` for
-`osascript`, `notify-send` and `ghostty`, and Hyprland and the session bus as sockets
-answered from the test. Nothing reaches the desktop. The tests exercise
+with attached clients (needs `script`), stubs for Notifi.app, `osascript`,
+`notify-send` and `ghostty`, and Hyprland and the session bus as sockets
+answered from the test. On macOS they also type-check Swift and compile
+the Ghostty script. Nothing reaches the desktop. The tests exercise
 the native tree on the SSH-started server through an attached client
 with `send-keys`, using the real bindings and icon format. The pi
 adapter has its own: `npm test` in `pi/picosystem/notifi/`.

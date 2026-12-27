@@ -1,0 +1,19 @@
+#!/usr/bin/env zsh
+# Keep the signed app in place across installs: a changed ad-hoc signature
+# can require a fresh Automation grant.
+emulate -L zsh
+setopt err_exit
+cd "${0:A:h}"
+app=../target/release/Notifi.app
+exe=$app/Contents/MacOS/Notifi
+if [[ ! -x $exe || Notifi.swift -nt $exe || Info.plist -nt $exe || build -nt $exe ]] ||
+    ! codesign --verify "$app" 2>/dev/null; then
+  mkdir -p "$app/Contents/MacOS"
+  cp Info.plist "$app/Contents/"
+  swiftc -O Notifi.swift -o "$exe"
+  codesign --force --sign - "$app"
+fi
+
+# Launch Services must be able to relaunch the app for a notification
+# response, even though show and remove run its executable directly.
+/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "${app:A}"

@@ -8,7 +8,7 @@ Standalone commands, one directory per tool.
 | `clang/` | `cfmt`, `tidy` |
 | [dev-sync/](dev-sync/README.md) | `idea` and `mem`: manage private ideas and development notes in `~/mem`. `dev-sync`: Git sync and trash expiry via Pi, a five-minute user timer (systemd or launchd) and manual handoffs |
 | `media-clean/` | `media-clean`: deletes OBS recordings in `~/media/obs` older than seven days; run daily by `../systemd/media-clean.timer` (Linux only) |
-| `notifi/` | `notifi`: native tmux tree for pi and Claude Code (`prefix g` for all, `R/P/S` for running/pending/seen), next waiting agent (`prefix y`) and desktop notifications (macOS banners or Hyprland with a Focus action); see [notifi/README.md](notifi/README.md) (Rust) |
+| `notifi/` | `notifi`: native tmux tree for pi and Claude Code (`prefix g` for all, `R/P/S` for running/pending/seen), next waiting agent (`prefix y`) and clickable desktop notifications (macOS and Hyprland); see [notifi/README.md](notifi/README.md) (Rust and Swift) |
 | `pi-check/` | `pi-check`: check Pi offline after upgrades; `--live` adds a real model prompt and Exa search/fetch. See [Pi setup and checks](../pi/AGENTS.md#verify). |
 | `scratch/` | `scratch` (completion: `zsh/completions/_scratch`) |
 | `theme/` | `theme` (see `../theme/AGENTS.md`) |
@@ -59,7 +59,8 @@ it in Mini and the indicator should disappear, even during a Pi turn.
    a component only needs its row changed. Anything else at a destination is
    a conflict: it is reported and left alone.
 3. **Build.** `notifi`, and on Linux `wall_select` and `waybar_media`, are
-   built with `cargo build --release --locked`.
+   built with `cargo build --release --locked`. On macOS the installer also builds,
+   signs and registers the Swift notification helper linked at `~/Applications/Notifi.app`.
 4. **Theme.** `theme` renders the generated files.
 
 The exit status is 1 if a step failed, a conflict remains or a row's source
@@ -93,7 +94,8 @@ Commands are Zsh scripts, except `dev-sync`, `mem` and `idea` (Python 3.9+ and G
 `wall_select` and `waybar_media` (Rust, built with cargo). They use clang-format,
 clang-tidy, fzf, and `$EDITOR` (default nvim). `awake` needs systemd
 (`systemd-run --user`, `systemd-inhibit`) and jq on Linux. `notifi` needs tmux at runtime,
-and for desktop delivery either the built-in `osascript` on macOS or
+and for desktop delivery either the Swift helper (Xcode Command Line Tools) and
+Ghostty 1.4+ on macOS or
 `notify-send`, Ghostty, Hyprland and dunst on Linux. `wall_select` needs Hyprland,
 `awww`, CaskaydiaCove Nerd Font and fontconfig (`fc-match`) at runtime. Its
 colors come from a theme template, and `WALL_SELECT_TRACE=1` logs startup

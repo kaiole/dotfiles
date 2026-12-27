@@ -120,21 +120,6 @@ pub fn start(app: &str, hook: bool) {
     }
 }
 
-/// Notification Center owns the banner after submission. Pass titles as
-/// data, not AppleScript source. DefaultSoundName is AppKit's default sound.
-fn macos_notification(title: &str, body: &str) -> String {
-    const SCRIPT: &str = r#"on run argv
-    display notification (item 2 of argv) with title (item 1 of argv) sound name "DefaultSoundName"
-end run"#;
-    let mut command = Command::new("osascript");
-    command.args(["-e", SCRIPT, "--", title, body]);
-    if run::start(&mut command).finish().is_some() {
-        "sent".into()
-    } else {
-        "failed: could not submit notification".into()
-    }
-}
-
 /// Records that the agent in this pane stopped, and shows a notification;
 /// returns `sent` or why it was not sent.
 pub fn show(app: &str, event: &'static Event, force: bool) -> String {
@@ -168,27 +153,46 @@ pub fn show(app: &str, event: &'static Event, force: bool) -> String {
         state.insert("server".into(), pane.server.as_str().into());
     }
     if !desktop || cfg!(target_os = "macos") {
-        // No Focus action or waiter. tmux alone knows what is in view,
-        // and its record must survive even if the banner fails.
+        // tmux alone knows what is in view. Publish the record before
+        // contacting Notification Center, even if permission is denied.
         let visible = !force
             && own
                 .as_ref()
                 .is_some_and(|(pane, server)| tmux::visible(pane, &server.clients));
+        let silent = if visible && (!desktop || event.focus_aware) {
+            Some("visible")
+        } else if !desktop || event.name == "aborted" {
+            Some(if pane.is_some() { "kept" } else { "skipped" })
+        } else {
+            None
+        };
         if pane.is_some() {
             if visible || event.expire_ms != 0 {
                 state.insert("seen".into(), now.into());
+            }
+            #[cfg(target_os = "macos")]
+            if silent.is_none() {
+                state.insert(
+                    "banner".into(),
+                    format!("{}-{now}", std::process::id()).into(),
+                );
             }
             state::write(&path, &state);
             state::publish_by(asked, &state, false);
         }
         drop(lock);
-        if visible && (!desktop || event.focus_aware) {
-            return "visible".into();
+        if let Some(reason) = silent {
+            return reason.into();
         }
-        if !desktop || event.name == "aborted" {
-            return if pane.is_some() { "kept" } else { "skipped" }.into();
-        }
-        return macos_notification(pane.map_or(app, |pane| &pane.title), event.body);
+        #[cfg(not(target_os = "macos"))]
+        unreachable!("without a desktop the stop is silent");
+        #[cfg(target_os = "macos")]
+        return crate::macos::show(
+            &path,
+            &state,
+            pane.map_or(app, |pane| &pane.title),
+            event.body,
+        );
     }
     if let Some((pane, server)) = &own
         && event.focus_aware
