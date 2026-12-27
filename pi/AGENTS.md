@@ -76,8 +76,6 @@ the parent can retrieve public primary sources directly over HTTP.
   Pi peer dependencies. Add to `settings.json` and the `pi-check` inventory.
 - `pdf-reader`, `split-editor` and `../skills` are independent repos. Commit
   and push there first, then commit the pointer here.
-- Nvim integration is the separate `~/personal/wingman` plugin, loaded by
-  `../nvim/lua/plugins/wingman.lua`.
 
 ## Exa sign-in
 
