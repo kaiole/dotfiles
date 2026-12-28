@@ -23,8 +23,9 @@ via [pi-check](../../AGENTS.md#verify) as well as the [browser and motion tests]
 ## Footer and usage
 
 The [footer](../../picosystem/footer/index.ts) puts the agent on the left and
-the workspace on the right. The first row shows model, thinking level and
-extension statuses opposite the path, branch and session name. For active
+the workspace on the right. The first row shows the model’s display name
+(falling back to its ID), thinking level and extension statuses opposite
+the path, branch and session name. For active
 [subagents](../../picosystem/delegate/README.md), `󱚝 2` means two running;
 `+3 queued` means three more waiting.
 
