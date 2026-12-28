@@ -20,5 +20,18 @@ export PATH="$HOME/.cargo/bin:$PATH"
 # Arch's archlinux-java points this at the default JDK; macOS has no such path.
 [[ -d /usr/lib/jvm/default ]] && export JAVA_HOME=/usr/lib/jvm/default
 
-# Linux: use the systemd user ssh-agent (ssh-agent.socket). macOS gets it from launchd.
+# Linux: use the systemd user ssh-agent (ssh-agent.socket).
 [[ $OSTYPE == linux* && -z $SSH_AUTH_SOCK && -n $XDG_RUNTIME_DIR ]] && export SSH_AUTH_SOCK="$XDG_RUNTIME_DIR/ssh-agent.socket"
+
+# macOS SSH sessions don't inherit the desktop's agent or get Keychain prompts.
+# Use our own login session's socket only when no agent was forwarded.
+if [[ $OSTYPE == darwin* && -n $SSH_CONNECTION && -z $SSH_AUTH_SOCK ]]; then
+  () {
+    local sock
+    sock=$(/bin/launchctl print "gui/$UID/com.openssh.ssh-agent" 2>/dev/null |
+      /usr/bin/awk '$1 == "SSH_AUTH_SOCK" && $2 == "=>" { print $3 }')
+    if [[ -S $sock && -O $sock ]]; then
+      export SSH_AUTH_SOCK=$sock
+    fi
+  }
+fi

@@ -4,7 +4,7 @@ Two entry points share one preferences file.
 
 | File | Used by | Owns |
 | --- | --- | --- |
-| `.zshenv` | host, every zsh including non-interactive ones (`~/.zshenv`) | PATH that scripts and git hooks need: user bins, Cargo, Homebrew, Rokit (when installed); `PI_CLIPBOARD_OSC52=1` so Pi's copies reach the terminal attached to tmux |
+| `.zshenv` | host, every zsh including non-interactive ones (`~/.zshenv`) | PATH that scripts and git hooks need: user bins, Cargo, Homebrew, Rokit (when installed); SSH agent discovery; `PI_CLIPBOARD_OSC52=1` so Pi's copies reach the terminal attached to tmux |
 | `.zshrc` | host (`~/.zshrc`) | Cargo PATH, opam environment (default switch), secrets, `~/.zshrc.local` (→ `.zshrc.local.linux` or `.macbook`, both source `.zshrc.local.shared`), host aliases, Ctrl-F sessionizer |
 | `ros.zsh` | ROS container (its `.zshrc` sources `/run/host/home/red/dotfiles/zsh/ros.zsh`) | Ubuntu PATH, clearing inherited Python variables, ROS setup, its own history and cache paths |
 | `media-save.zsh` | host, Linux (`.zshrc.local.linux`) | `save NAME`, defined only while the cwd is `~/media`: moves the newest `obs/*.mkv` to `saved/NAME.mkv` |
@@ -20,6 +20,16 @@ Two entry points share one preferences file.
   off in the container; run `omz update` there by hand.
 - Caches always use explicit paths (`~/.cache/zsh`, `~/.cache/oh-my-zsh`), never
   `$ZDOTDIR`: for ROS panes `$ZDOTDIR` is this repo.
+
+## Git over SSH on macOS
+
+Remote commands don't inherit the Mac desktop's SSH agent, and Keychain
+can't prompt in that session. When `SSH_AUTH_SOCK` is unset, `.zshenv`
+asks launchd for the signed-in user's agent socket. This uses the Mac's
+own loaded keys without enabling agent forwarding. After a reboot, sign
+in on the Mac and load the key there if needed (`ssh-add ~/.ssh/id_ed25519`).
+
+Check from Linux: `ssh blue 'git -C ~/dotfiles ls-remote origin HEAD'`.
 
 ## Shell shortcut reference
 
@@ -63,7 +73,7 @@ in-memory definitions. The `~/cfc` directory is left alone.
 ## Checks
 
 ```sh
-for file in zsh/.zshrc zsh/ros.zsh zsh/shared/init.zsh zsh/mem.zsh zsh/completions/_mem_cli; do
+for file in zsh/.zshenv zsh/.zshrc zsh/ros.zsh zsh/shared/init.zsh zsh/mem.zsh zsh/completions/_mem_cli; do
   zsh -n "$file" || break
 done
 env -u FPATH zsh -f zsh/tests/memory.zsh
