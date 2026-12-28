@@ -140,7 +140,7 @@ export default function delegate(pi: ExtensionAPI) {
   }
 
   function activity(ctx: ExtensionContext, active: number, queued: number) {
-    ctx.ui.setStatus("subagents", active + queued ? `agents ${active} running${queued ? ` · ${queued} queued` : ""}` : undefined);
+    ctx.ui.setStatus("subagents", active + queued ? `󱚝 ${active}${queued ? ` +${queued} queued` : ""}` : undefined);
     pi.events.emit("delegate:activity", { active, queued });
   }
 

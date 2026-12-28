@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { setImmediate } from "node:timers/promises";
 import { test, type TestContext } from "node:test";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { type UsageLimits, watchCodexUsage } from "../usage.ts";
+import { formatReset, type UsageLimits, watchCodexUsage } from "../usage.ts";
 
 const reset = Math.floor(Date.now() / 1000) + 3600;
 const auth = { type: "oauth", access: "fake", refresh: "", accountId: "example", expires: reset * 1000 } as const;
@@ -68,6 +68,45 @@ test("seed both windows, rate-limit settled refreshes, retain limits on failure"
 	await setImmediate();
 	assert.equal(network.mock.callCount(), 2);
 	assert.equal(updates.length, 1);
+});
+
+test("weekly-only Pro uses the reset date until reset day, even in the primary slot", async (t) => {
+	const now = new Date(2026, 5, 10, 23);
+	t.mock.timers.enable({ apis: ["Date"], now: now.getTime() });
+	const reset_at = new Date(2026, 5, 11, 1, 15).getTime() / 1000;
+	const { updates, handlers } = start(t, async () => Response.json({ rate_limit: {
+		primary_window: { used_percent: 47, reset_at, limit_window_seconds: 604800 },
+		secondary_window: null,
+	} }), false, { ...auth, expires: reset_at * 1000 });
+	await setImmediate();
+	handlers.get("after_provider_response")!({ headers: {
+		"x-codex-primary-used-percent": "48", "x-codex-primary-reset-at": String(reset_at),
+		"x-codex-primary-window-minutes": "10080",
+	} });
+	handlers.get("provider_stream_event")!({ provider: "openai-codex", data: {
+		type: "codex.rate_limits", plan_type: "pro", rate_limits: {
+			primary: { used_percent: 49, reset_at, window_minutes: 10080 },
+		},
+	} });
+	assert.deepEqual(updates.map(({ primary }) => primary?.percentUsed), [47, 48, 49]);
+	for (const { primary, secondary } of updates) {
+		assert.equal(secondary, undefined);
+		assert.equal(formatReset(primary!), "06/11");
+		assert.equal(formatReset(primary!, new Date(2026, 5, 11)), "1:15am");
+	}
+});
+
+test("Plus keeps the five-hour time and weekly date across midnight", (t) => {
+	t.mock.timers.enable({ apis: ["Date"], now: new Date(2026, 5, 10, 23).getTime() });
+	const { handlers, updates } = start(t, async () => snapshot(), true);
+	handlers.get("provider_stream_event")!({ provider: "openai-codex", data: {
+		type: "codex.rate_limits", plan_type: "plus", rate_limits: {
+			primary: { used_percent: 12, reset_at: new Date(2026, 5, 11, 2).getTime() / 1000, window_minutes: 300 },
+			secondary: { used_percent: 43, reset_at: new Date(2026, 5, 14).getTime() / 1000, window_minutes: 10080 },
+		},
+	} });
+	assert.equal(formatReset(updates[0].primary!), "2:00am");
+	assert.equal(formatReset(updates[0].secondary!), "06/14");
 });
 
 test("expired credentials are skipped until Pi renews them", async (t) => {

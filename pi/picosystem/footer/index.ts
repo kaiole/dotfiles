@@ -1,6 +1,7 @@
 import { type ExtensionAPI, readStoredCredential, type Theme } from "@earendil-works/pi-coding-agent";
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
-import { type UsageLimit, type UsageLimits, watchCodexUsage } from "./usage.ts";
+import { type DiffStats, watchDiff } from "./diff.ts";
+import { formatReset, type UsageLimit, type UsageLimits, watchCodexUsage } from "./usage.ts";
 
 function formatTokens(count: number): string {
 	if (count < 1000) return count.toString();
@@ -28,25 +29,20 @@ function padBetween(left: string, right: string, width: number): string {
 	return `${left}${" ".repeat(width - leftWidth - rightWidth)}${right}`;
 }
 
-function formatTime(date: Date): string {
-	const hours = date.getHours();
-	const hour12 = hours % 12 || 12;
-	const suffix = hours < 12 ? "am" : "pm";
-	return `${hour12}:${date.getMinutes().toString().padStart(2, "0")}${suffix}`;
+function formatDiff(stats: DiffStats | undefined, theme: Theme): string {
+	if (!stats) return "";
+	const { files, added, removed } = stats;
+	return [
+		theme.fg("toolDiffAdded", `+${added}`),
+		theme.fg("toolDiffRemoved", `−${removed}`),
+		theme.fg("muted", `${files} ${files === 1 ? "file" : "files"}`),
+	].join(" ");
 }
 
-function formatReset(date: Date, preferDate: boolean): string {
-	const now = new Date();
-	const sameDay = date.toDateString() === now.toDateString();
-	return preferDate && !sameDay
-		? `${(date.getMonth() + 1).toString().padStart(2, "0")}/${date.getDate().toString().padStart(2, "0")}`
-		: formatTime(date);
-}
-
-function formatUsageLimit(limit: UsageLimit | undefined, theme: Theme, preferDate = false): string | undefined {
+function formatUsageLimit(limit: UsageLimit | undefined, theme: Theme): string | undefined {
 	if (!limit || limit.reset.getTime() <= Date.now()) return undefined;
 	return theme.fg("thinkingLow", `${limit.percentUsed.toFixed(0)}%`)
-		+ theme.fg("muted", ` [󰜉 ${formatReset(limit.reset, preferDate)}]`);
+		+ theme.fg("muted", ` [󰜉 ${formatReset(limit)}]`);
 }
 
 export default function (pi: ExtensionAPI) {
@@ -71,14 +67,27 @@ export default function (pi: ExtensionAPI) {
 				render();
 			}
 			syncProvider();
-			const unsubscribeBranch = footerData.onBranchChange(render);
+			let stats: DiffStats | undefined;
+			const diff = watchDiff(ctx.sessionManager.getCwd(), (next) => {
+				stats = next;
+				render();
+			});
+			const unsubscribeBranch = footerData.onBranchChange(() => {
+				diff.schedule();
+				render();
+			});
+			const offTool = pi.on("tool_execution_end", diff.schedule);
+			const offSettled = pi.on("agent_settled", diff.schedule);
 			const offModel = pi.on("model_select", syncProvider);
 			const offThinking = pi.on("thinking_level_select", render);
 			const offName = pi.on("session_info_changed", render);
 			const offShutdown = pi.on("session_shutdown", dispose);
 			function dispose() {
 				stopUsage?.();
+				diff.dispose();
 				unsubscribeBranch();
+				offTool();
+				offSettled();
 				offModel();
 				offThinking();
 				offName();
@@ -105,22 +114,29 @@ export default function (pi: ExtensionAPI) {
 
 					const model = ctx.model;
 					const thinkingLevel = model?.reasoning ? ctx.thinkingLevel : undefined;
-					const modelLine = theme.fg("muted", `${model?.id ?? "no-model"}${thinkingLevel ? ` • ${thinkingLevel}` : ""}`);
-					const fiveHourUsage = formatUsageLimit(usage.primary, theme);
-					const weeklyUsage = formatUsageLimit(usage.secondary, theme, true);
-					const styledUsageAndModel = [modelLine, contextDisplay, fiveHourUsage, weeklyUsage]
-						.filter(Boolean).join(theme.fg("thinkingLow", " | "));
-					const sessionAndUsage = ctx.sessionManager.getSessionFile() !== undefined
-						? styledUsageAndModel
-						: `${theme.fg("warning", "⸸")} ${styledUsageAndModel}`;
+					const modelLine = theme.fg("muted", `${model?.id ?? "no-model"}${thinkingLevel ? ` · ${thinkingLevel}` : ""}`);
+					const primaryUsage = formatUsageLimit(usage.primary, theme);
+					const secondaryUsage = formatUsageLimit(usage.secondary, theme);
+					const separator = theme.fg("thinkingLow", " | ");
+					const metrics = [contextDisplay, primaryUsage, secondaryUsage].filter(Boolean).join(separator);
+					const session = ctx.sessionManager.getSessionFile() !== undefined
+						? modelLine
+						: `${theme.fg("warning", "⸸")} ${modelLine}`;
+
+					const extensions = new Map(footerData.getExtensionStatuses());
+					const agents = extensions.get("subagents");
+					extensions.delete("subagents");
+					const statuses = [...extensions.values()]
+						.map((text) => text.replace(/[\r\n\t ]+/g, " ").trim())
+						.filter(Boolean).join(separator);
+					const identity = [session, agents && theme.fg("muted", agents), statuses && theme.fg("muted", statuses)]
+						.filter(Boolean).join("   ");
 
 					const contentWidth = Math.max(0, width - 1);
-					const firstLine = ` ${padBetween(sessionAndUsage, cwd, contentWidth)}`;
-					const statuses = [...footerData.getExtensionStatuses().values()]
-						.map((text) => text.replace(/[\r\n\t ]+/g, " ").trim())
-						.filter(Boolean).join(theme.fg("thinkingLow", " | "));
-					const secondLine = statuses ? ` ${theme.fg("muted", statuses)}` : "";
-					return [truncateToWidth(firstLine, width), truncateToWidth(secondLine, width)];
+					return [
+						` ${padBetween(identity, cwd, contentWidth)}`,
+						` ${padBetween(metrics, formatDiff(stats, theme), contentWidth)}`,
+					].map((line) => truncateToWidth(line, width));
 				},
 			};
 		});

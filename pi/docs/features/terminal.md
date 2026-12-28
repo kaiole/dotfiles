@@ -22,9 +22,21 @@ via [pi-check](../../AGENTS.md#verify) as well as the [browser and motion tests]
 
 ## Footer and usage
 
-The [footer](../../picosystem/footer/index.ts) shows project, branch, session,
-model, thinking level, context usage and extension statuses. [Codex limits](../../picosystem/footer/usage.ts)
-come from HTTP headers or stream events. The dashboard fallback uses stored,
+The [footer](../../picosystem/footer/index.ts) puts the agent on the left and
+the workspace on the right. The first row shows model, thinking level and
+extension statuses opposite the path, branch and session name. For active
+[subagents](../../picosystem/delegate/README.md), `󱚝 2` means two running;
+`+3 queued` means three more waiting.
+
+The second row shows context and Codex usage opposite the [Git diff](../../picosystem/footer/diff.ts).
+The diff counts tracked changes against HEAD across the repo (staged and
+unstaged together), not untracked files. It refreshes on startup, branch
+changes, tool completion and turn settlement, and disappears when clean.
+
+[Codex limits](../../picosystem/footer/usage.ts) come from HTTP headers or
+stream events. A weekly reset shows its local date until the day it resets,
+then its local time, even when the week is the only window. Five-hour
+windows always show the time. The dashboard fallback uses stored,
 unexpired OAuth without renewing tokens or running API-key commands. It never
 blocks a turn; `PI_OFFLINE=1` disables it. See the [usage tests](../../picosystem/footer/test/usage.test.ts).
 

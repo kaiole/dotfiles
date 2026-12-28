@@ -218,10 +218,11 @@ test("the queue runs at most N at once and starts them in order", async () => {
   assert.ok(results.every((result) => !result.isError));
   assert.deepEqual(started, ["q0", "q1", "q2", "q3", "q4"]);
   assert.ok(updates.includes("q4 · mock · subagent-test/mock off: queued (2 ahead)"));
-  assert.ok(statuses.includes("agents 2 running · 3 queued"));
+  assert.ok(statuses.includes("󱚝 1"));
+  assert.ok(statuses.includes("󱚝 2 +3 queued"));
   assert.deepEqual(activities.map(({ active, queued }) => [active, queued]),
     [[1, 0], [2, 0], [2, 1], [2, 2], [2, 3], [2, 2], [2, 1], [2, 0], [1, 0], [0, 0]]);
-  assert.equal(Math.max(...statuses.map((s) => Number(s?.match(/agents (\d+) running/)?.[1] ?? 0))), 2);
+  assert.equal(Math.max(...statuses.map((s) => Number(s?.match(/^󱚝 (\d+)/)?.[1] ?? 0))), 2);
   assert.equal(statuses.at(-1), undefined);
 });
 
