@@ -67,6 +67,7 @@ links=(
   'all    claude/themes                     .claude/themes'
   'all    claude/agents                     .claude/agents'
   'all    skills/brainstorm                 .claude/skills/brainstorm'
+  'all    skills/cpp-base                   .claude/skills/cpp-base'
   'all    skills/socratic-tutor             .claude/skills/socratic-tutor'
   'all    skills/handoff                    .claude/skills/handoff'
   'all    skills/save-idea                  .claude/skills/save-idea'

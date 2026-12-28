@@ -27,6 +27,8 @@ explicit commands:
 - `/skill:review [scope or base ref]` gets an independent review and
   leaves verified fixes uncommitted.
 - `/skill:handoff [scope]` extracts context for another chat.
+- `/skill:cpp-base [project or scope]` adapts a buildable C++23 reference
+  project and its checks. With `skel`, initialize the docs first.
 - `/skill:skel [project name]` sets up a new project's agent docs and checks.
 - `/skill:repo-docs [scope or focus]` writes human-facing docs. It agrees
   on direction before substantial changes and makes routine fixes directly.

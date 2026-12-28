@@ -134,7 +134,7 @@ Offline worker
     const commands = (await client.getCommands()).map(c => c.name);
     for (const name of ['immortalize', 'pdf-index', 'pdf-tools', 'subagents', 'notifi', 'woke']) assert.ok(commands.includes(name), name);
     assert.deepEqual(commands.filter(c => c.startsWith('skill:')).sort(), [
-      'skill:brainstorm', 'skill:dev-memory', 'skill:handoff',
+      'skill:brainstorm', 'skill:cpp-base', 'skill:dev-memory', 'skill:handoff',
       'skill:release-readiness', 'skill:repo-docs', 'skill:review',
       'skill:save-idea', 'skill:ship', 'skill:skel',
     ]);
