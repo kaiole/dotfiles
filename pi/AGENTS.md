@@ -29,11 +29,12 @@ explicit commands:
 - `/skill:handoff [scope]` extracts context for another chat.
 - `/skill:cpp-base [project or scope]` adapts a buildable C++23 reference
   project and its checks. With `skel`, initialize the docs first.
-- `/skill:skel [project name]` sets up a new project's agent docs and checks.
-- `/skill:repo-docs [scope or focus]` writes human-facing docs. It agrees
-  on direction before substantial changes and makes routine fixes directly.
-- `/skill:release-readiness [scope]` checks publication and usability,
-  leaves routine fixes uncommitted and never publishes.
+- `/skill:skel [project name]` sets up or refreshes a project's feature map,
+  agent instructions and `./check`.
+- `/skill:repo-docs [scope or focus]` writes and polishes human-facing docs,
+  asking only about consequential editorial choices.
+- `/skill:release-readiness [scope]` assesses going public and shipping a
+  release separately, leaves routine fixes uncommitted and never publishes.
 
 Both Pi and Claude append arguments when there is no placeholder. Keep
 `socratic-tutor` Claude-only; don't link or discover the entire skills tree.
