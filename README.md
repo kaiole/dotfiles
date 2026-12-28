@@ -3,7 +3,9 @@
 ## dotfiles
 
 Personal config for Linux (Hyprland) and macOS. `scripts/install` symlinks config
-files and directories into place; [`AGENTS.md`](AGENTS.md) lists exactly where each one goes.
+files and directories into place; its [link table](scripts/install) gives exact destinations.
+Use the [feature map](docs/features/README.md) to trace a behavior across
+apps. [`./check`](docs/checks.md) runs offline without applying the config.
 
 ## What's configured
 
@@ -13,6 +15,7 @@ files and directories into place; [`AGENTS.md`](AGENTS.md) lists exactly where e
 | `waybar/` | [Waybar](https://github.com/Alexays/Waybar) | Linux |
 | `rofi/` | [rofi](https://github.com/davatorium/rofi) (launcher, menus) | Linux |
 | `dunst/` | [Dunst](https://dunst-project.org/) (notifications) | Linux |
+| `helium/` | Unpacked browser theme | Linux |
 | `hyprcast/` | Hyprcast overlay | Linux |
 | `satty/` | [Satty](https://github.com/Satty-org/Satty) (screenshot annotation) | Linux |
 | `fontconfig/`, `user-dirs.dirs` | fontconfig, xdg-user-dirs | Linux |
@@ -26,6 +29,8 @@ files and directories into place; [`AGENTS.md`](AGENTS.md) lists exactly where e
 | `ghostty/` | [Ghostty](https://ghostty.org/) | both |
 | `yazi/` | [Yazi](https://github.com/sxyazi/yazi) | both |
 | `sioyek/` | [Sioyek](https://sioyek.info/) (PDF reader) | both |
+| `pz/` | PDF sync and picker | both |
+| `git/` | Global Git config and ignores | both |
 | `fastfetch/`, `btop/` | fastfetch, btop (theme only) | both |
 | `ruff/` | ruff (fallback Python format settings) | both |
 | `scripts/` | Standalone commands, incl. `tmux-sessionizer` and `theme` | both |
@@ -55,7 +60,7 @@ fallback would also restyle the prompt's `➜`/`✗`).
 For private [ideas and development memory](scripts/dev-sync/README.md), set up
 Python 3.9+ and a separate private Git checkout at `~/mem`.
 
-For Pi, see [Pi prerequisites and checks](pi/AGENTS.md#verify), including
+For Pi, see [Pi prerequisites and checks](pi/docs/features/setup.md#verify), including
 Poppler and qpdf for the PDF reader.
 
 ## Install
@@ -107,7 +112,7 @@ One-time setup that `scripts/install` can't do:
   press **Cmd+Shift+,**.
 
 To change colors, add a palette or theme a new app, see
-[`theme/AGENTS.md`](theme/AGENTS.md).
+the [color map](theme/docs/features/README.md).
 
 ## Credits
 

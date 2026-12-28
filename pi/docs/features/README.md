@@ -1,0 +1,25 @@
+# Pi features
+
+[Editing and reload rules](../../AGENTS.md) · [Prerequisites and checks](setup.md#verify)
+
+- [Defaults, commands and tools](setup.md) — model and thinking, `/go`,
+  skills, Exa sign-in, Roblox Studio and loading extensions.
+- [Terminal and sessions](terminal.md) — edit a draft in nvim, browse and
+  copy the transcript, switch projects, read usage or save a `qpi` chat.
+- [Private memory and idea completion](memory.md) — what the model sees,
+  when Pi syncs and how `@` picks notes alongside files.
+- [Headless subagents](../../picosystem/delegate/README.md) — choose access
+  and model, run tasks in parallel, continue or cancel them, diagnose failures.
+- [Reading and citing PDFs](../../picosystem/pdf-reader/README.md) — four
+  default tools, `/pdf-index` for search, `/pdf-tools` for OCR and images.
+- [Agent notifications](../../../scripts/notifi/docs/features/lifecycle.md#pi) — `/notifi`,
+  tmux status and desktop delivery. See Pi's [adapter](../../picosystem/notifi/index.ts)
+  and [tests](../../picosystem/notifi/test/notifi.test.ts).
+- [Stay awake while working](../../picosystem/woke/README.md) — `/woke`,
+  Linux logind and macOS idle inhibitors.
+
+Notifications and sleep share [activity.ts](../../picosystem/activity.ts).
+It tracks blocking UI prompts, compaction, shutdown and active **and queued**
+workers via `delegate:activity`. `agent_end` records an attempt, not completion:
+wait for final `agent_settled` and worker delivery before reporting idle.
+[Run the offline checks](../../AGENTS.md#verify) to exercise both together.

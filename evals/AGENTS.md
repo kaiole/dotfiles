@@ -1,6 +1,6 @@
 # Personal agent experiments
 
-- Read `README.md` and the relevant `suites/<name>/README.md`. Keep new
+- Read the [runner guide](README.md) and the relevant `suites/<name>/README.md`. Keep new
   experiments in ordinary Python; share execution machinery, not judgments.
 - Start with the decision, expected improvement and possible regression. Compare
   against the incumbent unless the question calls for another control. Pin the

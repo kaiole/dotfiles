@@ -10,11 +10,20 @@ switching sessions cancels running and queued work.**
 
 ## Tasks and profiles
 
-`subagent` starts a new task. Names are unique within a parent session.
-`subagent_continue` reopens a finished worker with its saved conversation,
-tools and working directory, even after the parent resumes. Model and
-thinking overrides persist independently. Start a fresh task for a review
-that should not inherit the implementer's conclusions.
+For each `subagent` task choose a capability profile, an exact `provider/model`
+and a supported thinking level. The [tool description](index.ts) lists discovered
+profiles and quality-first Luna/Sol/Astra guidance. Bundled profiles:
+
+- [readonly](agents/readonly.md): local search and Git status, diff, log and show.
+- [workspace](agents/workspace.md): local search, edits and shell commands.
+- [web](agents/web.md): [Exa search and fetch](../../docs/features/setup.md#exa-sign-in) only.
+
+Names are unique within a parent session. Tool results and `/subagents` report
+model and thinking selections and changes. `subagent_continue` reopens a
+finished worker with its saved conversation, tools and working directory,
+even after the parent resumes. Model and thinking overrides persist
+independently. Start a fresh task for a review that should not inherit the
+implementer's conclusions.
 
 [Profiles](agents/) specify access, not model choice. [src/agents.ts](src/agents.ts)
 loads bundled profiles, then `<agent-dir>/agents/`, then the nearest trusted
@@ -45,9 +54,11 @@ would serialize the whole turn, even with free worker slots.
   sees the answer before finishing its run. Success and failure also wake
   an idle parent; cancellation does not start another turn.
 
-`subagent_wait` waits for background work only. It reports status, never
-the answer. Esc interrupts the wait without killing the worker. Keep these
-ordering guarantees when changing delivery:
+Prefer foreground calls, in parallel in one turn. Use `background: true`
+only while the parent has independent work. When that runs out, use
+`subagent_wait` instead of sleeping or polling. It reports background
+status, never the answer. Esc interrupts the wait without killing the worker.
+Keep these ordering guarantees when changing delivery:
 
 1. Enqueue the answer before waking waiters or reporting zero activity.
    Otherwise the parent can go back to sleep or notify completion too early.
@@ -66,7 +77,7 @@ not on disk. Task directories are not automatically deleted.
 
 A zero exit code alone does not mean success. Check the JSON events for a
 nonempty final assistant reply, its stop reason and a non-aborted
-`agent_settled`. The inactivity timeout (default 600 seconds) measures
+`agent_settled`. `subagents.inactivityTimeout` (default 600 seconds) measures
 silence, not total runtime. Cancellation signals the worker's process group
 with SIGTERM and escalates to SIGKILL after five seconds if necessary.
 

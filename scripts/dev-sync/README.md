@@ -1,5 +1,9 @@
 # Private notes
 
+[Commands and retention](#everyday-use) · [Setup and upgrades](#setup) ·
+[Offline, conflict or failed handoff](#operation-and-recovery) ·
+[Pi effort discovery and idea completion](../../pi/docs/features/memory.md)
+
 One private Git checkout, two independent collections:
 
 ```text
@@ -19,13 +23,18 @@ project. A machine without a project still syncs its notes.
 
 ## Everyday use
 
-- Ask to save an idea or use `/skill:save-idea`. In Pi, type `@` or `@audio`
+[One CLI](mem) selects the collection by executable name.
+[Shared vault rules](vault.py) define note boundaries and trash expiry.
+[Zsh shortcuts and completion](../../zsh/README.md#memory-commands) delegate
+to the CLI. This isn't the [floating tmux note](../../tmux/README.md#floating-notes-and-shortcuts).
+
+- Ask to save an idea or use [`/skill:save-idea`](../../skills/save-idea/SKILL.md). In Pi, type `@` or `@audio`
   to browse active ideas. In `~/cfc` ideas appear before files. Elsewhere
   file suggestions come first and local project ideas outrank other ideas.
   Only the chosen README path enters the draft. A session doesn't get a list
   of your other ideas.
 - Pi advertises only the current project's active development effort names.
-  See [the Pi integration](../../pi/AGENTS.md#private-development-memory).
+  The [dev-memory skill](../../skills/dev-memory/SKILL.md) reads and updates them.
 - `idea new SLUG` and `mem new SLUG` reserve a new folder from the project
   and print the absolute path **to write**. Use a short kebab-case slug.
   The command writes the folder marker. Add the README to list the note.
@@ -115,6 +124,11 @@ is not a delivery receipt.
 
 ## Operation and recovery
 
+[dev-sync](dev-sync) owns approval, snapshots, whole-file reconciliation
+and purge. The [Linux timer](../../systemd/dev-sync.timer) and
+[service](../../systemd/dev-sync.service) or [macOS LaunchAgent](local.dev-sync.plist)
+run the same full sync as a manual handoff.
+
 - After displaying the prompt but before the first model request, Pi runs
   `dev-sync --refresh`: reuse a successful refresh less than 60 seconds old,
   otherwise snapshot and fetch without pushing. When Pi settles it runs
@@ -128,6 +142,9 @@ is not a delivery receipt.
 - Without a reachable origin the snapshot remains local. A rejected push is
   never forced. Retry with `dev-sync`. If another edit arrived during fetch,
   the next run snapshots it before trying to apply remote changes again.
+- Partially staged edits to the same file can leave a third version only in
+  the index. Finish staging or commit them before retrying; sync won't
+  overwrite that version.
 - Disjoint changes combine using a temporary Git index, not a rebase of live
   files. If both sides changed the same path differently, even on separate
   lines, **publication of both collections pauses**. `dev-sync` lists the
@@ -147,5 +164,5 @@ Exit codes: 0 success, 1 local failure, 2 remote unavailable or rejected,
 5 busy or changed during sync. Check Linux timer output with
 `journalctl --user -u dev-sync.service`.
 
-Run `python3 scripts/dev-sync/test_sync.py` for isolated two-machine tests
+Run `python3 scripts/dev-sync/test_sync.py` for [isolated two-machine tests](test_sync.py)
 using local disposable repositories only.

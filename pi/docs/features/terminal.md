@@ -1,0 +1,41 @@
+# Terminal and sessions
+
+## Drafts and navigation
+
+[Key overrides](../../config/keybindings.json) include `ctrl+p`/`ctrl+n`
+for selection and `ctrl+y` as an alternative to Tab. Extensions supply
+these shortcuts:
+
+- `ctrl+g` opens the draft in a [tmux split](../../picosystem/split-editor/README.md)
+  ([configured](../../config/split-editor.json) for nvim at 50%). `:wq`
+  replaces the draft, `:cq` keeps the original.
+- `ctrl+f` opens [tmux-sessionizer](../../../scripts/tmux-sessionizer/tmux-sessionizer)
+  from [inside tmux](../../picosystem/tmux-sessionizer/index.ts).
+- `ctrl+b` [browses the fullscreen transcript](../../picosystem/browse/index.ts)
+  with Vim motions. `/` searches, `n/N` repeat, `v/V` select, `y` copies,
+  `G` resumes following output and `q` returns to the draft. See
+  [clipboard routing](../../../docs/features/clipboard.md) for where copies go.
+
+Keep private Pi TUI dependencies in [viewport.ts](../../picosystem/browse/viewport.ts).
+After Pi upgrades, use the [fullscreen probe](../../../scripts/pi-check/probe.ts)
+via [pi-check](../../AGENTS.md#verify) as well as the [browser and motion tests](../../picosystem/browse/test/).
+
+## Footer and usage
+
+The [footer](../../picosystem/footer/index.ts) shows project, branch, session,
+model, thinking level, context usage and extension statuses. [Codex limits](../../picosystem/footer/usage.ts)
+come from HTTP headers or stream events. The dashboard fallback uses stored,
+unexpired OAuth without renewing tokens or running API-key commands. It never
+blocks a turn; `PI_OFFLINE=1` disables it. See the [usage tests](../../picosystem/footer/test/usage.test.ts).
+
+## Save a temporary chat
+
+`⸸` marks an ephemeral session, e.g. [`qpi`](../../../zsh/.zshrc)
+(`pi --no-session`). [`/immortalize [name]`](../../picosystem/immortalize/index.ts)
+waits for idle, saves the conversation and switches to the saved session.
+On an already saved session it reports the path or changes the name.
+
+The last physical entry determines which branch Pi reopens. Append an
+anchor at the active leaf before [publishing the snapshot](../../picosystem/immortalize/session-file.ts)
+without replacing an existing file. See the [snapshot tests](../../picosystem/immortalize/test/session-file.test.ts);
+`pi-check` also verifies that the session ID and conversation survive the switch.

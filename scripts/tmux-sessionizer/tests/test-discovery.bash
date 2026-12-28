@@ -51,6 +51,7 @@ ln -s "$tmp/outside" "$tmp/tree/b/link"
     mkdir -p "$XDG_CONFIG_HOME" "$HOME/personal/rec/parser/src" \
         "$HOME/personal/vibes/tool/src" "$HOME/dotfiles/scripts/notifi" \
         "$HOME/dotfiles/pi/picosystem/footer" "$HOME/dotfiles/.ruff_cache" \
+        "$HOME/dotfiles/docs" "$HOME/dotfiles/pi/docs" \
         "$HOME/.local/share/distrobox/ros-home/personal/robot" \
         "$HOME/vault/books/book" "$HOME/vault/papers/paper" \
         "$HOME/.config" "$HOME/.codex" "$HOME/.ssh" "$HOME/.pi"
@@ -66,7 +67,7 @@ ln -s "$tmp/outside" "$tmp/tree/b/link"
         prod downloads images media; do
         grep -Fx "$HOME/$path" "$tmp/projects" >/dev/null
     done
-    for path in .local .config .codex .ssh .pi dotfiles/.ruff_cache \
+    for path in .local .config .codex .ssh .pi dotfiles/.ruff_cache dotfiles/docs dotfiles/pi/docs \
         prod/child downloads/child images/child media/child \
         personal/rec/parser/src personal/vibes/tool/src; do
         if grep -Fx "$HOME/$path" "$tmp/projects"; then exit 1; fi

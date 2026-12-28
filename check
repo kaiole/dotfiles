@@ -1,0 +1,95 @@
+#!/usr/bin/env bash
+# Offline checkout checks, not a dry run of the installed desktop.
+set -eu
+cd "$(dirname "$0")"
+unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY GIT_INDEX_FILE
+unset GIT_CONFIG_COUNT GIT_CONFIG_PARAMETERS GIT_TEMPLATE_DIR
+case "$*" in
+    ''|docs) ;;
+    *) echo 'usage: ./check [docs]' >&2; exit 2 ;;
+esac
+python3 -B docs/check_links.py
+[[ $# == 0 ]] || exit 0
+
+# Keep fixtures away from the caller's Git hooks, Pi, tmux and home.
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+unset TMUX TMUX_PANE ZDOTDIR FPATH BASH_ENV
+unset PI_SDK WOKE_TEST_SYSTEMD FZF_DEFAULT_OPTS FZF_DEFAULT_OPTS_FILE
+export HOME="$work" XDG_CONFIG_HOME="$work/.config" XDG_CACHE_HOME="$work/.cache"
+export XDG_STATE_HOME="$work/.state" XDG_DATA_HOME="$work/.local/share"
+export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null PYTHONDONTWRITEBYTECODE=1
+export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=/dev/null
+
+echo 'Private notes: disposable repositories'
+python3 scripts/dev-sync/test_sync.py
+if [[ -e skills/.git ]]; then
+    echo 'Skills: skel template in a disposable repository'
+    skills/skel/test
+fi
+
+echo 'Session discovery and shell commands'
+bash scripts/tmux-sessionizer/tests/test-discovery.bash
+if command -v fzf >/dev/null; then
+    bash scripts/tmux-sessionizer/tests/test-sessionizer.bash
+else
+    echo 'SKIP session picker: needs fzf'
+fi
+if command -v zsh >/dev/null; then
+    for f in zsh/.zshenv zsh/.zshrc zsh/.zshrc.local.* zsh/*.zsh zsh/shared/*.zsh \
+             zsh/completions/* scripts/install scripts/theme/theme; do
+        zsh -fn "$f"
+    done
+    zsh -f zsh/tests/memory.zsh
+    if command -v jq >/dev/null; then
+        zsh -f scripts/awake/test.zsh
+    else
+        echo 'SKIP awake fixtures: need jq'
+    fi
+    if [[ $(uname -s) == Linux ]]; then
+        bash scripts/tmux-sessionizer/tests/test-ros-picker.bash
+        if command -v flock >/dev/null && command -v timeout >/dev/null; then
+            bash scripts/tmux-sessionizer/tests/test-ros-startup.bash
+        else
+            echo 'SKIP ROS startup: needs flock and timeout'
+        fi
+    fi
+else
+    echo 'SKIP shell and ROS fixtures: need zsh'
+fi
+
+if command -v nvim >/dev/null &&
+    nvim --headless -u NONE -i NONE -c 'if !has("nvim-0.12") | cquit | endif' -c qa; then
+    echo 'Neovim without user config; theme render in a temporary checkout'
+    (
+        cd nvim
+        for test in clipboard cpp sessionizer statusline whitebox; do
+            nvim --headless -u NONE -i NONE -l "tests/$test.lua"
+        done
+    )
+    git init -q "$work/render"
+    cp .gitignore "$work/render/"
+    mkdir "$work/render/theme"
+    cp -R theme/*.lua theme/palettes theme/templates "$work/render/theme/"
+    (
+        cd "$work/render"
+        nvim -u NONE -i NONE -l theme/build.lua >/dev/null
+        nvim -u NONE -i NONE -l theme/build.lua --check
+    )
+else
+    echo 'SKIP editor and theme fixtures: need Neovim 0.12+'
+fi
+
+if command -v node >/dev/null &&
+    node -e 'const [major, minor] = process.versions.node.split(".").map(Number);
+             if (major < 22 || major === 22 && minor < 19) process.exit(1)'; then
+    echo 'Pi: isolated TypeScript tests (no installed Pi or provider)'
+    for pkg in browse dev-memory footer notifi woke split-editor; do
+        dir=pi/picosystem/$pkg
+        if [[ $pkg == split-editor && ! -e $dir/.git ]]; then continue; fi
+        echo "  $pkg"
+        node --experimental-strip-types --test --test-reporter=dot "$dir"/test/*.test.ts
+    done
+else
+    echo 'SKIP Pi fixtures: need Node with TypeScript support (22.19+)'
+fi

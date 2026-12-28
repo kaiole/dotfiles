@@ -16,7 +16,7 @@ switching still work. The club's `start_tmux_session.sh` is not involved.
 - Prefix + `%` / `"`: split into a new Ubuntu pane in that directory.
 - Ctrl-F at a container Zsh prompt or in the container Neovim's normal mode:
   open the **host** sessionizer picker. Neovim's own mapping cannot reach the
-  host script, so `nvim/lua/config/sessionizer.lua` keeps an `nvim-normal` file
+  host script, so [Neovim](../../nvim/lua/config/sessionizer.lua) keeps an `nvim-normal` file
   in the pane's state directory while in normal mode, and `ros-tmux picker`
   treats it like the prompt marker. In other Neovim modes and during any other
   foreground command, Ctrl-F is forwarded to the application.
@@ -36,19 +36,19 @@ bypass `default-command` and must themselves enter the container if required.
 
 ## Implementation
 
-- `tmux-sessionizer.conf`: discovers the dedicated home's `personal` directory
+- [tmux-sessionizer.conf](tmux-sessionizer.conf): discovers the dedicated home's `personal` directory
   and assigns the `ros` preset to it.
-- `presets/ros`: session-local container/root/default-command settings; replaces
+- [presets/ros](presets/ros): session-local container/root/default-command settings; replaces
   sessionizer's freshly created host shell, then opens the editor window.
-- `ros-tmux`: host-side shell launcher and window/split/picker dispatch.
-- `ros-zsh/.zshrc`: selected with `ZDOTDIR` only for these panes. Loads the
+- [ros-tmux](ros-tmux): host-side shell launcher and window/split/picker dispatch.
+- [ros-zsh/.zshrc](ros-zsh/.zshrc): selected with `ZDOTDIR` only for these panes. Loads the
   container's own `$HOME/.zshrc`, then installs directory/prompt hooks. Does not
   source the host shell configuration or pyenv.
-- `../../tmux/tmux.conf`: in sessions with `@ros_container`, routes the ordinary
+- [tmux bindings](../../tmux/tmux.conf): in sessions with `@ros_container`, routes the ordinary
   window/split keys and Ctrl-F through the helper; its picker decides between
   sessionizer and forwarding (see Keys). Other sessions run plain tmux commands
   and never invoke the helper, which refuses non-ROS panes.
-- `../../zsh/ros.zsh` (the container's `.zshrc`): sources the micro-ROS overlay,
+- [ROS shell setup](../../zsh/ros.zsh) (the container's `.zshrc`): sources the micro-ROS overlay,
   which chains `/opt/ros/jazzy`; jazzy alone only when the overlay is missing.
 
 Directory reports use a private `mktemp` directory under shared `/tmp`, one per
@@ -116,6 +116,8 @@ The host's installed tools and the club repos are not modified by this feature.
 Distrobox still exposes host files; this is workspace separation, not a sandbox.
 
 ## Validation
+
+[Shell fixtures and integration tests](tests/) · [Neovim mode tests](../../nvim/tests/sessionizer.lua)
 
 ```sh
 bash scripts/tmux-sessionizer/tests/test-discovery.bash

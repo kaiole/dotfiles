@@ -42,7 +42,7 @@ case $OSTYPE in
 esac
 
 # "<platform> <path in the repo> <link under ~>"; platform is all, linux or
-# darwin. Keep the Components table in AGENTS.md in step with this.
+# darwin. Update the affected route in docs/features/README.md when wiring components.
 links=(
   'all    nvim                              .config/nvim'
   'all    tmux                              .config/tmux'
