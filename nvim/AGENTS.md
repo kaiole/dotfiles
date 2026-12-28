@@ -3,39 +3,18 @@
 Plain-Lua config (no framework), Neovim 0.12+, built-in `vim.pack`.
 This is `~/dotfiles/nvim`, symlinked to `~/.config/nvim`. Leader is `<Space>`.
 
-## How to investigate
-
-Questions here are usually about the user's editing and development
-workflows, not just Neovim UI: this repo defines project templates and tool
-policies. A tool's policy may live in a snippet for another filetype, and the
-path from a shortcut to its policy often leaves this directory. Snippets are
-templates; tools read the project files generated from them, which may have
-drifted from the template.
-
 ## Templates and development policy
 
-Snippet filenames describe the filetype where they expand, not necessarily
-which language or workflow they configure.
+The C++ project baseline lives outside Neovim in
+`../skills/cpp-base/template/`. Its clang configs, CMake presets and
+`./check` are ordinary project files. Inspect the project's own copies
+for the active policy; they may differ from the template.
 
 | Purpose | Source and entry points |
 | --- | --- |
-| `.clangd`, `.clang-format`, `.clang-tidy` | `snippets/yaml.lua`: `clangd` (database in `build/dev`), `fmt`, `tidy`, `tidychill` (relaxations for `tests/`) |
 | `.ocamlformat` | `snippets/conf.lua`: `ofmt` (default profile, pinned version, one line per match case, `;;` after multi-line top-level definitions); `.ocamlformat` is mapped to the `conf` filetype in `lua/plugins/lsp.lua` |
-| CMake project files | `snippets/cmake.lua`: `cm` (top-level `CMakeLists.txt`), `cmsolo`/`cmsoloh` (`cm` plus one library at the root, named after the `project()` field), `cmwarn` (`<ns>::warnings`), `cminstall` + `cmconfig` (install export, package config). Its header comment states the rules every target follows |
-| Library `CMakeLists.txt` | `snippets/cmake.lua`: `cmlib` (STATIC), `cmlibh` (header-only). Name defaults to the buffer's directory in snake_case, namespace to the nearest `project()` (`lua/config/cmake.lua`) |
-| Dependencies and test/bench executables | `snippets/cmake.lua`: `cmfetch` (system package, else pinned, hashed download), `cmgt`/`cmgb` (GoogleTest/Benchmark that way), `cmgtx`/`cmgbx` (executables in `<lib>/tests`, `<lib>/bench`, linking the alias in the parent's saved `CMakeLists.txt`); `cmapp` (executable in `apps/CMakeLists.txt`: target `<project>_<name>`, binary `<name>`, main in `apps/<name>.cpp`) |
-| CMake presets | `snippets/json.lua`: `cmpresets` (`dev` ASan/UBSan, `tsan`, `lint` clang-tidy, `release`/`release-clang`; warnings as errors, header self-containment check) |
-| C++ gate script | `snippets/sh.lua`: `check` (clang-format, then the `lint`, `dev`, `tsan`, `release` workflows) |
 | Markdown prompt drafts and notes | `snippets/markdown.lua`: `draft` (coding prompt), `frontmatter`, wiki `link`, `sol`, math/LaTeX and more |
-| C++ project starter | `:Cpp [directory]` → `lua/config/actions/cpp_project.lua`: writes the files above from the saved snippets plus `.gitignore`, then expands `cm` into `CMakeLists.txt` |
-| C++ single-library project | `:CppSolo[!] [directory]` → `create_solo` in `lua/config/actions/cpp_project.lua`: `:Cpp`'s files plus `include/<name>/<name>.hpp`, source (not with `!`), `tests/`; expands `cmsolo` (`!`: `cmsoloh`) into `CMakeLists.txt`. For a project that is one library; use `:Cpp` + `:CppLib` when it holds several or an app |
-| C++ library starter | `:CppLib[!] <directory>` → `lua/config/actions/cpp_lib.lua`: header, source (not with `!`), `tests/`; expands `cmlib` (`!`: `cmlibh`); puts the parent's `add_subdirectory(...)` line in the unnamed register instead of editing it |
-| Competitive-programming starter | `:Whitebox <directory>` → `lua/config/actions/comp_prog.lua`: creates and opens `main.cpp`, then changes Neovim's cwd to its directory |
-
-The starters are registered in `lua/config/cmds.lua` and share
-`lua/config/actions/scaffold.lua`: they only create missing files (an existing
-path or modified buffer is skipped) and never touch Git or the build.
-Only `:Whitebox` changes cwd.
+| Competitive-programming starter | `:Whitebox <directory>` in `lua/config/cmds.lua` → `lua/config/actions/comp_prog.lua`: creates and opens `main.cpp`, then changes Neovim's cwd to its directory. Refuses existing paths and unsaved buffers. |
 
 ## Editor behavior and tool connections
 
@@ -45,7 +24,7 @@ Only `:Whitebox` changes cwd.
 | Options, typing indentation, search, undo persistence | `lua/config/set.lua`: two-space defaults, four-space C/C++ overrides, spaces rather than tabs; persistent undo in Neovim's default `stdpath("state")/undo` |
 | Explicit formatting | `lua/plugins/conform.lua`: normal/visual `gw` → filetype formatter, LSP fallback; synchronous, no format-on-save |
 | Formatter selection and arguments | Same file: C/C++ → clang-format (`-style=file`, LLVM fallback); JS/TS/Markdown/JSON/HTML/CSS/YAML → Prettier; CMake → cmake-format; Rust → rustfmt; OCaml (`.ml`/`.mli`) → ocamlformat (conform passes `--enable-outside-detected-project`); dune files → `dune format-dune-file`; Lua/Luau → StyLua; Python → ruff format (80 columns from user-level `~/dotfiles/ruff/ruff.toml` unless the project configures ruff); sh/Bash → shfmt; Java has no entry, so `gw` uses jdtls's formatter |
-| Snippet loading and navigation | `lua/plugins/luasnip.lua` loads `snippets/<filetype>.lua` the first time that filetype opens; insert/select `<C-j>` / `<C-k>` jump, `<C-n>` / `<C-p>` cycle choices. C++ workflow snippets come out `gw`-formatted; CMake ones reformat themselves on leaving their last field (`format_when_done`) |
+| Snippet loading and navigation | `lua/plugins/luasnip.lua` loads `snippets/<filetype>.lua` the first time that filetype opens; insert/select `<C-j>` / `<C-k>` jump, `<C-n>` / `<C-p>` cycle choices |
 | Completion and signature help | `lua/plugins/blink.lua` → LuaSnip, LSP, path, buffer, vault frontmatter-tag (`lua/config/frontmatter_tags.lua`) sources; Blink default keymap with local overrides (`<Tab>` disabled, `<C-s>` signature toggle, `<C-k>` reserved for snippets) |
 | Language intelligence and diagnostics | `lua/plugins/lsp.lua` enables lua_ls, luau_lsp, ts_ls, eslint, rust_analyzer, clangd, pyright, neocmake, markdown_oxide, ocamllsp (from the active opam switch on `$PATH`), jdtls (AUR `jdtls`; one `-data` workspace per root under `~/.cache/jdtls/workspace`, so two projects can run at once); it also maps `.mli`/`.mll`/`.mly` to `ocamlinterface`/`ocamllex`/`menhir` so they get the right parser and LSP language id, with `ftplugin/` and `indent/ocamlinterface.lua` reusing Neovim's OCaml settings; lua_ls gets Neovim API types from `$VIMRUNTIME`; `grd` definition; clangd runs with `--log=error` (its default info logging bloats `lsp.log`) and `-j=2` (lower peak memory while indexing); servers installed externally, no Mason |
 | Syntax and semantic highlighting | `lua/plugins/treesitter.lua` installs/starts parsers and, after startup, precompiles queries for the cwd project's languages (first C++ buffer otherwise stalls ~400 ms); `after/queries/cpp/highlights.scm` extends C++ captures; LSP semantic tokens also contribute; highlight styles in `colors/palette.lua` |
@@ -138,8 +117,7 @@ before touching colors.
 
 | Test | Covers | Needs |
 | --- | --- | --- |
-| `cpp_project`, `cpp_lib` | `:Cpp`, `:CppSolo`, `:CppLib` | LuaSnip |
-| `snippet_format` | C++ snippets come out `gw`-formatted | cmake-format, Prettier, shfmt |
+| `whitebox` | Competitive-programming starter and overwrite protection | — |
 | `cpp` | header/source navigation and creation | — |
 | `statusline` | Git segment | git |
 | `clipboard` | Immediate paste, large copies and failed writes, using stub tmux and clipboard tools | — |
