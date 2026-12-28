@@ -45,7 +45,7 @@ Both Pi and Claude append arguments when there is no placeholder. Keep
 | --- | --- |
 | `pdf-reader/` | Submodule. Four PDF tools with reading/citation guidance, `/pdf-index` for search maintenance, `/pdf-tools` for optional OCR/images. See its README. |
 | `split-editor/` | Submodule. Edit the prompt in a tmux split with nvim. |
-| `browse/` | `ctrl+b` for Vim-style transcript navigation and copying. Fullscreen TUI private dependencies live in `viewport.ts`. |
+| `browse/` | `ctrl+b` browses the fullscreen transcript with Vim motions. `/` searches, `n/N` repeat, `v/V` select, `y` copies, `G` resumes following output and `q` returns to the draft. Private TUI dependencies live in `viewport.ts`. |
 | `footer/` | Project, model, reasoning, context, `⸸` for ephemeral sessions and extension statuses. `usage.ts` reads Codex limits from responses; the dashboard fallback uses stored OAuth, never waits on a turn and is disabled with `PI_OFFLINE=1`. |
 | `delegate/` | Headless workers. `/subagents` lists tasks, `/subagents cancel <name>` stops one. Profiles in `agents/`, task dirs in `~/.pi/agent/subagents/`. |
 | `notifi/` | Running, attention, completion and failure via `notifi` (tmux on both platforms, native macOS banners, dunst on Hyprland). See `../scripts/notifi/README.md`. |
@@ -68,7 +68,7 @@ and `thinking` changes persist independently. Tool results and `/subagents`
 show the selection and transitions. Prefer foreground calls (parallel in
 one turn). Use `background: true` only when the parent has independent work,
 then `subagent_wait` instead of sleeping or polling. Results still arrive
-automatically. See [the design](picosystem/idea/headless-subagents.md).
+automatically. See the [delegate README](picosystem/delegate/README.md).
 `subagents.concurrency` is 32 per parent session; extra calls queue in order.
 `subagents.inactivityTimeout` defaults to 600 seconds.
 [Exa](https://docs.exa.ai/reference/exa-mcp) is rate-limited. If unavailable,

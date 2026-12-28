@@ -1,0 +1,75 @@
+# Headless subagents
+
+Each task runs in a separate Pi process with its own conversation. Workers
+share the checkout, not the parent's transcript. Give each worker a
+self-contained task and assign non-overlapping files to concurrent editors.
+
+Use `/subagents` to see status, model changes and the command to open each
+worker's session. Use `/subagents cancel <name>` to stop one. **Reloading or
+switching sessions cancels running and queued work.**
+
+## Tasks and profiles
+
+`subagent` starts a new task. Names are unique within a parent session.
+`subagent_continue` reopens a finished worker with its saved conversation,
+tools and working directory, even after the parent resumes. Model and
+thinking overrides persist independently. Start a fresh task for a review
+that should not inherit the implementer's conclusions.
+
+[Profiles](agents/) specify access, not model choice. [src/agents.ts](src/agents.ts)
+loads bundled profiles, then `<agent-dir>/agents/`, then the nearest trusted
+project's `.pi/agents/`. The last definition wins. A broken override disables
+the profile rather than falling back to potentially broader permissions.
+Frontmatter takes `name`, `description`, `tools` and optional `extensions`
+and `skills`. The body and preloaded skills go into the worker prompt.
+
+Workers start with `--no-extensions` and an explicit tool list. Only the
+bundled `web` profile loads MCP, without project overrides. Profiles cannot
+list `subagent*` tools, and the extension skips registration when
+`PI_SUBAGENT=1`. This prevents recursive delegation through the tools, not
+arbitrary shell execution: a worker with Bash can still launch Pi itself.
+
+## Scheduling and delivery
+
+[src/run.ts](src/run.ts) owns one FIFO queue per parent session.
+`subagents.concurrency` limits running processes (default 32), not total
+submissions. Keep Pi's parallel tool execution: marking a tool sequential
+would serialize the whole turn, even with free worker slots.
+
+[index.ts](index.ts) handles two delivery paths:
+
+- **Foreground** calls return the answer and usage together as a tool result.
+  Aborting the call cancels the task.
+- **Background** calls return immediately. Usage is recorded as it arrives.
+  Completion sends a `subagent-result` steering message so a busy parent
+  sees the answer before finishing its run. Success and failure also wake
+  an idle parent; cancellation does not start another turn.
+
+`subagent_wait` waits for background work only. It reports status, never
+the answer. Esc interrupts the wait without killing the worker. Keep these
+ordering guarantees when changing delivery:
+
+1. Enqueue the answer before waking waiters or reporting zero activity.
+   Otherwise the parent can go back to sleep or notify completion too early.
+2. Track pending deliveries separately from running tasks. Pi can deliver
+   one steer per turn, interleave user input, or discard queued messages.
+   A task name alone cannot identify a delivery: a continued worker can
+   finish again before its previous answer arrives.
+
+## Diagnosing a worker
+
+Look in `<agent-dir>/subagents/<parent-session-id>/<name>/`. The directory
+holds the saved configuration and status (`meta.json`), appended instructions
+(`prompt.md`), Pi transcript (`session/`), full latest result (`result.md`)
+and any stderr (`stderr.log`). Large answers are truncated for the parent,
+not on disk. Task directories are not automatically deleted.
+
+A zero exit code alone does not mean success. Check the JSON events for a
+nonempty final assistant reply, its stop reason and a non-aborted
+`agent_settled`. The inactivity timeout (default 600 seconds) measures
+silence, not total runtime. Cancellation signals the worker's process group
+with SIGTERM and escalates to SIGKILL after five seconds if necessary.
+
+Run [`pi-check`](../../AGENTS.md#verify) offline. The [delegate tests](test/delegate.test.ts)
+exercise real Pi processes with a mock provider, including queue order,
+cancellation, interleaved steering and usage accounting.
