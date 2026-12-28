@@ -130,8 +130,8 @@ export default function (pi: ExtensionAPI) {
 					const statuses = [...extensions.values()]
 						.map((text) => text.replace(/[\r\n\t ]+/g, " ").trim())
 						.filter(Boolean).join(separator);
-					const identity = [session, agents && theme.fg("muted", agents), statuses && theme.fg("muted", statuses)]
-						.filter(Boolean).join("   ");
+					const identity = session + (agents ? separator + theme.fg("muted", agents) : "")
+						+ (statuses ? "   " + theme.fg("muted", statuses) : "");
 
 					const contentWidth = Math.max(0, width - 1);
 					return [
