@@ -36,44 +36,6 @@ end
 
 return {
 	-- Markdown snippets
-	s("draft", {
-		t("# "),
-		i(1, "Task title"),
-		t({ "", "", "## Problem", "" }),
-		i(2, "What happens now, and what should happen instead? Include an example or reproduction if useful."),
-		t({ "", "", "## Context", "" }),
-		i(3, "Relevant code, files, architecture, and prior attempts."),
-		t({ "", "", "## Constraints", "" }),
-		i(4, "What must stay compatible or unchanged? Distinguish requirements, preferences, and non-goals."),
-		t({ "", "", "## Proposed approach (optional)", "" }),
-		i(5, "My current idea and uncertainties. Evaluate this approach rather than assuming it is correct."),
-		t({ "", "", "## Done when", "" }),
-		i(6, "Observable behavior or tests that demonstrate success."),
-		t({ "", "", "## How you're graded", "" }),
-		i(7, {
-			"- Correctness over cleverness.",
-			"- Fix the underlying cause, not just the symptom.",
-			"- Prefer a simple solution that fits the existing code.",
-			"- Avoid unrelated changes and unnecessary abstractions.",
-			"- Explain verification performed and any remaining uncertainty.",
-		}),
-		t({ "", "", "## Deliverable", "" }),
-		i(
-			8,
-			"Implement the change, investigate the cause, or propose a plan? Include expectations for the final response."
-		),
-		t({ "", "" }),
-		i(0),
-	}),
-
-	s("gamma", {
-		t("\\gamma"),
-	}),
-
-	s("subseteq", {
-		t("\\subseteq"),
-	}),
-
 	s("bold", {
 		c(1, {
 			sn(nil, {
@@ -253,70 +215,6 @@ return {
 		i(0),
 	}),
 
-	s("setminus", {
-		t("\\setminus"),
-	}),
-
-	s("emptyset", {
-		t("\\emptyset"),
-	}),
-
-	s("notin", {
-		t("\\notin"),
-	}),
-
-	s("in", {
-		t("\\in"),
-	}),
-
-	s("neq", {
-		t("\\neq"),
-	}),
-
-	s("geq", {
-		t("\\geq"),
-	}),
-
-	s("leq", {
-		t("\\leq"),
-	}),
-
-	s("cap", {
-		t("\\cap"),
-	}),
-
-	s("cup", {
-		t("\\cup"),
-	}),
-
-	s("ldots", {
-		t("\\ldots"),
-	}),
-
-	s("cdots", {
-		t("\\cdots"),
-	}),
-
-	s("cdot", {
-		t("\\cdot"),
-	}),
-
-	s("times", {
-		t("\\times"),
-	}),
-
-	s("therefore", {
-		t("\\therefore"),
-	}),
-
-	s("forall", {
-		t("\\forall"),
-	}),
-
-	s("quad", {
-		t("\\quad"),
-	}),
-
 	s("text", {
 		t("\\text{"),
 		i(1),
@@ -375,10 +273,6 @@ return {
 		i(1),
 		t("}"),
 		i(0),
-	}),
-
-	s("square", {
-		t("\\square"),
 	}),
 
 	s("phantom", {

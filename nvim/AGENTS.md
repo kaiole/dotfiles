@@ -13,7 +13,7 @@ for the active policy; they may differ from the template.
 | Purpose | Source and entry points |
 | --- | --- |
 | `.ocamlformat` | `snippets/conf.lua`: `ofmt` (default profile, pinned version, one line per match case, `;;` after multi-line top-level definitions); `.ocamlformat` is mapped to the `conf` filetype in `lua/plugins/lsp.lua` |
-| Markdown prompt drafts and notes | `snippets/markdown.lua`: `draft` (coding prompt), `frontmatter`, wiki `link`, `sol`, math/LaTeX and more |
+| Markdown notes | `snippets/markdown.lua`: `frontmatter`, wiki `link`, `sol`, math/LaTeX and more |
 | Competitive-programming starter | `:Whitebox <directory>` in `lua/config/cmds.lua` → `lua/config/actions/comp_prog.lua`: creates and opens `main.cpp`, then changes Neovim's cwd to its directory. Refuses existing paths and unsaved buffers. |
 
 ## Editor behavior and tool connections
