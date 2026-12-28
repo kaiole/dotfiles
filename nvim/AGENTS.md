@@ -55,7 +55,7 @@ These are entry points; read the owning file for exact modes and overrides.
 | Generic editing | `lua/config/map.lua`: `<C-c>` escape, centered scrolling/jumps/search, visual `J`/`K` move lines, `<leader>y`/`<leader>Y` system clipboard, `<leader>d` black-hole delete, `<leader>w` toggle line wrap |
 | File/text/Git/help/diagnostic search | `lua/plugins/telescope.lua`: `<leader>ff`, `<leader>fd` (directories → oil), `<leader>gr`, `<leader>gf`, `<leader>gs`, `<leader>ht`, `<leader>vd`; also owns picker settings and loads the native fzf sorter (falls back to Telescope's Lua sorter with a warning if unbuilt); `find_files` uses `fd` (`fdfind` on Debian/Ubuntu, e.g. the ROS distrobox) and honors `.gitignore` (shows dotfiles, excludes `.git` and binary extensions), no global ignore patterns |
 | Directory editing | `lua/plugins/oil.lua`: `<leader>nw`, default directory explorer, hidden files shown |
-| C/C++ header/source navigation | `lua/config/cpp.lua`: buffer-local `<leader>hd` switch, `<leader>hs` split/reuse window; clangd lookup → adjacent `.cpp`/`.hpp` fallback → editable creation path with file completion; missing parent directories require confirmation; new sources are empty, headers get `#pragma once` |
+| C/C++ header/source navigation | `lua/config/cpp.lua`: buffer-local `<leader>hd` switch, `<leader>hs` focus a visible counterpart or split; clangd lookup → adjacent `.cpp`/`.hpp` fallback. Only opens existing files |
 | Undo history | `lua/plugins/undotree.lua`: `<leader>u` toggles mbbill/undotree (tree plus diff panel; `g:undotree_*` options); persistence configured in `lua/config/set.lua` |
 | Session launcher | `lua/config/sessionizer.lua` (set up from `map.lua`): `<C-f>` → `~/.local/bin/tmux-sessionizer`; in ROS distrobox panes (`$ROS_TMUX_STATE`) it instead reports normal mode so host tmux opens the picker; source in `~/dotfiles/scripts/tmux-sessionizer/` (`ROS.md`) |
 | Command center | `lua/plugins/command_center.lua` → local plugin `~/personal/vibes/command-center` (owns its behavior); skipped if missing |
@@ -118,7 +118,7 @@ before touching colors.
 | Test | Covers | Needs |
 | --- | --- | --- |
 | `whitebox` | Competitive-programming starter and overwrite protection | — |
-| `cpp` | header/source navigation and creation | — |
+| `cpp` | header/source navigation and split reuse | — |
 | `statusline` | Git segment | git |
 | `clipboard` | Immediate paste, large copies and failed writes, using stub tmux and clipboard tools | — |
 | `sessionizer` | ROS mode reporting | — |
