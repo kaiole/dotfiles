@@ -149,7 +149,7 @@ export default function delegate(pi: ExtensionAPI) {
     if (runner?.root === root) return runner;
     if (runner) void closeRunner();
     const settings = (pi.getSettings() as Settings).subagents ?? {};
-    const concurrency = Math.max(1, Math.floor(positive(settings.concurrency, 8)));
+    const concurrency = Math.max(1, Math.floor(positive(settings.concurrency, 32)));
     runner = new Runner(root, concurrency, positive(settings.inactivityTimeout, 600) * 1000,
       (active, queued) => activity(ctx, active, queued));
     return runner;

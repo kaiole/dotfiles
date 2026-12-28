@@ -149,7 +149,7 @@ A worker with `bash` can still run `pi -p` itself. Accepted.
 
 ## Queue
 
-- `subagents.concurrency` defaults to 8 per parent session. Extra calls queue
+- `subagents.concurrency` defaults to 32 per parent session. Extra calls queue
   in submission order rather than being rejected.
 - A queued synchronous call shows "queued (n ahead)" through `onUpdate`.
 - Status line: `agents 3 running · 5 queued` while any run.
