@@ -114,8 +114,8 @@ export default function (pi: ExtensionAPI) {
 
 					const model = ctx.model;
 					const thinkingLevel = model?.reasoning ? ctx.thinkingLevel : undefined;
-					const modelLine = theme.fg("text", model?.name || model?.id || "no-model")
-						+ (thinkingLevel ? theme.fg("muted", ` · ${thinkingLevel}`) : "");
+					const modelName = model?.name || model?.id || "no-model";
+					const modelLine = theme.fg("muted", `${modelName}${thinkingLevel ? ` · ${thinkingLevel}` : ""}`);
 					const primaryUsage = formatUsageLimit(usage.primary, theme);
 					const secondaryUsage = formatUsageLimit(usage.secondary, theme);
 					const separator = theme.fg("thinkingLow", " | ");
