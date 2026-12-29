@@ -28,7 +28,7 @@ function setup(t: TestContext, child = false) {
   t.after(() => { if (tmux !== undefined) process.env.TMUX = tmux; });
   t.mock.timers.enable({ apis: ["setInterval"] });
   const branch: SessionEntry[] = [];
-  const ui = { text: "", idle: true, pending: false };
+  const ui = { status: undefined as string | undefined, text: "", idle: true, pending: false };
   const sent: unknown[] = [];
   const activity: unknown[] = [];
   const hooks = new Map<string, (...args: unknown[]) => any>();
@@ -46,7 +46,7 @@ function setup(t: TestContext, child = false) {
       getSessionFile: () => f.session(job.thread).file, getSessionName: () => "test",
       getSessionId: () => job.thread, getBranch: () => branch, getLeafId: () => branch.at(-1)?.id ?? null,
     },
-    ui: { setStatus() {}, notify() {}, onTerminalInput: () => () => {}, getEditorText: () => ui.text },
+    ui: { setStatus(key: string, value?: string) { if (key === "threads") ui.status = value; }, notify() {}, onTerminalInput: () => () => {}, getEditorText: () => ui.text },
   } as unknown as ExtensionContext;
   member = new Member(pi, ctx, new Store(path), dir);
   const tick = () => t.mock.timers.tick(801);
@@ -61,6 +61,20 @@ function setup(t: TestContext, child = false) {
     hooks.get("context_with_system")!({ messages }, ctx);
   return { ...f, job, member, tick, ui, sent, activity, branch, boundary, projection };
 }
+
+test("footer separates child slots from pending mail", t => {
+  const { ui, tick, run, done, child, parent } = setup(t);
+  ui.pending = true;
+  tick();
+  assert.equal(ui.status, undefined);
+  const first = run();
+  child(parent, "second");
+  tick();
+  assert.equal(ui.status, " 1/2");
+  done(first);
+  tick();
+  assert.equal(ui.status, " 0/1 · 1 pending");
+});
 
 test("a rejected first brief rolls back its temporary assignment binding", t => {
   const { member, parent, db, pane, ui } = setup(t);

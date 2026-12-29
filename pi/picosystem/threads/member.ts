@@ -405,8 +405,9 @@ export class Member {
         } else if (this.warning?.child) this.warning = undefined;
       }
       const state = job.state === "interrupted" ? "interrupted" : held(this.db, job) ? "paused" :
-        draining(this.db, job) ? "starts paused" : job.wait || job.state;
-      text = `threads ${state}${children.length ? ` ${active}/${children.length}` : ""}${pending ? ` · ${pending} new` : ""}`;
+        draining(this.db, job) ? "starts paused" : job.wait === "children" ? undefined : job.wait;
+      const parts = [children.length && `${active}/${children.length}`, pending && `${pending} pending`, state].filter(Boolean);
+      if (parts.length) text = ` ${parts.join(" · ")}`;
     }
     if (this.status !== text) this.ctx.ui.setStatus("threads", this.status = text);
   }

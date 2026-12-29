@@ -125,12 +125,14 @@ export default function (pi: ExtensionAPI) {
 						: `${theme.fg("warning", "⸸")} ${modelLine}`;
 
 					const extensions = new Map(footerData.getExtensionStatuses());
-					const agents = extensions.get("subagents");
+					const agents = [extensions.get("subagents"), extensions.get("threads")]
+						.flatMap(status => status ? [theme.fg("muted", status)] : []).join(separator);
 					extensions.delete("subagents");
+					extensions.delete("threads");
 					const statuses = [...extensions.values()]
 						.map((text) => text.replace(/[\r\n\t ]+/g, " ").trim())
 						.filter(Boolean).join(separator);
-					const identity = session + (agents ? separator + theme.fg("muted", agents) : "")
+					const identity = session + (agents ? separator + agents : "")
 						+ (statuses ? "   " + theme.fg("muted", statuses) : "");
 
 					const contentWidth = Math.max(0, width - 1);
