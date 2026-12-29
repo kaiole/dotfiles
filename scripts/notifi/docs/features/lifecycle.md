@@ -110,10 +110,26 @@ notify on stops.
   `agent_settled`, compaction and worker result delivery so retries and
   queued follow-ups don't produce extra stops. `show` reports `finished`,
   `error` or `aborted`.
+- A thread completing a routine assignment or a coordinator waiting for
+  children calls `dismiss`, not `show`: no pending or seen record. Look in
+  the [all-agents tree](tmux.md#which-panes-appear) for these idle panes.
+  Human questions still show `attention` in the pane asking them. Errors,
+  interruptions, unclassified stops and overall completion remain visible.
 - The adapter serializes writes and drains them on shutdown: a slow `show`
   mustn't overtake `start` or `dismiss`. Quit and session replacement dismiss.
   `/reload` keeps settled pending and seen records for the same process and
   pane, but clears cancelled work and dialogs.
+
+The process-local `threads:activity` event is separate from `delegate:activity`.
+Emit `{ quiet: true }` during the run, **before** `agent_settled` (for example
+in `agent_before_settle`), to dismiss only a successful stop. `{ quiet: false }`
+revokes it; add `fault: true` to report an unsuccessful assignment even
+when Pi stopped normally. Each `agent_start` resets the override, even on
+retry or worker delivery.
+When idle without a model turn, emit `{ alert: "attention" }` or
+`{ alert: "error" }` once per incident, such as a stalled launch or dead
+child. This reports a stop without starting work or opening a dialog.
+Alerts during a run, compaction or local worker delivery are ignored.
 
 Keep `execFile` direct for `start` and `show` with `--app pi`, and for
 [`register-pi` at TUI startup and reload](tmux.md#which-panes-appear).

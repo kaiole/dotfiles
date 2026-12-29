@@ -30,7 +30,7 @@ Linux requires `systemd-inhibit`, a running systemd-logind and permission to acq
 - Also covers manual and automatic compaction.
 - Releases during blocking extension UI prompts if no workers remain and reacquires when they close if work remains.
 - Releases on shutdown, reload, or session replacement.
-- Each pi process holds its own lock. One session finishing cannot release another session's lock.
+- Each pi process holds its own lock. A settled coordinator waiting for child threads releases its lock; the children keep theirs while working. Quiet stops and idle alerts affect [notifications](../../../scripts/notifi/docs/features/lifecycle.md#pi), not sleep.
 - Reports acquisition failure or unexpected inhibitor exit without stopping the task. Check the warning before walking away; it does not silently claim protection or retry forever.
 
 The [inhibitor](inhibitor.ts) wraps a shell waiting on a private stdin pipe. Closing that pipe ends the shell and releases the lock. If pi crashes or receives SIGKILL, the kernel closes the pipe automatically. There are no persistent settings, lock files, or background daemons.

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -22,9 +23,9 @@ const dismiss = "dismiss --app pi";
 const show = (event: string) => `show --app pi --event ${event} -v`;
 
 function harness(entries: unknown[] = []) {
-	const handlers = new Map<string, (event: unknown, ctx: unknown) => Promise<void> | void>();
+	const hooks = new EventEmitter();
+	const bus = new EventEmitter();
 	let command!: (args: string, ctx: unknown) => Promise<void>;
-	let activity: ((data: unknown) => void) | undefined;
 	const ui: string[] = [];
 	const ctx = {
 		hasUI: true,
@@ -34,19 +35,21 @@ function harness(entries: unknown[] = []) {
 		sessionManager: { getEntries: () => entries },
 	};
 	extension({
-		on: (name: string, handler: never) => handlers.set(name, handler),
-		events: { on(name: string, handler: typeof activity) {
-			assert.equal(name, "delegate:activity");
-			activity = handler;
-			return () => { activity = undefined; };
+		on: hooks.on.bind(hooks),
+		events: { on(name: string, handler: (data: unknown) => void) {
+			bus.on(name, handler);
+			return () => bus.off(name, handler);
 		} },
 		registerCommand: (_name: string, options: { handler: typeof command }) => (command = options.handler),
 		appendEntry: (customType: string, data: unknown) => entries.push({ type: "custom", customType, data }),
 	} as never);
-	const fire = (name: string, event: unknown = {}) => handlers.get(name)!(event, ctx);
+	const fire = async (name: string, event: unknown = {}) => {
+		for (const handler of hooks.listeners(name)) await handler(event, ctx);
+	};
 	return {
 		ui, ctx, fire,
-		workers: (active: number, queued = 0) => activity?.({ active, queued }),
+		workers: (active: number, queued = 0) => bus.emit("delegate:activity", { active, queued }),
+		thread: (data: unknown) => bus.emit("threads:activity", data),
 		end: (stopReason = "stop") => fire("agent_end", { messages: [{ role: "assistant", stopReason }] }),
 		command: (args: string) => command(args, ctx),
 	};
@@ -122,6 +125,89 @@ test("reload keeps the last stop across fresh runtimes until quit", async () => 
 	await last.fire("session_start", { reason: "reload" });
 	await last.fire("session_shutdown", { reason: "quit" });
 	assert.deepEqual(calls(), [start, show("finished"), dismiss]);
+});
+
+test("quiet thread stops dismiss only success, not prompts, errors, interrupts or later runs", async () => {
+	const h = harness();
+	await h.fire("agent_start");
+	h.thread({ quiet: true });
+	await h.fire("ui_prompt_start", { kind: "input" });
+	await h.fire("ui_prompt_end");
+	await h.end("toolUse");
+	await h.fire("agent_settled");
+	assert.deepEqual(calls(), [start, show("attention"), start, dismiss]);
+	for (const outcome of ["error", "aborted", "finished"]) {
+		await h.fire("agent_start");
+		await h.end(outcome === "error" ? "error" : "stop");
+		h.thread({ quiet: true }); // agent_before_settle
+		if (outcome === "finished") h.thread({ quiet: false });
+		await h.fire("agent_settled", { aborted: outcome === "aborted" });
+		assert.equal(calls().at(-1), show(outcome));
+	}
+	const beforeContinuation = calls().length;
+	await h.fire("agent_start");
+	h.thread({ quiet: true });
+	await h.end();
+	await h.fire("agent_start"); // continuation without settlement
+	await h.end();
+	await h.fire("agent_settled");
+	assert.deepEqual(calls().slice(beforeContinuation), [start, show("finished")]);
+});
+
+test("a failed report or unclassified thread stop isn't a successful finish", async () => {
+	const h = harness();
+	await h.fire("agent_start");
+	await h.end("stop");
+	h.thread({ quiet: false, fault: true });
+	await h.fire("agent_settled");
+	assert.deepEqual(calls(), [start, show("error")]);
+});
+
+test("a quiet thread waits for local workers, then dismisses only if no result starts a turn", async () => {
+	const h = harness();
+	for (const idle of [true, false]) {
+		await h.fire("agent_start");
+		h.workers(0, 1);
+		await h.end();
+		h.thread({ quiet: true });
+		await h.fire("agent_settled");
+		assert.equal(calls().at(-1), start);
+		h.workers(0);
+		h.ctx.idle = idle;
+		await tick();
+	}
+	await h.fire("agent_start");
+	await h.end();
+	h.ctx.idle = true;
+	await h.fire("agent_settled");
+	assert.deepEqual(calls(), [start, dismiss, start, show("finished")]);
+});
+
+test("idle thread alerts survive startup order and reload but never replace work", async () => {
+	const h = harness();
+	h.thread({ alert: "attention" });
+	await h.fire("session_start");
+	assert.deepEqual(calls(), [show("attention")]);
+	await h.fire("agent_start");
+	h.thread({ alert: "error" }); // Not a stop while work is running.
+	await h.end();
+	h.thread({ quiet: true });
+	await h.fire("agent_settled");
+	h.thread({ alert: "error" });
+	await h.fire("session_shutdown", { reason: "reload" });
+	assert.equal(h.thread({ alert: "attention" }), false);
+	assert.deepEqual(calls(), [show("attention"), start, dismiss, show("error")]);
+});
+
+test("idle thread alerts honor saved preferences and UI availability", async () => {
+	const h = harness([{ type: "custom", customType: "notifi-state", data: { enabled: false } }]);
+	h.thread({ alert: "error" });
+	await h.fire("session_start");
+	await h.command("on");
+	h.ctx.hasUI = false;
+	h.thread({ alert: "attention" });
+	await h.fire("session_shutdown", { reason: "reload" });
+	assert.deepEqual(calls(), []);
 });
 
 test("worker drain waits for result delivery, including a slow before_agent_start", async () => {
