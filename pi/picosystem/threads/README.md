@@ -7,18 +7,20 @@ Ask Pi to use threads for work that deserves its own conversation:
 
 A coordinator prepares a brief, then **ends its turn**. Each child is an
 interactive Pi in a new, unfocused window of the same tmux session. You can
-answer it there, close the coordinator and come back later. Reports wake the
-coordinator when it's safe to continue. For short tasks that can be cancelled
-with the parent, use [headless subagents](../delegate/README.md) instead.
+answer it there, close the coordinator and come back later. Reports reach a
+busy coordinator between tool batches or wake it when idle. For short tasks
+that can be cancelled with the parent, use [headless subagents](../delegate/README.md)
+instead.
 
 ## Enable and start
 
 Threads is enabled in [settings](../../config/settings.json) with capacity 3.
 Start a fresh Node Pi in tmux.
-Use the same agent directory in all windows. Load Threads **before** any
-extension that transforms `input`: Pi keeps the source tag after a rewrite
-and doesn't expose the original text to subsequent handlers. Treat earlier
-handlers as trusted. Loading only with `pi -e` isn't enough: children use
+Use the same agent directory in all windows. Load Threads **before** Notifi
+so a failed settlement can override a normal stop, and **before** any extension
+that transforms `input`: Pi keeps the source tag after a rewrite and doesn't
+expose the original text to subsequent handlers. Treat earlier handlers as
+trusted. Loading only with `pi -e` isn't enough: children use
 normal package discovery and project trust. Use
 [`/immortalize`](../../docs/features/terminal.md#save-a-temporary-chat) in
 `qpi` first. Launch from the host, not a container or a tmux session routed
@@ -113,7 +115,11 @@ each request, including after refresh or restart.
 - `thread_complete` stages a child report with changes, verification and
   issues. Finish with a normal reply and no more tool calls. Publication waits
   for successful settlement and resolved children, reports and workers.
-  `thread_cancel` abandons a direct child's work.
+  `thread_cancel` abandons a direct child's work. If it hasn't started, the
+  tool confirms that once; the cancellation stays in `thread_status` without
+  sending a report back to the caller. Human cancellations still notify the
+  coordinator. Check for in-flight changes after cancelling started work
+  or an interrupted launch whose admission is uncertain.
 - `thread_handoff` replaces model context at a safe boundary with a curated
   summary and next step. The session ID, prior history, constraints and
   unresolved inbox survive. A blocked refresh (for example, an unsent
@@ -162,7 +168,14 @@ A window closing is **not** a completion signal.
 - After `/tree`, return to the coordinated branch and use `/threads resume .`
   there. A fork doesn't inherit assignments or permission. Give it a new
   directive. Reload reconnects threads but [cancels local headless workers](../../AGENTS.md).
-- [Delivery](mail.ts) is at least once. Enqueue, active-branch receipt and
+- [Reports and updates](mail.ts) arrive in batches of up to four between
+  tools. Pi checks again before settling, so a report arriving during a reply
+  can trigger another turn before the finish notification. The model is told
+  not to announce completion while children or unread messages remain.
+  New mail invalidates a staged child report; review it before calling
+  `thread_complete` again. Pauses, pending input and drafts can defer
+  delivery. Progress alone never starts a turn.
+- Delivery is at least once. Enqueue, active-branch receipt and
   a processed decision are distinct. SQLite can commit a report and its
   outbox together, not a tool's external effects. Recovery never blindly
   replays an interrupted edit.

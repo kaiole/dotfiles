@@ -1,9 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import type { AgentBeforeSettleEvent, ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { AgentBeforeSettleEvent, ExtensionAPI, ExtensionContext, TurnEndEvent } from "@earendil-works/pi-coding-agent";
 import type { Directive } from "./conversation.ts";
-import { admit, canClose, delivery, nextBatch, observe, pendingWork, settle, stoppedEarly, unresolved } from "./mail.ts";
+import { admit, canClose, delivery, nextBatch, observe, pendingWork, runningBatch, settle, stoppedEarly, unresolved } from "./mail.ts";
 import { claim, dispatch, location, reconcile, recordPane, release, reserve, type Launch } from "./runtime.ts";
 import { check, paneOf, Store, type Assignment } from "./store.ts";
 import { alive, focus, here, launch, processIdentity, type Pane } from "./tmux.ts";
@@ -82,6 +82,7 @@ export class Member {
       pi.on("agent_end", ({ messages }) => {
         this.lastStop = messages.findLast(m => m.role === "assistant")?.stopReason;
       }),
+      pi.on("turn_end", (event, current) => this.boundary(event, current)),
       pi.on("agent_before_settle", (event, current) => this.boundary(event, current)),
       pi.on("context_with_system", ({ messages }, current) => {
         try {
@@ -97,7 +98,11 @@ export class Member {
               admit(db, live, current.sessionManager.getBranch());
             });
           }
-          const text = scope(db, job);
+          const pending = pendingWork(db, job, current.sessionManager.getBranch());
+          const text = scope(db, job) + (pending
+            ? "\nChildren or mail still pending. Do not announce completion. Answer blockers and resolve unpaused tentative plans. " +
+              "End your turn to wait; don't poll."
+            : "");
           const [head, ...rest] = messages;
           // Legacy sessions can have their first prompt patch after the conversation.
           if (head?.role !== "system") {
@@ -212,17 +217,49 @@ export class Member {
     });
   }
 
-  private boundary(event: AgentBeforeSettleEvent, ctx: ExtensionContext) {
-    const job = this.current();
-    if (!job || stamp(job) !== this.version || job.state === "interrupted") {
-      if (this.assigned) this.pi.events.emit("threads:activity", { quiet: false, fault: true });
-      return;
-    }
+  private boundary(event: TurnEndEvent | AgentBeforeSettleEvent, ctx: ExtensionContext) {
+    // Get reports into the next request after tools, not just after a long
+    // run's final reply. Check again at settlement for arrivals during it.
+    const afterTools = event.type === "turn_end";
+    if (!this.assigned || (afterTools && (!event.toolResults.length || this.handoff))) return;
     // Pi catches boundary errors. Only a fully checked final stop can
     // succeed; a proposed continuation still needs its own successful turn.
-    if (!job.admitted || event.outcome !== "completed" || (this.lastStop !== "stop" && this.lastStop !== "toolUse") ||
+    const stop = afterTools ? event.message.role === "assistant" && event.message.stopReason : this.lastStop;
+    if (event.outcome !== "completed" || (stop !== "stop" && stop !== "toolUse") ||
         ctx.signal?.aborted || ctx.hasPendingMessages() || event.context.pendingMessages.length) return;
-    this.write(db => observe(db, job, ctx.sessionManager.getBranch()));
+    if (afterTools) {
+      // Avoid a second write transaction on every ordinary tool call.
+      const job = this.current();
+      if (!job || !this.db.pending(job.id).some(m => !m.receipt && (m.kind === "report" || m.kind === "update"))) return;
+    }
+    const deliver = !this.handoff && this.readyForMail();
+    const branch = ctx.sessionManager.getBranch();
+    const snapshot = this.write(db => {
+      const live = this.current();
+      if (!live || !live.admitted || stamp(live) !== this.version || live.state === "interrupted") return;
+      observe(db, live, branch);
+      const observed = db.job(live.id);
+      if (observed.state === "interrupted") return;
+      return { job: observed, batch: deliver ? runningBatch(db, observed) : undefined };
+    });
+    if (!snapshot) {
+      if (!afterTools) this.pi.events.emit("threads:activity", { quiet: false, fault: true });
+      return;
+    }
+    const { batch } = snapshot;
+    if (batch) {
+      // Boundary drafts don't fire message_start. A report staged before
+      // this delivery no longer covers the full inbox.
+      if (this.stage) {
+        this.stage = undefined;
+        batch.content += "\n\nNew mail invalidated your staged report. Review it and call thread_complete again when ready.";
+      }
+      return { entries: [...event.entries, { type: "custom_message" as const, ...batch }], continue: true };
+    }
+    if (!afterTools) return this.beforeSettle(snapshot.job, event, ctx);
+  }
+
+  private beforeSettle(job: Assignment, event: AgentBeforeSettleEvent, ctx: ExtensionContext) {
     const refresh = this.handoff;
     if (refresh && !this.workers && !held(this.db, job) && !draining(this.db, job) &&
         !event.continue && !this.dialog && !ctx.ui.getEditorText() &&
@@ -284,7 +321,12 @@ export class Member {
     this.clear();
     if (!this.drain) this.version = undefined;
     if (job?.state === "completed" && job.parent) this.closeJob = job.id;
-    if (job?.state === "interrupted") this.ctx.ui.notify(`${job.outcome}. Inspect /threads before resuming.`, "warning");
+    if (job?.state === "interrupted") {
+      // Pi can discard a boundary proposal or catch a handler failure after
+      // a normal assistant stop. Override that stop before Notifi settles.
+      if (!aborted) this.pi.events.emit("threads:activity", { quiet: false, fault: true });
+      this.ctx.ui.notify(`${job.outcome}. Inspect /threads before resuming.`, "warning");
+    }
   }
 
   warn(message: string, alert: "error" | "attention" = "error", child?: string) {
@@ -318,7 +360,9 @@ export class Member {
     focus(pane);
   }
 
-  private safe() {
+  private safe() { return this.ctx.isIdle() && this.readyForMail(); }
+
+  private readyForMail() {
     if (this.shellLeaf !== undefined) {
       // Pi's isIdle() excludes user ! commands. Their completion is an
       // append, not an extension message event.
@@ -327,7 +371,7 @@ export class Member {
       if (!branch.slice(index + 1).some(e => e.type === "message" && e.message.role === "bashExecution")) return false;
       this.shellLeaf = undefined;
     }
-    return !this.submitting && !this.dialog && !this.compacting && !this.workers && this.ctx.isIdle() &&
+    return !this.submitting && !this.dialog && !this.compacting && !this.workers &&
       !this.ctx.hasPendingMessages() && !this.ctx.ui.getEditorText();
   }
 

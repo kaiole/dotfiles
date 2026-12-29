@@ -58,12 +58,29 @@ export function nextBatch(db: Store, job: Assignment, limit: number) {
     if (index < 0) return;
     ready.unshift(...ready.splice(index, 1));
   }
+  busy(db, job);
+  return pack(db, job, pending, ready);
+}
+
+// Piggyback on an admitted run, never start one. Leave blockers and their
+// correlated replies to the idle scheduler, ahead of ordinary mail.
+export function runningBatch(db: Store, job: Assignment) {
+  if (!job.admitted || job.state !== "running" || job.wait || held(db, job) || parked(db, job)) return;
+  const pending = db.pending(job.id);
+  const ready = pending.filter(m => !m.receipt && automatic(m));
+  if (!ready.length || ready.some(m => m.kind !== "report" && m.kind !== "update")) return;
+  const thread = db.thread(job.thread)!;
+  if (!thread.saved || thread.diverged) return;
+  verifyFile(thread);
+  return pack(db, job, pending, ready);
+}
+
+function pack(db: Store, job: Assignment, pending: Mail[], ready: Mail[]) {
   const batch = ready.slice(0, 4);
   // Progress is disposable; never let it push direct interventions out
   // of the final report batch.
   batch.push(...pending.filter(m => !m.receipt && m.kind === "intervention"),
     ...pending.filter(m => !m.receipt && m.kind === "progress").slice(-4));
-  busy(db, job);
   return {
     customType: MAIL, display: true,
     details: { recipient: job.id, ids: batch.map(m => m.id) },
@@ -130,12 +147,16 @@ export function unanswered(db: Store, job: Assignment) {
       AND NOT EXISTS (SELECT 1 FROM messages WHERE sender=q.sender AND kind='question' AND rowid>q.rowid)`, job.id);
 }
 
-function incoming(db: Store, job: Assignment) {
-  return db.pending(job.id).some(m => !m.receipt && automatic(m));
+function incoming(db: Store, job: Assignment, branch?: SessionEntry[]) {
+  const unread = db.pending(job.id).filter(m => !m.receipt && automatic(m));
+  if (!branch || !unread.length) return unread.length > 0;
+  // A request can already include the batch before observe() records it.
+  const receipts = branchReceipts(job, branch);
+  return unread.some(m => !receipts.has(m.id));
 }
 
-export function pendingWork(db: Store, job: Assignment) {
-  return db.children(job.id).length > 0 || incoming(db, job);
+export function pendingWork(db: Store, job: Assignment, branch?: SessionEntry[]) {
+  return db.children(job.id).length > 0 || incoming(db, job, branch);
 }
 
 // Shared by the pre-settlement notification decision and durable settlement.

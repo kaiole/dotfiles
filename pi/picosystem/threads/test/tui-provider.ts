@@ -126,6 +126,49 @@ function respond(messages: Message[]): ToolCall | string {
 	}
 	if (result?.isError) throw new Error(`${result.toolName}: ${text(result)}`);
 
+	if (users.includes("INBOX_CHILD")) {
+		if (!result) return call("thread_block", { on: "user", question: "Child result?" });
+		if (result.toolName === "thread_complete") return "Result sent.";
+		// Fill one batch while the coordinator is still in a tool. Its final
+		// report needs a second request, not a second settlement.
+		const n = results.filter(r => r.toolName === "thread_send").length;
+		if (n < 4) {
+			const parent = systemText.match(/Report to ([\w-]+)\./)?.[1];
+			assert(parent);
+			return call("thread_send", { id: parent, text: `Evidence ${n}` });
+		}
+		const summary = text(results[0]).match(/result=(\w+)/)?.[1];
+		assert(summary);
+		return call("thread_complete", { summary, changes: "None", verification: "Confirmed", issues: "None" });
+	}
+	if (users.includes("INBOX_ROOT")) {
+		assert(!users.includes("cancelled:"), "Unexpected cancellation mail");
+		if (!result) return call("thread_create", { key: "drop", name: "drop", cwd: ".", brief: "Never start" });
+		if (result.toolName === "thread_cancel") {
+			assert.match(text(result), /Never started/);
+			return call("thread_create", { key: "keep", name: "keep", cwd: ".", brief: "INBOX_CHILD" });
+		}
+		if (result.toolName === "thread_create" && results.length === 1) {
+			const id = text(result).match(/"id":"([\w-]+)"/)?.[1];
+			assert(id);
+			return call("thread_cancel", { id });
+		}
+		if (!users.includes("CHECK_INBOX")) return "Waiting for the child.";
+		if (result.toolName === "thread_create") {
+			assert.match(systemText, /Do not announce completion/);
+			return call("thread_block", { on: "user", question: "Ready to finish?" });
+		}
+		assert.equal(result.toolName, "thread_block");
+		const report = users.match(/completed: \{"summary":"(\w+)"/);
+		assert(users.includes("Evidence 3"), "Updates missing from the first request after the tool");
+		if (!report) {
+			assert.match(systemText, /Do not announce completion/);
+			return "Waiting for remaining evidence.";
+		}
+		assert.doesNotMatch(systemText, /Do not announce completion/);
+		return `Finished with ${report[1]}.`;
+	}
+
 	if (users.includes("ONE_EDIT_PARENT")) {
 		if (!result) return call("thread_create", { key: "counter", name: "counter", cwd: ".", brief: "ONE_EDIT_CHILD" });
 		return users.includes("Second call blocked") ? "Only one edit." : "Waiting for permission check.";

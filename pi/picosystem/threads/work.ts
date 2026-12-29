@@ -163,12 +163,27 @@ export function interrupt(db: Store, job: Assignment, reason: string) {
   inform(db, job, `Interrupted: ${reason}. Inspect before continuing; don't replay edits.`);
 }
 
-export function finish(db: Store, job: Assignment, state: "cancelled" | "failed" | "completed", outcome: string) {
+export function finish(db: Store, job: Assignment, state: "cancelled" | "failed" | "completed", outcome: string, notify = true) {
   db.run("UPDATE assignments SET state=?,outcome=?,slot=?,wait=NULL WHERE id=?",
     state, outcome, state === "cancelled" ? outstanding(db, job) : 0, job.id);
   revoke(db, job);
   db.run("DELETE FROM pauses WHERE target=? OR issuer=?", job.id, job.id);
-  inform(db, job, `${state}: ${outcome}`);
+  if (notify) inform(db, job, `${state}: ${outcome}`);
+}
+
+// Only a direct thread_cancel caller gets the decision as a tool result.
+// A human cancellation must still wake the coordinator, even before launch.
+export function cancel(db: Store, job: Assignment, tree: boolean, issuer?: Assignment) {
+  if (issuer) check(coordinator(job) === issuer.id, "Not your child");
+  check(active(job), "Assignment has already ended");
+  const children = db.children(job.id);
+  check(tree || !children.length, "Cancel the subtree or resolve children first");
+  for (const child of children) cancel(db, child, true);
+  // Reservations aren't admission. Interrupted legacy launches can be uncertain.
+  const unstarted = !job.admitted && (!job.attempt || job.state !== "interrupted");
+  const outcome = unstarted ? "Never started" : "Abandoned; check for in-flight changes";
+  finish(db, job, "cancelled", outcome, !issuer || !unstarted);
+  return outcome;
 }
 
 function invalidateDescendants(db: Store, id: string) {
@@ -238,6 +253,7 @@ export function control(db: Store, job: Assignment, action: Control, tree: boole
     db.run("UPDATE threads SET pinned=0 WHERE id=?", job.thread);
     return;
   }
+  if (action === "cancel") return cancel(db, job, tree);
   check(active(job), "Assignment has already ended");
   const children = db.children(job.id);
   if (action === "scope" || action === "revoke") {
@@ -272,10 +288,7 @@ export function control(db: Store, job: Assignment, action: Control, tree: boole
     return;
   }
   if (tree) for (const child of children) control(db, child, action, true);
-  if (action === "cancel") {
-    check(tree || !children.length, "Cancel the subtree or resolve children first");
-    finish(db, job, "cancelled", "Abandoned; check for in-flight changes");
-  } else if (action === "interrupt") {
+  if (action === "interrupt") {
     interrupt(db, job, "Interrupted by request");
   } else {
     check(!db.thread(job.thread)?.diverged, "Return to the coordinated branch before resuming");

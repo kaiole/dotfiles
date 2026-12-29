@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { canClose, nextBatch, pendingWork, settle } from "../mail.ts";
-import { busy, checkAction, control, finish, held, interrupt, permit, post, scope, start, touch, wait } from "../work.ts";
+import { busy, cancel, checkAction, control, finish, held, interrupt, pause, permit, post, scope, start, touch, wait } from "../work.ts";
 import { fixture } from "./fixture.ts";
 
 test("nested delegation at capacity 1: questions and reports release and reacquire a slot", t => {
@@ -57,6 +57,54 @@ test("stopping without a response preserves the question and surfaces an interru
   assert.equal(db.job(parent.id).state, "interrupted");
   assert.ok(db.job(parent.id).outcome?.includes(q));
   assert.equal(db.pending(parent.id)[0].id, q);
+});
+
+test("a coordinator withdrawing unstarted work gets a tool result, not a second wakeup", t => {
+  const { db, parent, child, reserve, coordinator } = fixture(t);
+  const planned = child(parent, "plan", { planned: true });
+  const reserved = child(parent, "reserved");
+  const queued = child(parent, "queued");
+  assert.equal(reserve()?.id, reserved.thread);
+  pause(db, parent, queued.id);
+  const other = coordinator();
+  assert.throws(() => cancel(db, queued, false, other), /Not your child/);
+  for (const job of [planned, queued, reserved]) {
+    const outcome = db.write(() => cancel(db, db.job(job.id), false, parent));
+    assert.equal(outcome, "Never started");
+    assert.equal(db.job(job.id).outcome, outcome);
+    assert.equal(db.job(job.id).state, "cancelled");
+    assert.equal(db.job(job.id).slot, 0);
+    assert.deepEqual(db.pauses(job.id), []);
+  }
+  assert.deepEqual(db.pending(parent.id), []);
+  assert.equal(pendingWork(db, parent), false);
+  assert.equal(nextBatch(db, parent, 0), undefined);
+});
+
+test("interrupting a plan before dispatch doesn't turn its cancellation into an in-flight warning", t => {
+  const { db, parent, child } = fixture(t);
+  const job = child(parent);
+  interrupt(db, job, "Stopped before dispatch");
+  const [notice] = db.pending(parent.id);
+  cancel(db, db.job(job.id), false, parent);
+  assert.equal(db.job(job.id).outcome, "Never started");
+  assert.deepEqual(db.pending(parent.id), [notice]);
+});
+
+test("human cancellation wakes the parent; admitted work still warns about in-flight changes", t => {
+  const { db, parent, child, run, receive } = fixture(t);
+  const queued = child(parent);
+  control(db, queued, "cancel", false);
+  const active = run(parent, "active", { parallel: true });
+  const leaf = child(active);
+  assert.throws(() => cancel(db, active, false, parent), /subtree/);
+  cancel(db, active, true, parent);
+  assert.equal(db.job(leaf.id).state, "cancelled");
+  assert.equal(db.job(active.id).slot, 1);
+  const batch = receive(parent);
+  assert.equal(batch.details.ids.length, 2);
+  assert.match(batch.content, /cancelled: Never started/);
+  assert.match(batch.content, /cancelled: Abandoned; check for in-flight changes/);
 });
 
 test("a tentative plan alone cannot wake the coordinator", t => {

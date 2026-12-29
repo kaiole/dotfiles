@@ -50,16 +50,22 @@ function setup(t: TestContext, child = false) {
   } as unknown as ExtensionContext;
   member = new Member(pi, ctx, new Store(path), dir);
   const tick = () => t.mock.timers.tick(801);
+  function afterTools(entries: unknown[] = [], pendingMessages: unknown[] = [], stopReason = "toolUse") {
+    return hooks.get("turn_end")!({
+      type: "turn_end", outcome: "completed", entries, toolResults: [{}],
+      message: { role: "assistant", stopReason }, context: { pendingMessages },
+    }, ctx);
+  }
   function boundary(entries: unknown[] = [], stopReason = "stop") {
     hooks.get("agent_end")!({ messages: [{ role: "assistant", stopReason }] });
     return hooks.get("agent_before_settle")!({
-      outcome: "completed", entries,
+      type: "agent_before_settle", outcome: "completed", entries,
       context: { contextMessages: [{ role: "assistant", stopReason: "stop" }], pendingMessages: [] },
     }, ctx);
   }
   const projection = (messages: unknown[] = [{ role: "system", sections: {} }]) =>
     hooks.get("context_with_system")!({ messages }, ctx);
-  return { ...f, job, member, tick, ui, sent, activity, branch, boundary, projection };
+  return { ...f, job, member, tick, ui, sent, activity, branch, afterTools, boundary, projection };
 }
 
 test("footer separates child slots from pending mail", t => {
@@ -268,6 +274,91 @@ test("an omitted truncated final attempt cannot publish an earlier staged report
   assert.match(db.pending(parent.id)[0].content, /Interrupted/);
 });
 
+test("a busy coordinator reads reports between tools and drains late batches before its only finish", t => {
+  const { member, parent, db, run, done, ui, afterTools, projection, branch, boundary, tick, sent, activity } = setup(t);
+  const child = run();
+  member.begin();
+  ui.idle = false;
+  const instructions = () => projection().messages[0].sections.threads;
+  assert.match(instructions(), /Do not announce completion/);
+  const updates = Array.from({ length: 4 }, (_, n) => post(db, child, parent.id, "update", `update ${n}`));
+  done(child);
+  const report = db.pending(parent.id).at(-1)!;
+  const prior = { type: "custom", customType: "other" };
+  const first = afterTools([prior]);
+  assert.equal(first.continue, true);
+  assert.deepEqual(first.entries[0], prior);
+  assert.deepEqual(first.entries[1].details.ids, updates);
+  assert.ok(db.pending(parent.id).every(m => !m.receipt));
+  branch.push({ ...first.entries[1], id: "first" });
+  assert.match(instructions(), /Do not announce completion/);
+  const late = boundary();
+  assert.equal(late.continue, true);
+  assert.deepEqual(late.entries[0].details.ids, [report.id]);
+  assert.deepEqual(activity, []);
+  branch.push({ ...late.entries[0], id: "late" });
+  member.begin();
+  assert.doesNotMatch(instructions(), /Do not announce completion/);
+  assert.equal(afterTools(), undefined);
+  assert.equal(db.pending(parent.id).at(-1)?.receipt, "late");
+  assert.equal(boundary(), undefined);
+  member.settled(false);
+  ui.idle = true;
+  tick();
+  assert.equal(db.job(parent.id).state, "completed");
+  assert.deepEqual(db.pending(parent.id), []);
+  assert.deepEqual(activity, [{ quiet: false, fault: false }]);
+  assert.deepEqual(sent, []);
+});
+
+test("running delivery respects holds, queued input, drafts, workers and idle-only blockers", t => {
+  const { member, parent, db, run, ui, afterTools, boundary, tick, sent } = setup(t);
+  const child = run();
+  member.begin();
+  post(db, child, parent.id, "progress", "passive");
+  assert.equal(afterTools(), undefined);
+  post(db, child, parent.id, "update", "new evidence");
+  assert.equal(afterTools([], [], "length"), undefined);
+  assert.equal(afterTools([], [{ role: "user" }]), undefined);
+  ui.pending = true;
+  assert.equal(afterTools(), undefined);
+  ui.pending = false;
+  ui.text = "draft";
+  assert.equal(afterTools(), undefined);
+  ui.text = "";
+  member.workers = true;
+  assert.equal(afterTools(), undefined);
+  member.workers = false;
+  for (const hold of [() => control(db, parent, "pause", false), () => pause(db, parent)]) {
+    hold();
+    assert.equal(afterTools(), undefined);
+    control(db, db.job(parent.id), "resume", false);
+  }
+  const question = post(db, child, parent.id, "question", "decide");
+  wait(db, child, "parent");
+  assert.equal(afterTools(), undefined);
+  assert.equal(boundary(), undefined);
+  member.settled(false);
+  tick();
+  assert.equal(sent.length, 1);
+  assert.equal((sent[0] as { details: { ids: string[] } }).details.ids[0], question);
+});
+
+test("late mail invalidates a staged child report and a dropped proposal cannot complete it", t => {
+  const { member, parent, job, db, boundary, activity } = setup(t, true);
+  member.begin();
+  member.stage = outcome;
+  const id = post(db, parent, job.id, "update", "new evidence");
+  const proposal = boundary();
+  assert.match(proposal.entries[0].content, /thread_complete again/);
+  assert.equal(member.stage, undefined);
+  member.settled(false); // no committed draft or continuation
+  assert.deepEqual(activity.at(-1), { quiet: false, fault: true });
+  assert.equal(db.job(job.id).state, "interrupted");
+  assert.equal(db.pending(job.id).find(m => m.id === id)?.receipt, null);
+  assert.match(db.pending(parent.id)[0].content, /Interrupted/);
+});
+
 test("idle delivery waits for ! completion, dialogs, drafts and prompt preflight", t => {
   const { member, parent, db, tick, ui, sent, branch, boundary } = setup(t);
   post(db, parent, parent.id, "update", "durable");
@@ -284,8 +375,12 @@ test("idle delivery waits for ! completion, dialogs, drafts and prompt preflight
   tick();
   assert.deepEqual(sent, []);
   member.begin();
-  boundary();
+  ui.text = "new draft";
+  assert.equal(boundary(), undefined);
   member.settled(false);
+  tick();
+  assert.deepEqual(sent, []);
+  ui.text = "";
   tick();
   assert.equal(sent.length, 1);
 });

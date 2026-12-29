@@ -7,7 +7,7 @@ import type { Member } from "./member.ts";
 import { location } from "./runtime.ts";
 import { check } from "./store.ts";
 import { pendingWork } from "./mail.ts";
-import { actionKey, busy, control, coordinator, create, draining, inform, parked, pause, pauseTicket, permit, post, resumePause, scope, start, touch, wait } from "./work.ts";
+import { actionKey, busy, cancel, coordinator, create, draining, inform, parked, pause, pauseTicket, permit, post, resumePause, scope, start, touch, wait } from "./work.ts";
 import { describe } from "./ui.ts";
 
 const required = (description: string, maxLength = 4000) => Type.String({ description, minLength: 1, maxLength });
@@ -171,15 +171,11 @@ export function registerTools(pi: ExtensionAPI, member: (ctx: ExtensionContext) 
   });
   pi.registerTool({
     ...serial, name: "thread_cancel", label: "Cancel assignment",
-    description: "Abandon your direct child assignment without deleting the conversation. In-flight effects may remain.",
+    description: "Cancel your direct child assignment without deleting the conversation. If it started, check for in-flight changes.",
     parameters: Type.Object({ id, subtree: Type.Optional(Type.Boolean()) }),
     async execute(_id, p, _signal, _update, ctx) {
-      member(ctx).action((db, parent) => {
-        const child = db.job(p.id);
-        check(coordinator(child) === parent.id, "Not your child");
-        control(db, child, "cancel", !!p.subtree);
-      });
-      return result(`Cancelled ${p.id}`, {});
+      const outcome = member(ctx).action((db, parent) => cancel(db, db.job(p.id), !!p.subtree, parent));
+      return result(`Cancelled ${p.id}: ${outcome}`, {});
     },
   });
   pi.registerTool({

@@ -256,6 +256,31 @@ class ThreadsTUI(unittest.TestCase):
         self.wait("separate assignment", lambda: "Fresh scope verified." in self.screen(parent))
         self.assertEqual(self.events.read_text().count(" call thread_complete"), 2)
 
+    def test_busy_inbox(self):
+        parent, session_id = self.start_coordinator("INBOX_ROOT")
+        child, = self.wait("child", lambda: self.panes() - {parent})
+        self.wait("child prompt", lambda: "Child result?" in self.screen(child))
+        self.send(parent, "CHECK_INBOX")
+        self.wait("busy parent", lambda: "Ready to finish?" in self.screen(parent))
+        label = uuid4().hex[:10]
+        self.send(child, f"result={label}")
+        self.wait("child report during tool", lambda: f"{child} settled" in self.events.read_text()
+                  and "6 pending" in self.screen(parent))  # intervention, four updates and report
+        self.send(parent, "yes")
+        self.wait("review before finish", lambda: f"Finished with {label}." in self.screen(parent)
+                  and (parent, "finished") in self.shows()
+                  and self.events.read_text().count(f"{parent} settled") >= 2)
+        events = self.events.read_text()
+        self.assertEqual(events.count(f"{parent} settled"), 2, events)
+        self.assertEqual(self.shows().count((parent, "finished")), 1)
+        transcript, = (self.agent / "sessions").rglob(f"*_{session_id}.jsonl")
+        entries = [json.loads(line) for line in transcript.read_text().splitlines()]
+        updates, report = [e["content"] for e in entries if e.get("customType") == "thread-mail"]
+        self.assertIn("Evidence 3", updates)
+        self.assertIn(label, report)
+        self.assertNotIn("cancelled:", updates + report)
+        self.assertEqual(events.count(f"{parent} reply Waiting for remaining evidence."), 1, events)
+
     def test_nested(self):
         label = uuid4().hex[:10]
         parent, _ = self.start_coordinator(f"NESTED_ROOT:{label}", threads={"capacity": 1})
