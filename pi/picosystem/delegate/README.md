@@ -1,14 +1,16 @@
 # Headless subagents
 
+Use a headless subagent for a bounded task with a clear deliverable.
 Each task runs in a separate Pi process with its own conversation. Workers
 share the checkout, not the parent's transcript. Give each worker a
 self-contained task and assign non-overlapping files to concurrent editors.
 
 Use `/subagents` to see status, model changes and the command to open each
 worker's session. Use `/subagents cancel <name>` to stop one. **Reloading or
-switching sessions cancels running and queued work.** For long-running work
-that needs an independent window or must survive the parent closing, use
-[interactive threads](../threads/README.md).
+switching sessions cancels running and queued work.** Consider
+[interactive threads](../threads/README.md) for sustained ownership,
+ongoing collaboration, direct user interaction or work that must survive
+the parent closing.
 
 ## Tasks and profiles
 

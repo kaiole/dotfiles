@@ -29,8 +29,14 @@ export function registerTools(pi: ExtensionAPI, member: (ctx: ExtensionContext) 
 
   pi.registerTool({
     ...serial, name: "thread_create", label: "Create thread",
-    description: "Queue a durable independent interactive Pi in another tmux window. For long, focused work, not small headless subagent tasks. Give a self-contained brief; the child gets inherited scope, not the full conversation. Results arrive automatically: end your turn when waiting, never poll. Requires a saved interactive tmux session.",
-    promptGuidelines: ["Before the first thread_create or thread_handoff in a multi-prompt conversation, use thread_status to review prior user directions. Carry forward every applicable limit, not past approvals."],
+    description: [
+      "Queue a durable, interactive Pi in another tmux window. Use threads for sustained ownership, ongoing collaboration or direct user interaction. Use a headless subagent for a bounded task with a clear deliverable.",
+      "Give a self-contained brief; the child gets inherited scope, not the full conversation. Results arrive automatically: end your turn when waiting, never poll. Requires a saved interactive tmux session.",
+    ].join(" "),
+    promptGuidelines: [
+      "On large projects, consider using thread_create for independent workstreams. A thread can own a subsystem through implementation, verification and refinement while you coordinate and integrate.",
+      "Before the first thread_create or thread_handoff in a multi-prompt conversation, use thread_status to review prior user directions. Carry forward every applicable limit, not past approvals.",
+    ],
     parameters: Type.Object({
       review,
       key: required("Stable unique decision key; retry with the same key", 128), name: required("Display name", 80),

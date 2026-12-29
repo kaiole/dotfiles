@@ -8,9 +8,12 @@ Ask Pi to use threads for work that deserves its own conversation:
 A coordinator prepares a brief, then **ends its turn**. Each child is an
 interactive Pi in a new, unfocused window of the same tmux session. You can
 answer it there, close the coordinator and come back later. Reports reach a
-busy coordinator between tool batches or wake it when idle. For short tasks
-that can be cancelled with the parent, use [headless subagents](../delegate/README.md)
-instead.
+busy coordinator between tool batches or wake it when idle.
+
+A thread can own a subsystem through implementation, verification and
+refinement while the coordinator integrates the pieces. For a bounded task
+with a clear deliverable, consider a [headless subagent](../delegate/README.md)
+instead, even if the task takes a while.
 
 ## Enable and start
 

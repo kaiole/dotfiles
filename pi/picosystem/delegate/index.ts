@@ -198,9 +198,10 @@ export default function delegate(pi: ExtensionAPI) {
     pi.registerTool({
       name: "subagent",
       label: "Subagent",
-      promptGuidelines: ["Use codemode for programmatic batches and subagents when independent reasoning is useful. Keep delegated tasks focused."],
+      promptGuidelines: ["Use codemode for programmatic batches and subagent for bounded tasks that benefit from independent reasoning."],
       description: [
-        "Run a headless worker. Choose the least access needed.", profiles,
+        "Run a headless worker for a bounded task with a clear deliverable. Consider thread_create instead for sustained ownership, ongoing collaboration or direct user interaction.",
+        "Choose the least access needed.", profiles,
         "Choose model and thinking independently of access. Prioritize quality. Prefer Astra when a worker's judgment will drive your decision or mistakes are hard to detect.",
         "openai-codex/gpt-6-luna: low for mechanical tasks, high for focused repository exploration, xhigh for exhaustive searches across code or documents.",
         "openai-codex/gpt-6.2-sol: medium for routine implementation and debugging; high for tracing interactions between components, gathering sources and routine fact-checking.",
