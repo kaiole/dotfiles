@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { rmSync, statSync, writeFileSync } from "node:fs";
 import { test } from "node:test";
-import { nextBatch, observe, settle } from "../mail.ts";
+import { canClose, nextBatch, observe, settle } from "../mail.ts";
 import { claim, reconcile, recordPane, release, reserve } from "../runtime.ts";
 import { bind, Store } from "../store.ts";
-import { control, interrupt } from "../work.ts";
+import { control, interrupt, start } from "../work.ts";
 import { fixture } from "./fixture.ts";
 
 test("private concurrent ledger, busy rollback and fenced writer generations", t => {
@@ -124,6 +124,24 @@ test("result and outbox are atomic; enqueue is not receipt, receipt is not a dec
   assert.equal(reserve(), undefined);
 });
 
+test("a removed or headerless transcript cannot publish success or auto-close", t => {
+  const { db, parent, run, done } = fixture(t);
+  const child = run();
+  writeFileSync(db.thread(child.thread)!.file!, '{"type":"message"}\n');
+  done(child);
+  assert.equal(db.job(child.id).state, "interrupted");
+  assert.match(db.pending(parent.id)[0].content, /Cannot verify transcript/);
+
+  release(db, db.runtime(child.thread)!, "exit");
+  const next = run(parent, "next");
+  done(next);
+  db.run("UPDATE runtimes SET busy=0 WHERE thread=?", next.thread);
+  const close = () => canClose(db, db.job(next.id), db.runtime(next.thread)!.token);
+  assert.ok(close());
+  rmSync(db.thread(next.thread)!.file!);
+  assert.throws(close, /ENOENT/);
+});
+
 test("a late first flush survives death and can be verified again at manual resume", t => {
   const { db, parent, child, reserve, attach, session, save } = fixture(t);
   const job = child(parent);
@@ -140,7 +158,7 @@ test("a late first flush survives death and can be verified again at manual resu
   save(s);
   control(db, db.job(job.id), "resume", false);
   assert.equal(db.thread(job.thread)?.saved, 1);
-  assert.equal(db.job(job.id).state, "waiting");
+  assert.equal(db.job(job.id).state, "planned");
   assert.equal(db.job(job.id).outcome, null);
 });
 
@@ -158,6 +176,129 @@ test("a missing receipt on the resumed branch isn't silently acknowledged", t =>
   assert.notEqual(again.id, entry.id);
   settle(db, db.job(parent.id));
   assert.equal(db.pending(parent.id).length, 0);
+});
+
+test("a reserved window still needs its coordinator at first admission, but not for nested work", t => {
+  const { db, parent, child, reserve, attach, receive, session, owner } = fixture(t);
+  const job = child(parent);
+  const launch = reserve()!;
+  control(db, parent, "pause", false);
+  assert.equal(db.job(job.id).slot, 0);
+  const live = attach(launch);
+  assert.equal(nextBatch(db, live, 0), undefined);
+  control(db, db.job(parent.id), "resume", false);
+  control(db, db.job(parent.id), "interrupt", false);
+  assert.equal(nextBatch(db, live, 0), undefined);
+  control(db, db.job(parent.id), "resume", false);
+  const close = () => release(db, db.runtime(parent.thread)!, "exit");
+  close();
+  assert.equal(nextBatch(db, live, 0), undefined);
+  claim(db, session(parent.thread), owner(), false);
+  assert.match(receive(job).content, /New assignment/);
+  const nested = child(job);
+  settle(db, db.job(job.id));
+  close();
+  assert.equal(reserve(job)?.id, nested.thread);
+});
+
+test("scope correction at project trust retires the old brief and requires fresh preparation", t => {
+  const { db, parent, child, reserve, attach, receive } = fixture(t);
+  const job = child(parent, "obsolete");
+  const launch = reserve()!;
+  control(db, db.job(job.id), "scope", true, "Read only");
+  const live = attach(launch);
+  assert.equal(live.state, "planned");
+  assert.equal(live.slot, 0);
+  assert.equal(nextBatch(db, live, 0), undefined);
+  assert.match(receive(parent).content, /thread_start/);
+  start(db, parent, job.id, "Review only");
+  settle(db, db.job(parent.id));
+  assert.equal(reserve(), undefined); // the original window is still available
+  const batch = receive(job);
+  assert.match(batch.content, /Review only/);
+  assert.doesNotMatch(batch.content, /do obsolete/);
+  assert.equal(batch.details.ids.length, 1);
+  assert.equal(db.job(job.id).source, "interactive tree correction");
+});
+
+test("an interrupted reservation cannot borrow admission from a reused transcript", t => {
+  const { db, parent, run, done, child, reserve } = fixture(t);
+  const previous = run();
+  done(previous);
+  db.run("UPDATE runtimes SET busy=0 WHERE thread=?", previous.thread);
+  const job = child(parent, "obsolete", { reuse: previous.thread });
+  reserve();
+  assert.equal(db.job(job.id).attempt, 1);
+  assert.equal(db.job(job.id).admitted, 0);
+  interrupt(db, db.job(job.id), "Stopped at a draft");
+  assert.throws(() => control(db, db.job(job.id), "detach", false), /started/);
+  control(db, db.job(job.id), "scope", true, "Read only");
+  release(db, db.runtime(parent.thread)!, "offline");
+  control(db, db.job(job.id), "resume", false);
+  assert.equal(db.job(job.id).state, "planned");
+  assert.equal(nextBatch(db, db.job(job.id), 0), undefined);
+  assert.deepEqual(db.pending(job.id), []);
+  assert.equal(db.job(previous.id).admitted, 1);
+});
+
+test("an enqueue without a receipt never admits a reused child or revives an obsolete brief", t => {
+  const { db, parent, run, done, child, reserve } = fixture(t);
+  const previous = run();
+  done(previous);
+  db.run("UPDATE runtimes SET busy=0 WHERE thread=?", previous.thread);
+  const job = child(parent, "obsolete", { reuse: previous.thread });
+  reserve();
+  assert.ok(nextBatch(db, db.job(job.id), 0));
+  // No Pi message reached the branch. The failed sender disappeared.
+  release(db, db.runtime(job.thread)!, "failed enqueue");
+  control(db, db.job(job.id), "scope", true, "Read only");
+  release(db, db.runtime(parent.thread)!, "offline");
+  control(db, db.job(job.id), "resume", false);
+  assert.equal(db.job(job.id).state, "planned");
+  assert.deepEqual(db.pending(job.id), []);
+  assert.equal(nextBatch(db, db.job(job.id), 0), undefined);
+});
+
+test("a live reused pane must still have the right transcript at recovery and first delivery", t => {
+  const { db, parent, run, done, child, reserve, session, save } = fixture(t);
+  const previous = run();
+  done(previous);
+  db.run("UPDATE runtimes SET busy=0 WHERE thread=?", previous.thread);
+  const job = child(parent, "new", { reuse: previous.thread });
+  reserve();
+  interrupt(db, db.job(job.id), "stopped");
+  const s = session(job.thread);
+  rmSync(s.file);
+  const resume = () => db.write(() => control(db, db.job(job.id), "resume", false));
+  assert.throws(resume, /ENOENT/);
+  save(s);
+  resume();
+  start(db, parent, job.id, "new plan");
+  reserve();
+  writeFileSync(s.file, '{"type":"message"}\n');
+  assert.equal(nextBatch(db, db.job(job.id), 0), undefined);
+  assert.equal(db.job(job.id).state, "interrupted");
+});
+
+test("a dead coordinator cannot admit a reserved brief between reconciliation sweeps", t => {
+  const { db, parent, child, reserve, attach } = fixture(t);
+  child(parent);
+  const job = attach(reserve()!);
+  db.run("UPDATE runtimes SET birth='previous boot' WHERE thread=?", parent.thread);
+  assert.equal(nextBatch(db, job, 0), undefined);
+  assert.equal(db.job(job.id).admitted, 0);
+});
+
+test("breaking the transcript while waiting leaves received mail unresolved and blocks dispatch", t => {
+  const { db, parent, run, done, receive, child, reserve } = fixture(t);
+  done(run());
+  const report = receive(parent);
+  child(parent, "next");
+  rmSync(db.thread(parent.thread)!.file!);
+  settle(db, db.job(parent.id));
+  assert.equal(db.job(parent.id).state, "interrupted");
+  assert.equal(db.pending(parent.id)[0].receipt, report.id);
+  assert.equal(reserve(), undefined);
 });
 
 test("a closed coordinator cannot dispatch scheduled work", t => {

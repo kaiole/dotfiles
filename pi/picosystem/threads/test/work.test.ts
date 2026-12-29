@@ -179,13 +179,13 @@ test("one-use decisions are local and stale grants cannot be revived by duplicat
 test("a local override does not widen descendants; a tree correction still reaches a detached branch", t => {
   const { db, parent, run, child } = fixture(t);
   const lead = run();
-  const leaf = child(lead);
+  wait(db, lead, "children");
+  const leaf = run(lead);
   const grandchild = child(leaf);
   control(db, lead, "scope", false, "only local");
   assert.match(scope(db, db.job(lead.id)), /only local/);
   assert.doesNotMatch(scope(db, leaf), /only local/);
-  assert.equal(db.job(leaf.id).state, "queued");
-  busy(db, leaf);
+  assert.equal(db.job(leaf.id).state, "running");
   control(db, db.job(leaf.id), "detach", false);
   finish(db, db.job(lead.id), "completed", "done");
   permit(db, grandchild, "native-test", "once", true);
@@ -193,6 +193,19 @@ test("a local override does not widen descendants; a tree correction still reach
   assert.equal(db.job(grandchild.id).state, "planned");
   assert.match(scope(db, grandchild), /No native tests/);
   assert.match(checkAction(db, grandchild, "native-test")!, /one-use/);
+});
+
+test("a burst of progress never crowds intervention out of the final report", t => {
+  const { db, parent, run, done, receive } = fixture(t);
+  const child = run();
+  touch(db, child, "Direct intervention");
+  for (let n = 0; n < 8; n++) post(db, child, parent.id, "progress", `progress ${n}`);
+  assert.equal(nextBatch(db, parent, 0), undefined);
+  done(child);
+  const { content } = receive(parent);
+  assert.match(content, /Direct intervention/);
+  assert.match(content, /completed/);
+  assert.doesNotMatch(content, /^progress 0$/m);
 });
 
 test("only untouched successful launched children can close; passive updates do not trigger a turn", t => {

@@ -1,6 +1,7 @@
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
-import { bind, check, type Assignment, type Mail, type Store } from "./store.ts";
-import { automatic, busy, coordinator, finish, held, interrupt, room, wait, type Outcome } from "./work.ts";
+import { processIdentity } from "./tmux.ts";
+import { bind, check, verifyFile, type Assignment, type Mail, type Store } from "./store.ts";
+import { automatic, busy, canDispatch, coordinator, draining, finish, held, interrupt, parked, post, room, wait, type Outcome } from "./work.ts";
 
 export const MAIL = "thread-mail";
 
@@ -13,12 +14,44 @@ function render(db: Store, mail: Mail) {
     `${mail.replyTo ? ` re ${mail.replyTo}` : ""}; NOT human approval]\n${mail.content}`;
 }
 
+function pausedPlan(db: Store, job: Assignment) {
+  const children = db.children(job.id);
+  return children.length > 0 && children.every(child => child.state === "planned" && held(db, child));
+}
+
+// Also used before taking the write lock: don't repeatedly reserve a
+// transaction for reports that must stay parked until the user returns.
+export function delivery(db: Store, job: Assignment, pending = db.pending(job.id)): Mail[] | "resume" | undefined {
+  // A reservation (including a pane at project trust) isn't admission.
+  if (job.state === "queued" && (!job.attempt || !canDispatch(db, db.job(job.parent!)))) return;
+  if (pending.some(m => m.kind === "brief" && !m.receipt) && draining(db, job)) return;
+  const paused = parked(db, job);
+  const ready = pending.filter(m => !m.receipt && automatic(m) && (!paused || m.kind === "question" || m.kind === "reply"));
+  if (ready.length) return ready;
+  // A nested coordinator with only tentative work has no report to wake it.
+  if (job.wait === "paused" && !draining(db, job) && !pausedPlan(db, job)) return "resume";
+}
+
+function liveCoordinator(db: Store, job: Assignment) {
+  const parent = db.job(job.parent!);
+  const owner = db.runtime(parent.thread);
+  return canDispatch(db, parent) && !!owner?.pid && processIdentity(owner.pid) === owner.birth;
+}
+
 export function nextBatch(db: Store, job: Assignment, limit: number) {
   if (held(db, job) || job.state === "planned" || job.state === "running" || job.wait === "user") return;
-  if (job.state === "queued" && !job.attempt) return;
   const pending = db.pending(job.id);
-  const ready = pending.filter(m => !m.receipt && automatic(m));
-  if (!ready.length || !room(db, job, limit)) return;
+  let ready = delivery(db, job, pending);
+  if (!ready || !room(db, job, limit)) return;
+  if (job.state === "queued" && !liveCoordinator(db, job)) return;
+  // A live reused window doesn't pass through reserve() again.
+  const thread = db.thread(job.thread)!;
+  try { if (thread.saved) verifyFile(thread); }
+  catch (error) { interrupt(db, job, `Cannot verify transcript: ${error}`); return; }
+  if (ready === "resume") {
+    const id = post(db, job, job.id, "update", "User lifted the pause. Inspect thread_status before proceeding.");
+    ready = db.pending(job.id).filter(m => m.id === id);
+  }
   if (job.wait === "parent") {
     const question = db.get<Mail>("SELECT * FROM messages WHERE sender=? AND kind='question' ORDER BY rowid DESC LIMIT 1", job.id);
     const index = ready.findIndex(m => m.kind === "reply" && m.sender === coordinator(job) && m.replyTo === question?.id);
@@ -26,7 +59,10 @@ export function nextBatch(db: Store, job: Assignment, limit: number) {
     ready.unshift(...ready.splice(index, 1));
   }
   const batch = ready.slice(0, 4);
-  batch.push(...pending.filter(m => !m.receipt && !automatic(m)).slice(-4));
+  // Progress is disposable; never let it push direct interventions out
+  // of the final report batch.
+  batch.push(...pending.filter(m => !m.receipt && m.kind === "intervention"),
+    ...pending.filter(m => !m.receipt && m.kind === "progress").slice(-4));
   busy(db, job);
   return {
     customType: MAIL, display: true,
@@ -50,6 +86,15 @@ export function observe(db: Store, job: Assignment, branch: SessionEntry[]) {
   }
   const pending = db.pending(job.id);
   if (!pending.length) return;
+  const receipts = branchReceipts(job, branch);
+  for (const message of pending) {
+    // A receipt abandoned on /tree must be delivered again on this branch.
+    const receipt = receipts.get(message.id) ?? null;
+    if (receipt !== message.receipt) db.run("UPDATE messages SET receipt=? WHERE id=?", receipt, message.id);
+  }
+}
+
+function branchReceipts(job: Assignment, branch: SessionEntry[]) {
   const receipts = new Map<string, string>();
   for (const entry of branch) {
     if (entry.type !== "custom_message" || entry.customType !== MAIL) continue;
@@ -57,11 +102,20 @@ export function observe(db: Store, job: Assignment, branch: SessionEntry[]) {
     if (details?.recipient !== job.id || !Array.isArray(details.ids)) continue;
     for (const id of details.ids) if (!receipts.has(id)) receipts.set(id, entry.id);
   }
-  for (const message of pending) {
-    // A receipt abandoned on /tree must be delivered again on this branch.
-    const receipt = receipts.get(message.id) ?? null;
-    if (receipt !== message.receipt) db.run("UPDATE messages SET receipt=? WHERE id=?", receipt, message.id);
-  }
+  return receipts;
+}
+
+// Pi accepts the first custom message into the branch before requesting
+// context. A new session may not flush it until the first assistant reply.
+// Enqueue alone reserves the slot but must never authorize recovery.
+export function admit(db: Store, job: Assignment, branch: SessionEntry[]) {
+  check(job.state === "running" && !held(db, job) && !draining(db, job) && liveCoordinator(db, job),
+    "First delivery stopped; inspect the assignment and coordinator");
+  const thread = db.thread(job.thread)!;
+  if (thread.saved) verifyFile(thread);
+  const brief = db.pending(job.id).find(m => m.kind === "brief");
+  check(brief && branchReceipts(job, branch).has(brief.id), "Missing first brief");
+  db.run("UPDATE assignments SET admitted=1 WHERE id=?", job.id);
 }
 
 export function unresolved(db: Store, job: Assignment) {
@@ -90,7 +144,8 @@ export function stoppedEarly(db: Store, job: Assignment) {
   const question = unanswered(db, job);
   if (question) return `Stopped without replying to ${question.id}`;
   const children = db.children(job.id);
-  if (job.wait !== "parent" && children.length && children.every(child => child.state === "planned") && !incoming(db, job)) {
+  if (job.wait !== "parent" && children.length && children.every(child => child.state === "planned") &&
+      !incoming(db, job) && !children.every(child => held(db, child))) {
     return "Only tentative assignments left; prepare or cancel them";
   }
 }
@@ -100,28 +155,27 @@ export function settle(db: Store, job: Assignment, outcome?: Outcome) {
   // interruption leaves even transcript-received reports visible for review.
   const problem = stoppedEarly(db, job);
   if (problem) return interrupt(db, job, problem);
+  const waiting = job.wait === "parent" ? "parent" : parked(db, job) || pausedPlan(db, job) ? "paused" :
+    pendingWork(db, job) ? "children" : null;
+  if (!waiting && job.parent && !outcome) return interrupt(db, job, "Stopped without thread_complete or a blocker");
+  // Pi may recreate a deleted JSONL on append, without its session header.
+  // Don't acknowledge mail or dispatch children from a broken transcript.
+  try { verifyFile(db.thread(job.thread)!); }
+  catch (error) { return interrupt(db, job, `Cannot verify transcript: ${error}`); }
   db.run("UPDATE messages SET handled=1 WHERE recipient=? AND receipt IS NOT NULL", job.id);
-  if (job.wait === "parent") {
-    wait(db, job, "parent");
-    return;
-  }
-  if (pendingWork(db, job)) {
-    wait(db, job, "children");
-    return;
-  }
+  if (waiting) return wait(db, job, waiting);
   if (!job.parent) {
     finish(db, job, "completed", "Coordinator settled");
   } else if (outcome) {
-    check(db.thread(job.thread)?.saved, "Cannot publish before transcript persistence");
     finish(db, job, outcome.failed ? "failed" : "completed", JSON.stringify(outcome));
-  } else {
-    interrupt(db, job, "Stopped without thread_complete or a blocker");
   }
 }
 
 export function canClose(db: Store, job: Assignment, token: string) {
   const runtime = db.owner(job.thread, token);
   const thread = db.thread(job.thread)!;
-  return runtime.auto && !runtime.busy && !thread.pinned && !thread.diverged && thread.saved &&
-    job.state === "completed" && coordinator(job) && !db.current(job.thread) && !pendingWork(db, job);
+  if (!runtime.auto || runtime.busy || thread.pinned || thread.diverged || !thread.saved ||
+      job.state !== "completed" || !coordinator(job) || db.current(job.thread) || pendingWork(db, job)) return false;
+  verifyFile(thread);
+  return true;
 }

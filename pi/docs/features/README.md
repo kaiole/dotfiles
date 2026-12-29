@@ -9,7 +9,8 @@
 - [Private memory and idea completion](memory.md) — what the model sees,
   when Pi syncs and how `@` picks notes alongside files.
 - [Interactive threads](../../picosystem/threads/README.md) — delegate to
-  independent tmux windows, answer blockers, recover assignments and refresh context.
+  independent tmux windows, review inherited constraints, pause new starts,
+  pick a thread, answer blockers, recover assignments and refresh context.
 - [Headless subagents](../../picosystem/delegate/README.md) — choose access
   and model, run tasks in parallel, continue or cancel them, diagnose failures.
 - [Reading and citing PDFs](../../picosystem/pdf-reader/README.md) — four

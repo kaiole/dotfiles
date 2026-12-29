@@ -183,6 +183,70 @@ class ThreadsTUI(unittest.TestCase):
         self.assertEqual(self.shows(), [(child, "attention"), (parent, "finished")])
         self.assertEqual(self.panes(), {child, parent})
 
+    def test_failed_truncation_recovery(self):
+        parent, _ = self.start_coordinator("TRUNCATE_ROOT")
+        child, = self.wait("child", lambda: self.panes() - {parent})
+        self.wait("interruption reported", lambda: "Inspect the truncation." in self.screen(parent))
+        # The short session has nothing to compact, but recovery still omits
+        # the failed attempt. Its projected predecessor was a successful tool.
+        entries = [json.loads(line) for path in (self.agent / "sessions").rglob("*.jsonl")
+                   for line in path.read_text().splitlines()]
+        failed, = [e["id"] for e in entries if e.get("message", {}).get("stopReason") == "length"]
+        self.assertTrue(any(e["type"] == "context_edit" and e["targetId"] == failed and e["replacement"] is None
+                            for e in entries))
+        self.assertEqual(self.panes(), {child, parent})
+        self.assertIn((child, "error"), self.shows())
+        self.assertNotIn((parent, "finished"), self.shows())
+
+    def test_dead_child(self):
+        parent, _ = self.start_coordinator("ONE_EDIT_PARENT dead child")
+        child, = self.wait("permission window", lambda: self.panes() - {parent})
+        self.wait("human question", lambda: (child, "attention") in self.shows())
+        pid = int(self.tmux("display-message", "-pt", child, "#{pane_pid}"))
+        self.assertIn(f" {pid}\n", self.events.read_text())
+        os.kill(pid, signal.SIGKILL)
+        self.wait("coordinator needs intervention", lambda: (parent, "error") in self.shows())
+        self.assertEqual(self.panes(), {parent})
+        self.assertEqual(self.events.read_text().count(f"{parent} settled"), 2)
+        self.assertNotIn((parent, "finished"), self.shows())
+
+    def test_scope_and_pause(self):
+        prompt = "Don't run native tests for this effort."
+        parent, session_id = self.start_coordinator(prompt, prompts=[str(THREADS.parents[1] / "prompts/go.md")])
+        self.send(parent, "PRIVATE_CONTEXT irrelevant to the handoff")
+        self.wait("investigation", lambda: self.events.read_text().count(f"{parent} settled") == 2)
+        self.send(parent, "/reload")
+        self.wait("reloaded evidence", lambda: f"{parent} reload {session_id}" in self.events.read_text()
+                  and "Reloaded keybindings" in self.screen(parent))
+        self.send(parent, "/go BEGIN_SCOPE")
+        self.wait("paused before dispatch", lambda: "No new starts." in self.screen(parent)
+                  and "starts paused" in self.screen(parent))
+        self.send(parent, "/threads pick")
+        self.wait("picker", lambda: "Thread assignments" in self.screen(parent))
+        self.tmux("send-keys", "-t", parent, "Enter")
+        self.wait("actions", lambda: "pause tree" in self.screen(parent))
+        self.tmux("send-keys", "-t", parent, "Enter")
+        self.wait("inspect", lambda: "Earlier interactive input" in self.screen(parent))
+        self.assertEqual(self.panes(), {parent})
+        transcript, = (self.agent / "sessions").rglob(f"*_{session_id}.jsonl")
+        self.send(parent, "/quit")
+        self.wait("closed while parked", lambda: not self.panes())
+        parent = self.open("--session", transcript)
+        self.wait("reopened and still paused", lambda: "starts paused" in self.screen(parent))
+        self.send(parent, "RESUME_SCOPE")
+        self.wait("resume prompt", lambda: "Allow new starts" in self.screen(parent))
+        self.tmux("send-keys", "-t", parent, "Escape")
+        self.wait("declined", lambda: "Still paused." in self.screen(parent))
+        self.assertEqual(self.panes(), {parent})
+        self.send(parent, "TRY_AGAIN")
+        self.wait("second prompt", lambda: "Allow new starts" in self.screen(parent)
+                  and self.events.read_text().count(f"{parent} confirm") == 2)
+        self.tmux("send-keys", "-t", parent, "Enter")
+        self.wait("drained", lambda: "Reviewed after pause." in self.screen(parent) and self.panes() == {parent})
+        self.send(parent, "NEW_ASSIGNMENT")
+        self.wait("separate assignment", lambda: "Fresh scope verified." in self.screen(parent))
+        self.assertEqual(self.events.read_text().count(" call thread_complete"), 2)
+
     def test_nested(self):
         label = uuid4().hex[:10]
         parent, _ = self.start_coordinator(f"NESTED_ROOT:{label}", threads={"capacity": 1})

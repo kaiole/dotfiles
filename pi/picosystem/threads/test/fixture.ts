@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { TestContext } from "node:test";
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
-import { nextBatch, observe, settle } from "../mail.ts";
+import { admit, nextBatch, observe, settle } from "../mail.ts";
 import { claim, dispatch, recordPane, type Launch, type Session } from "../runtime.ts";
 import { Store, type Assignment } from "../store.ts";
 import { processIdentity } from "../tmux.ts";
@@ -42,11 +42,16 @@ export function fixture(t: TestContext, capacity = 1) {
     save(s);
     return db.current(s.id)!;
   }
-  function receive(job: Assignment, limit = 0) {
+  function receive(job: Assignment, limit = 0, history: SessionEntry[] = []) {
     const batch = db.write(() => nextBatch(db, db.job(job.id), limit));
     if (!batch) throw new Error("Expected delivery");
     const entry = { ...batch, type: "custom_message", id: randomUUID(), parentId: null, timestamp: new Date().toISOString() } satisfies SessionEntry;
-    db.write(() => observe(db, db.job(job.id), [entry]));
+    db.write(() => {
+      const live = db.job(job.id);
+      const branch = [...history, entry];
+      if (!live.admitted) admit(db, live, branch);
+      observe(db, live, branch);
+    });
     return entry;
   }
   function run(job = parent, key = "work", opts?: Partial<Brief>) {

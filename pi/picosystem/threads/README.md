@@ -36,15 +36,17 @@ worker limits are separate.
 
 `/threads` shows assignments across this agent directory, including closed
 sessions. Use the **assignment ID** in the first column, not the session ID,
-name or window index. Use `.` for the active assignment in this Pi.
+name or window index. Use `.` for the active assignment in this Pi. Or run
+**`/threads pick`** and select an assignment, then an action. Escape goes
+back from the actions to the list. The same checks and confirmations apply.
 
 | Command | Effect |
 | --- | --- |
 | `/threads show ID` | Inspect the brief, directive, state, pending mail, child decisions and transcript path. |
 | `/threads open ID` | Visit a live window, including one waiting on project trust, or reopen the exact saved transcript. |
-| `/threads pause ID [tree]` | Hold new starts and delivery. Let current work finish; keep reports. |
+| `/threads pause ID [tree]` | Hold new thread and headless starts and automatic delivery. Let current work finish; keep reports. |
 | `/threads interrupt ID [tree]` | Request a stop. An already running tool may still have effects. Escape is local. |
-| `/threads resume ID [tree]` | Lift a pause or request recovery after inspection. Use `tree` to lift a tree pause. Open offline participants separately. |
+| `/threads resume ID [tree]` | Lift pauses on this assignment or request recovery after inspection. Use `tree` to lift a user tree pause and resume descendants too. Open offline participants separately. |
 | `/threads cancel ID [tree]` | Abandon work, not the transcript. Resolve children first or cancel the tree. |
 | `/threads detach ID` | Stop a started child's automatic reporting. Resume independently; inherited limits remain. |
 | `/threads scope [ID] [tree]` | Enter a directive if none exists, or correct the local assignment. `tree` replaces the directive at that link for descendants too. |
@@ -99,20 +101,34 @@ each request, including after refresh or restart.
   between direct parent and child; progress is passive. Answer a
   `thread_block` parent question with its `replyTo` ID. Ask the human directly
   for permission, in the window where the action will run.
+- Tell the coordinator **“Finish current assignments but don't start more
+  until I return.”** `thread_pause` holds new starts across its subtree or a
+  direct child's, including reserved windows still at project trust. Already
+  admitted work can finish. A coordinator pausing itself keeps ordinary
+  reports pending but can still answer blockers. Questions take priority
+  at safe idle boundaries; they don't steer a busy conversation. Ask to
+  resume and confirm in Pi: `thread_resume` lifts only that coordinator's own
+  hold. It cannot undo a `/threads pause`, another hold or an interruption.
+  The command pause is stronger: it also stops automatic delivery.
 - `thread_complete` stages a child report with changes, verification and
   issues. Finish with a normal reply and no more tool calls. Publication waits
   for successful settlement and resolved children, reports and workers.
   `thread_cancel` abandons a direct child's work.
 - `thread_handoff` replaces model context at a safe boundary with a curated
   summary and next step. The session ID, prior history, constraints and
-  unresolved inbox survive. This is separate from automatic compaction.
+  unresolved inbox survive. A blocked refresh (for example, an unsent
+  draft) interrupts rather than completing the assignment. Inspect and
+  resume before retrying. This is separate from automatic compaction.
 
 Only the human can widen scope. An exception applies to the exact next
 tool and arguments in this assignment and revision. Changed calls, scope
 changes, reuse and delegation don't carry the grant. Reports, role labels
 and summaries aren't authorization. During an assignment, headless calls
-must run in the foreground so interruption can reach them. Their prompts are
-static; don't send work that needs a live exception. These checks aren't a sandbox:
+must run in the foreground so interruption can reach them. Parallel calls
+are fine. Background work can outlive a turn and its result can wake Pi
+after a scope change. Activity counts aren't cancellation or proof of
+delivery. Headless prompts are static; don't send work that needs a live
+exception. These checks aren't a sandbox:
 Pi and its extensions run as you, and prose cannot police equivalent shell
 commands or undo a tool that's already running.
 
@@ -125,11 +141,20 @@ A window closing is **not** a completion signal.
 
 - Reopen a closed coordinator with `/threads open ID` from another saved Pi
   or `pi --session /exact/path.jsonl` in its cwd. Running children survive.
-  Prepared work waits for its responsible coordinator. No daemon starts Pi.
+  Prepared work needs its responsible coordinator online and unpaused
+  through delivery of the first brief, even in a window already at project
+  trust. A scope change before delivery retires that brief. Prepare a new
+  one with `thread_start` or cancel. No daemon starts Pi.
+- If a child goes offline while waiting, reopen it to consume replies.
+  A stalled launch or unresolved interruption alerts the idle coordinator.
 - For `interrupted`, inspect the transcript, actual files and child decisions
   before resuming. Check a stalled startup for a trust prompt. If there is no
   verified transcript, inspect the pane and any edits; cancel and prepare
   fresh work rather than guessing. Don't recreate a missing file by ID.
+  The v3 ledger tracks first admission separately from reserving a window
+  or queueing a turn. If Pi didn't accept the brief, resume returns the
+  assignment to planning. On upgrade, uncertain legacy starts require
+  inspection and a new brief.
 - After `/tree`, return to the coordinated branch and use `/threads resume .`
   there. A fork doesn't inherit assignments or permission. Give it a new
   directive. Reload reconnects threads but [cancels local headless workers](../../AGENTS.md).

@@ -7,7 +7,7 @@ import type { Member } from "./member.ts";
 import { location } from "./runtime.ts";
 import { check } from "./store.ts";
 import { pendingWork } from "./mail.ts";
-import { actionKey, busy, control, coordinator, create, inform, permit, post, scope, start, touch, wait } from "./work.ts";
+import { actionKey, busy, control, coordinator, create, draining, inform, parked, pause, pauseTicket, permit, post, resumePause, scope, start, touch, wait } from "./work.ts";
 import { describe } from "./ui.ts";
 
 const required = (description: string, maxLength = 4000) => Type.String({ description, minLength: 1, maxLength });
@@ -69,7 +69,7 @@ export function registerTools(pi: ExtensionAPI, member: (ctx: ExtensionContext) 
       const m = member(ctx);
       const job = m.current();
       if (!job) return result(conversation.preview(ctx.sessionManager, m.db.thread(m.id)!.anchor, p.offset), {});
-      if (job.state === "planned" || job.state === "queued") return result("No admitted assignment.", {});
+      if (!job.admitted) return result("No admitted assignment.", {});
       return result(`${scope(m.db, job)}\n${describe(m.db, job, false)}`, {});
     },
   });
@@ -129,11 +129,44 @@ export function registerTools(pi: ExtensionAPI, member: (ctx: ExtensionContext) 
     async execute(_id, p, _signal, _update, ctx) {
       const m = member(ctx);
       m.action((db, job) => {
+        check(!parked(db, job), "Your coordination is paused; leave the assignment open until resumed");
         check(job.parent && !pendingWork(db, job) && !m.workers && !ctx.hasPendingMessages() && !job.wait,
           "Only for child assignments after resolving pending work and reports");
       });
       m.stage = p;
       return result("Report staged. Finish with a short reply now.", p);
+    },
+  });
+  pi.registerTool({
+    ...serial, name: "thread_pause", label: "Pause new assignments",
+    description: "Stop new starts throughout your subtree (or one direct child's subtree) until resumed. Let admitted assignments finish. Your own pause parks ordinary reports; answer outstanding blockers and end your turn. Use when the user wants no further starts.",
+    parameters: Type.Object({ id: Type.Optional(id) }),
+    async execute(_id, p, _signal, _update, ctx) {
+      const target = member(ctx).action((db, issuer) => pause(db, issuer, p.id));
+      return result(`New starts paused under ${target}. In-flight work may finish. Wait for the user to request resumption.`, { target });
+    },
+  });
+  pi.registerTool({
+    ...serial, name: "thread_resume", label: "Resume new assignments",
+    description: "Only when the user asks: confirm lifting your thread_pause here (or on a direct child). Never clears other holds, /threads pauses or interruptions. Inspect thread_status first.",
+    parameters: Type.Object({ id: Type.Optional(id) }),
+    async execute(_id, p, signal, _update, ctx) {
+      const m = member(ctx);
+      const ticket = m.action((db, issuer) => {
+        const current = pauseTicket(db, issuer, p.id);
+        wait(db, issuer, "user");
+        return current;
+      });
+      const ok = await ctx.ui.confirm(`Allow new starts under ${ticket.target} again?`,
+        describe(m.db, m.db.job(ticket.target), true), { signal });
+      signal?.throwIfAborted();
+      m.action((db, issuer) => {
+        touch(db, issuer, "Human addressed a pause directly. No transferable approval.");
+        busy(db, issuer);
+      });
+      if (!ok) return result("Not resumed. Leave paused until asked again.", {});
+      const remaining = m.action((db, issuer) => resumePause(db, issuer, ticket));
+      return result(`Lifted your pause on ${ticket.target}.` + (remaining ? " Other stops still apply." : " Inspect remaining work."), {});
     },
   });
   pi.registerTool({
@@ -156,6 +189,7 @@ export function registerTools(pi: ExtensionAPI, member: (ctx: ExtensionContext) 
     async execute(_id, p, _signal, _update, ctx) {
       const m = member(ctx);
       m.action((db, job) => {
+        check(!draining(db, job), "Starts paused; defer handoff until resumed");
         check(!m.workers && !ctx.hasPendingMessages(), "Resolve pending input and local workers first");
       }, directive(m, p.review));
       m.handoff = p;

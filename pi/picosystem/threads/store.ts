@@ -41,6 +41,27 @@ CREATE TABLE permissions (
 ) STRICT;
 PRAGMA user_version=1;`;
 
+// Separate from user pause/recovery flags. A parent and child can both
+// hold the same subtree; neither can remove the other's hold.
+const pauseSchema = `
+CREATE TABLE pauses (
+  target TEXT NOT NULL REFERENCES assignments, issuer TEXT NOT NULL REFERENCES assignments,
+  id TEXT NOT NULL, PRIMARY KEY(target,issuer)
+) STRICT;
+PRAGMA user_version=2;`;
+
+// Reservation is not proof a child ever received authority to start. In
+// older ledgers an interrupted launch with no receipt needs fresh preparation.
+const admissionSchema = `
+ALTER TABLE assignments ADD COLUMN admitted INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE assignments ADD COLUMN pauseGeneration INTEGER NOT NULL DEFAULT 0;
+UPDATE assignments SET admitted=1 WHERE parent IS NULL OR state IN ('completed','failed') OR
+  EXISTS (SELECT 1 FROM messages WHERE recipient=assignments.id AND kind='brief' AND (handled OR receipt IS NOT NULL));
+UPDATE assignments SET state='interrupted',revision=revision+1,wait=NULL,slot=0,
+  outcome='Unverified legacy admission; inspect before resuming'
+  WHERE admitted=0 AND state IN ('running','waiting');
+PRAGMA user_version=3;`;
+
 export interface Thread {
   id: string; origin: string | null; name: string; cwd: string; checkout: string;
   file: string | null; saved: number; anchor: string | null; pinned: number; diverged: number;
@@ -49,8 +70,9 @@ export interface Assignment {
   id: string; thread: string; parent: string | null; root: string; decision: string | null; cause: string | null;
   brief: string; constraintsText: string; source: string; localScope: string | null; revision: number;
   state: "planned" | "queued" | "running" | "waiting" | "interrupted" | "cancelled" | "completed" | "failed";
-  wait: "user" | "parent" | "children" | null; outcome: string | null; priority: number; parallel: number;
-  detached: number; paused: number; subtree: number; slot: number; attempt: number; capacity: number;
+  wait: "user" | "parent" | "children" | "paused" | null; outcome: string | null; priority: number; parallel: number;
+  detached: number; paused: number; subtree: number; pauseGeneration: number;
+  slot: number; attempt: number; admitted: number; capacity: number;
 }
 export interface Runtime {
   thread: string; token: string; started: number; pid: number | null; birth: string | null; pane: string | null;
@@ -104,8 +126,12 @@ export class Store {
     try {
       this.db.exec("PRAGMA busy_timeout=500; PRAGMA foreign_keys=ON");
       const version = () => this.get<{ user_version: number }>("PRAGMA user_version")!.user_version;
-      if (!version()) this.write(() => { if (!version()) this.db.exec(schema); });
-      check(version() === 1, "Unsupported threads.db version");
+      if (version() < 3) this.write(() => {
+        if (!version()) this.db.exec(schema);
+        if (version() === 1) this.db.exec(pauseSchema);
+        if (version() === 2) this.db.exec(admissionSchema);
+      });
+      check(version() === 3, "Unsupported threads.db version");
     } catch (error) { this.close(); throw error; }
   }
 
@@ -141,6 +167,9 @@ export class Store {
   children(parent: string) {
     return this.all<Assignment>(`SELECT * FROM assignments WHERE parent=? AND detached=0
       AND state NOT IN ('completed','failed','cancelled') ORDER BY priority DESC,rowid`, parent);
+  }
+  pauses(target: string) {
+    return this.all<{ issuer: string; id: string }>("SELECT issuer,id FROM pauses WHERE target=?", target);
   }
   pending(id: string) {
     return this.all<Mail>(`SELECT * FROM messages WHERE recipient=? AND handled=0

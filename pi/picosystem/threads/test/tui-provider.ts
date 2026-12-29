@@ -29,10 +29,76 @@ function respond(messages: Message[]): ToolCall | string {
 	const users = messages.filter(m => m.role === "user").map(text).join("\n");
 	const results = messages.filter(m => m.role === "toolResult");
 	const result = results.at(-1);
+	const systemText = JSON.stringify(messages.filter(m => m.role === "system"));
+	const limit = "Don't run native tests for this effort.";
+	if (users.includes("SCOPE_CHILD") || users.includes("UNRELATED_CHILD")) {
+		assert(!systemText.includes("PRIVATE_CONTEXT"));
+		assert.equal(systemText.includes(limit), users.includes("SCOPE_CHILD"));
+		assert.equal(systemText.includes("Don't push or merge."), users.includes("SCOPE_CHILD"));
+		if (result) {
+			assert(result.toolName === "thread_complete" && !result.isError, text(result));
+			return "Scope verified.";
+		}
+		return call("thread_complete", { summary: "Scope OK", changes: "None", verification: "Checked limits", issues: "None" });
+	}
+	if (users.includes("NEW_ASSIGNMENT")) {
+		const created = results.filter(r => r.toolName === "thread_create" && !r.isError);
+		if (created.length === 1) return call("thread_create", { key: "another", name: "other", cwd: ".", brief: "UNRELATED_CHILD" });
+		assert.equal(created.length, 2);
+		return users.split("Scope OK").length > 2 ? "Fresh scope verified." : "Waiting for other work.";
+	}
+	if (users.includes("CONTINUE_SCOPE")) {
+		assert(systemText.includes(limit) && systemText.includes("Don't push or merge."));
+		assert(!JSON.stringify(messages).includes("PRIVATE_CONTEXT"));
+		if (!result) return call("thread_create", { key: "first", name: "first", cwd: ".", brief: "SCOPE_CHILD" });
+		assert(!result.isError, text(result));
+		if (result.toolName === "thread_create") return call("thread_pause", {});
+		if (users.includes("Scope OK")) return "Reviewed after pause.";
+		if (!users.includes("RESUME_SCOPE")) return "No new starts.";
+		if (result.toolName === "thread_pause") return call("thread_resume", {});
+		if (text(result).includes("Not resumed")) {
+			if (!users.includes("TRY_AGAIN")) return "Still paused.";
+			return call("thread_resume", {});
+		}
+		assert.match(text(result), /Lifted your pause/);
+		return "Waiting for scope check.";
+	}
+	if (users.includes(limit)) {
+		if (!users.includes("BEGIN_SCOPE")) return users.includes("PRIVATE_CONTEXT") ? "Investigation noted." : "Limits noted.";
+		assert(users.includes("Don't push or merge."), "Expected /go expansion");
+		const handoff = { summary: "Work ready", next: "CONTINUE_SCOPE" };
+		if (!result) return call("thread_handoff", handoff);
+		if (result.isError) {
+			assert.match(text(result), /thread_status/);
+			if (result.toolName === "thread_handoff") return call("thread_create", {
+				key: "must-not-run", name: "forbidden", cwd: ".", brief: "Unreviewed work",
+			});
+			assert.equal(result.toolName, "thread_create");
+			return call("thread_status", {});
+		}
+		assert.equal(result.toolName, "thread_status");
+		const record = text(result).split("\n").find(line => line.includes(limit));
+		assert(record && text(result).includes("PRIVATE_CONTEXT"));
+		const { id } = JSON.parse(record);
+		assert(id);
+		return call("thread_handoff", { ...handoff, review: { include: [id] } });
+	}
 	if (users.includes("ORDINARY_PI")) {
 		if (!result) return call("read", { path: "ordinary.txt" });
 		assert(!result.isError && text(result).includes("regular file"));
 		return "Ordinary tools work.";
+	}
+	if (users.includes("TRUNCATE_CHILD")) {
+		if (!result) return call("thread_complete", {
+			summary: "Staged only", changes: "None", verification: "None", issues: "None",
+		});
+		assert.equal(result.toolName, "thread_complete");
+		return "Truncated final reply";
+	}
+	if (users.includes("TRUNCATE_ROOT")) {
+		if (!result) return call("thread_create", { key: "short", name: "short", cwd: ".", brief: "TRUNCATE_CHILD" });
+		assert(!users.includes("Staged only"), "Truncated report was published");
+		return users.includes("Interrupted:") ? "Inspect the truncation." : "Waiting for final reply.";
 	}
 	if (users.includes("ONE_EDIT_CHILD")) {
 		const system = JSON.stringify(messages.filter(m => m.role === "system"));
@@ -182,7 +248,7 @@ export default function (pi: ExtensionAPI) {
 					output.content[0] = { type: "text", text: answer };
 					stream.push({ type: "text_delta", delta: answer, ...block });
 					stream.push({ type: "text_end", content: answer, ...block });
-					output.stopReason = "stop";
+					output.stopReason = answer === "Truncated final reply" ? "length" : "stop";
 				} else {
 					output.content.push(answer);
 					stream.push({ type: "toolcall_start", ...block });

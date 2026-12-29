@@ -4,7 +4,7 @@ import type { ExtensionAPI, ExtensionContext, SessionEntry } from "@earendil-wor
 import { Member } from "../member.ts";
 import { release } from "../runtime.ts";
 import { Store } from "../store.ts";
-import { actionKey, control, permit, post, start, wait, type Outcome } from "../work.ts";
+import { actionKey, control, pause, permit, post, start, wait, type Outcome } from "../work.ts";
 import { fixture } from "./fixture.ts";
 
 const directive = { text: "directive", source: "interactive input" };
@@ -41,7 +41,7 @@ function setup(t: TestContext, child = false) {
     getSettings: () => ({}), sendMessage: (message: unknown) => sent.push(message),
   } as unknown as ExtensionAPI;
   const ctx = {
-    mode: "tui", cwd: dir, isIdle: () => ui.idle, hasPendingMessages: () => ui.pending,
+    mode: "tui", cwd: dir, abort: () => activity.push("abort"), isIdle: () => ui.idle, hasPendingMessages: () => ui.pending,
     sessionManager: {
       getSessionFile: () => f.session(job.thread).file, getSessionName: () => "test",
       getSessionId: () => job.thread, getBranch: () => branch, getLeafId: () => branch.at(-1)?.id ?? null,
@@ -50,7 +50,8 @@ function setup(t: TestContext, child = false) {
   } as unknown as ExtensionContext;
   member = new Member(pi, ctx, new Store(path), dir);
   const tick = () => t.mock.timers.tick(801);
-  function boundary(entries: unknown[] = []) {
+  function boundary(entries: unknown[] = [], stopReason = "stop") {
+    hooks.get("agent_end")!({ messages: [{ role: "assistant", stopReason }] });
     return hooks.get("agent_before_settle")!({
       outcome: "completed", entries,
       context: { contextMessages: [{ role: "assistant", stopReason: "stop" }], pendingMessages: [] },
@@ -117,6 +118,25 @@ test("a changed revision blocks late tools, even after retry, until the old turn
   assert.match(member.beforeTool("subagent", { task: "test" })!, /Local scope/);
 });
 
+test("failed scope projection aborts instead of allowing an unscoped request", t => {
+  const { member, projection, activity } = setup(t);
+  member.begin();
+  const lock = t.mock.method(member.db, "lineage", () => { throw new Error("database locked"); });
+  assert.equal(projection(), undefined);
+  assert.equal(activity[0], "abort");
+  lock.mock.restore();
+});
+
+test("a legacy transcript without a leading system message still gets the current scope", t => {
+  const { member, projection } = setup(t);
+  member.begin();
+  const old = [{ role: "user", content: "old" }, { role: "system", sections: { tools: "tools" } }];
+  const { messages } = projection(old);
+  assert.equal(messages[0].role, "system");
+  assert.match(messages[0].sections.threads, /no push/);
+  assert.deepEqual(messages.slice(1), old);
+});
+
 test("planned and unadmitted reuse can't expose or execute a new brief", t => {
   const { member, db, parent, job, child, done, projection } = setup(t, true);
   done(job);
@@ -131,6 +151,28 @@ test("planned and unadmitted reuse can't expose or execute a new brief", t => {
     assert.equal(db.job(planned.id).state, state);
     if (state === "planned") start(db, parent, planned.id, "Prepared");
   }
+});
+
+test("first context requires the queued brief and a still-authorized coordinator", t => {
+  const { member, db, job, parent, child, done, reserve, tick, projection, branch, activity, sent } = setup(t, true);
+  done(job);
+  const next = child(parent, "next", { reuse: job.thread });
+  reserve();
+  tick();
+  assert.equal(sent.length, 1);
+  assert.equal(db.job(next.id).admitted, 0);
+  member.begin();
+  branch.push({ ...sent[0] as object, type: "custom_message", id: "received", parentId: null,
+    timestamp: "now" } as SessionEntry);
+  control(db, parent, "pause", false);
+  assert.equal(projection(), undefined);
+  assert.equal(activity[0], "abort");
+  member.settled(true);
+  assert.equal(db.job(next.id).state, "interrupted");
+  assert.equal(db.job(next.id).admitted, 0);
+  assert.equal(db.job(next.id).slot, 0);
+  control(db, db.job(next.id), "resume", false);
+  assert.equal(db.job(next.id).state, "planned");
 });
 
 test("headless calls carry narrower scope; even a different tool expires a one-use grant", t => {
@@ -152,6 +194,64 @@ test("headless calls carry narrower scope; even a different tool expires a one-u
   permit(db, job, key, "again", true);
   assert.match(member.beforeTool("thread_status", {})!, /expired/);
   assert.match(member.beforeTool("bash", args)!, /one-use/);
+});
+
+test("an ancestor drain blocks headless starts and a racing refresh but not the running turn", t => {
+  const { member, db, parent, job, boundary } = setup(t, true);
+  member.begin();
+  member.handoff = { summary: "new", next: "continue" };
+  pause(db, parent);
+  assert.equal(boundary(), undefined);
+  assert.match(member.beforeTool("subagent", { task: "check" })!, /paused/);
+  assert.match(member.beforeTool("subagent_continue", { message: "check" })!, /paused/);
+  assert.equal(member.beforeTool("edit", {}), undefined);
+  member.stage = outcome;
+  boundary();
+  member.settled(false);
+  assert.equal(db.job(job.id).state, "completed");
+});
+
+test("a user pause fences new headless workers locally and throughout a paused tree", t => {
+  const { db, parent, job, member } = setup(t, true);
+  member.begin();
+  for (const [target, tree] of [[job, false], [parent, true]] as const) {
+    control(db, db.job(target.id), "pause", tree);
+    for (const name of ["subagent", "subagent_continue"]) assert.match(member.beforeTool(name, {})!, /paused/);
+    assert.equal(member.beforeTool("edit", {}), undefined); // admitted work can finish
+    control(db, db.job(target.id), "resume", tree);
+    assert.equal(member.beforeTool("subagent", { task: "check" }), undefined);
+  }
+});
+
+test("a deferred terminating refresh leaves the assignment recoverable, not completed", t => {
+  const { member, ui, boundary, activity } = setup(t);
+  member.begin();
+  member.handoff = { summary: "new", next: "continue" };
+  ui.text = "draft";
+  assert.equal(boundary([], "toolUse"), undefined);
+  member.settled(false);
+  assert.equal(member.current()?.state, "interrupted");
+  assert.match(member.current()!.outcome!, /refresh deferred/);
+  assert.deepEqual(activity.at(-1), { quiet: false, fault: true });
+});
+
+test("a failed or uncommitted refresh boundary never counts as a final stop", t => {
+  const { member, db, boundary } = setup(t);
+  member.begin();
+  member.handoff = { summary: "new", next: "continue" };
+  db.write(() => assert.throws(() => boundary([], "toolUse"), /locked/));
+  member.settled(false);
+  assert.equal(member.current()?.state, "interrupted");
+});
+
+test("an omitted truncated final attempt cannot publish an earlier staged report", t => {
+  const { member, parent, db, boundary } = setup(t, true);
+  member.begin();
+  member.stage = outcome;
+  boundary([], "length"); // recovery removed this attempt from projected history
+  member.settled(false);
+  assert.equal(member.current()?.state, "interrupted");
+  assert.match(db.pending(parent.id)[0].content, /Interrupted/);
 });
 
 test("idle delivery waits for ! completion, dialogs, drafts and prompt preflight", t => {
@@ -189,6 +289,57 @@ test("delegate cancellation without another model turn releases occupancy, not a
   assert.equal(db.runtime(job.thread)?.busy, 0);
   assert.equal(db.job(job.id).state, "interrupted");
   assert.equal(db.job(job.id).slot, 0);
+});
+
+test("a trust timeout during another turn is announced when idle and not on every tick", t => {
+  const { db, member, parent, child, reserve, tick, activity, boundary, ui } = setup(t);
+  const job = child(parent);
+  reserve();
+  db.run("UPDATE runtimes SET stalled=1 WHERE thread=?", job.thread);
+  member.begin();
+  ui.idle = false;
+  tick();
+  assert.deepEqual(activity, []);
+  boundary();
+  member.settled(false);
+  ui.idle = true;
+  tick();
+  tick();
+  assert.deepEqual(activity, [{ quiet: true, fault: false }, { alert: "attention" }]);
+});
+
+test("an unresolved child alert survives a quiet turn for a sibling report", t => {
+  const { db, parent, run, done, member, tick, activity, receive, boundary, branch } = setup(t);
+  const lost = run();
+  release(db, db.runtime(lost.thread)!, "offline");
+  const settleReport = () => {
+    branch.push(receive(parent, 0, branch));
+    member.begin();
+    boundary();
+    member.settled(false);
+    tick();
+    tick();
+  };
+  const expected = [{ quiet: true, fault: false }, { alert: "error" }];
+  settleReport();
+  assert.deepEqual(activity, expected);
+  done(run(parent, "sibling"));
+  settleReport();
+  assert.deepEqual(activity, [...expected, ...expected]);
+});
+
+test("an offline child waiting for its parent needs manual reopening to consume a reply", t => {
+  const { db, parent, run, tick, activity } = setup(t);
+  const job = run();
+  wait(db, job, "parent");
+  db.run("UPDATE runtimes SET busy=0 WHERE thread=?", job.thread);
+  const question = post(db, job, parent.id, "question", "Which?");
+  db.run("UPDATE messages SET handled=1 WHERE id=?", question);
+  release(db, db.runtime(job.thread)!, "offline");
+  post(db, parent, job.id, "reply", "first", question);
+  tick();
+  assert.equal(db.job(job.id).state, "waiting");
+  assert.deepEqual(activity, [{ alert: "attention" }]);
 });
 
 test("a failed settlement write gets a conservative idle retry", t => {

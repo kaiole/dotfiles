@@ -3,7 +3,7 @@ import { existsSync, realpathSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { bind, check, paneOf, verifyFile, type Assignment, type Runtime, type Store, type Thread } from "./store.ts";
 import { alive, processIdentity, type Pane } from "./tmux.ts";
-import { held, interrupt, post, room, type Location } from "./work.ts";
+import { canDispatch, held, interrupt, post, room, yieldReservations, type Location } from "./work.ts";
 
 export function location(path: string): Location {
   const cwd = realpathSync(path);
@@ -55,6 +55,7 @@ export function release(db: Store, runtime: Runtime, reason: string) {
   // Even a damaged file must not prevent releasing a dead generation.
   try { bind(db, runtime.thread); } catch (error) { reason += `: ${error}`; }
   const job = db.current(runtime.thread);
+  if (job) yieldReservations(db, job, false);
   if (job && (runtime.busy || job.state === "running" || (job.state === "queued" && job.attempt))) {
     interrupt(db, job, reason);
   }
@@ -92,7 +93,7 @@ export function reserve(db: Store, thread: Thread, auto: boolean): Launch {
 }
 
 export function dispatch(db: Store, parent: Assignment, limit: number): Launch | undefined {
-  if (held(db, parent) || !db.runtime(parent.thread)?.pid) return;
+  if (!canDispatch(db, parent)) return;
   for (const job of db.children(parent.id)) {
     if (job.state !== "queued" || job.attempt || held(db, job) || !room(db, job, limit)) continue;
     const runtime = db.runtime(job.thread);
