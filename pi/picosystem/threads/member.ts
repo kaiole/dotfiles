@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import type { AgentBeforeSettleEvent, ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { Directive } from "./conversation.ts";
 import { admit, canClose, delivery, nextBatch, observe, pendingWork, settle, stoppedEarly, unresolved } from "./mail.ts";
@@ -410,17 +411,27 @@ export class Member {
     if (this.status !== text) this.ctx.ui.setStatus("threads", this.status = text);
   }
 
-  shutdown() {
+  async shutdown() {
     if (this.closed) return;
     this.closed = true;
     clearInterval(this.timer);
     for (const off of this.off) off();
     this.ctx.ui.setStatus("threads", undefined);
     try {
-      this.db.write(() => {
-        const runtime = this.db.runtime(this.id);
-        if (runtime?.token === this.token) release(this.db, runtime, "Closed while executing");
-      });
+      // /new, /resume and reload keep this PID alive. Reconciliation
+      // cannot distinguish a failed release from a live writer.
+      for (;;) {
+        try {
+          this.db.write(() => {
+            const runtime = this.db.runtime(this.id);
+            if (runtime?.token === this.token) release(this.db, runtime, "Closed while executing");
+          });
+          break;
+        } catch (error) {
+          if ((error as { errcode?: number }).errcode !== 5) throw error; // SQLITE_BUSY
+          await delay(250);
+        }
+      }
     } finally { this.db.close(); }
   }
 }

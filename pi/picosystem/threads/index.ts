@@ -1,12 +1,22 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, writeSync } from "node:fs";
+import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { getAgentDir, stripFrontmatter, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { getAgentDir, getPackageDir, stripFrontmatter, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Conversation } from "./conversation.ts";
 import { database, Member } from "./member.ts";
 import { check, Store } from "./store.ts";
 import { registerTools } from "./tools.ts";
 import { registerCommand } from "./ui.ts";
 import { interrupt } from "./work.ts";
+
+// Print mode has no shutdown hook or pre-command veto. Only terminate
+// the standalone Pi CLI, never a process embedding the SDK.
+function standalone() {
+  const entry = process.argv[1];
+  if (!entry || !existsSync(entry)) return false;
+  const cli = realpathSync(entry);
+  return ["dist/cli.js", "dist/bundle/cli.js"].some(path => cli === join(getPackageDir(), path));
+}
 
 export default function threads(pi: ExtensionAPI) {
   if (process.env.PI_SUBAGENT === "1") return;
@@ -36,7 +46,7 @@ export default function threads(pi: ExtensionAPI) {
   // creation. Check again on input in case another TUI registered it since.
   async function attach(ctx: ExtensionContext, token?: string) {
     const file = ctx.sessionManager.getSessionFile();
-    if (current || unavailable || disabled || ctx.mode !== "tui" || !file) return;
+    if (current || unavailable || disabled || !file) return;
     if (!token && !existsSync(path)) return;
     let db: Store | undefined;
     let coordinated = !!token;
@@ -45,6 +55,7 @@ export default function threads(pi: ExtensionAPI) {
       const id = ctx.sessionManager.getSessionId();
       coordinated ||= !!db.thread(id);
       if (!coordinated) return;
+      check(ctx.mode === "tui", "Registered thread sessions require interactive Pi; use /threads open.");
       // The child can reach session_start between new-window and recordPane.
       if (token) for (let tries = 0; tries < 20; tries++) {
         const r = db.runtime(id);
@@ -65,7 +76,15 @@ export default function threads(pi: ExtensionAPI) {
         return;
       }
       disabled = true;
-      ctx.ui.notify(`Threads: ${error}`, "error");
+      if (ctx.hasUI) ctx.ui.notify(`Threads: ${error}`, "error");
+      else {
+        // Slash commands can append to the session before "input" fires.
+        if ((ctx.mode === "print" || ctx.mode === "json") && standalone()) {
+          writeSync(2, `Threads: ${error}\n`);
+          process.exit(1);
+        }
+        console.error(`Threads: ${error}`);
+      }
       // Pi itself writes to the open file. Don't leave a second TUI running.
       ctx.shutdown();
     } finally { if (!current) db?.close(); }
@@ -167,7 +186,7 @@ export default function threads(pi: ExtensionAPI) {
   pi.on("session_shutdown", () => {
     disabled = true;
     off();
-    current?.shutdown();
+    return current?.shutdown();
   });
   registerTools(pi, member, conversation);
   registerCommand(pi, member);

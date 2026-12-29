@@ -137,6 +137,10 @@ commands or undo a tool that's already running.
 Pi's JSONL is the transcript. [The private ledger](store.ts) is
 `<agent-dir>/threads.db` (normally `~/.pi/agent/threads.db`). Keep both local.
 A session has one registered writer and at most one active assignment.
+With the extension loaded in the Node Pi CLI, registered transcripts require
+interactive Pi. Print and JSON exit before dispatching prompts or slash
+commands; RPC requests shutdown. This is cooperative ownership, not a file
+lock against other programs, SDK hosts or Pi with extensions disabled.
 A window closing is **not** a completion signal.
 
 - Reopen a closed coordinator with `/threads open ID` from another saved Pi

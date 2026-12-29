@@ -171,6 +171,15 @@ class ThreadsTUI(unittest.TestCase):
         self.assertEqual(counter.read_text(), "END\n")
         # The saved coordinator still owns its transcript even while idle.
         transcript, = (self.agent / "sessions").rglob(f"*_{session_id}.jsonl")
+        before = transcript.read_bytes()
+        for mode, prompt in [("text", "OTHER_WRITER"), ("text", "/notifi off"), ("json", "/notifi off")]:
+            with self.subTest(mode=mode, prompt=prompt):
+                script = subprocess.run(["pi", "--offline", "--agent-dir", self.agent, "-p", "--mode", mode,
+                                         "--session", transcript, prompt],
+                                        cwd=self.parent, env=self.env, capture_output=True, text=True, timeout=8)
+                self.assertNotEqual(script.returncode, 0)
+                self.assertIn("require interactive Pi", script.stderr)
+                self.assertEqual(transcript.read_bytes(), before)
         duplicate = self.open("--session", transcript)
         self.wait("duplicate writer rejected", lambda: duplicate not in self.panes())
         self.assertEqual(self.panes(), {child, parent})

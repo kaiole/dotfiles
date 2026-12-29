@@ -291,6 +291,14 @@ test("delegate cancellation without another model turn releases occupancy, not a
   assert.equal(db.job(job.id).slot, 0);
 });
 
+test("shutdown retries a busy ledger without losing the writer release", async t => {
+  const { db, job, member } = setup(t);
+  const closing = db.write(() => member.shutdown());
+  assert.ok(db.runtime(job.thread));
+  await closing;
+  assert.equal(db.runtime(job.thread), undefined);
+});
+
 test("a trust timeout during another turn is announced when idle and not on every tick", t => {
   const { db, member, parent, child, reserve, tick, activity, boundary, ui } = setup(t);
   const job = child(parent);
