@@ -29,6 +29,10 @@ the path, branch and session name. For active
 [subagents](../../picosystem/delegate/README.md), `󱚝 2` means two running;
 `+3 queued` means three more waiting.
 
+For [interactive threads](../../picosystem/threads/README.md), the status
+shows the current assignment state, occupied/unfinished child count and
+unprocessed mail. Use `/threads` for the whole tree, including offline work.
+
 The second row shows context and Codex usage opposite the [Git diff](../../picosystem/footer/diff.ts).
 The diff counts tracked changes against HEAD across the repo (staged and
 unstaged together), not untracked files. It refreshes on startup, branch

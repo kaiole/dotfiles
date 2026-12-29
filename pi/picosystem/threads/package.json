@@ -1,0 +1,17 @@
+{
+  "name": "pi-threads",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Coordinate durable, interactive Pi conversations in tmux",
+  "type": "module",
+  "keywords": ["pi-package"],
+  "pi": { "extensions": ["./index.ts"] },
+  "scripts": {
+    "test": "node --experimental-strip-types --test test/*.test.ts && python3 test/tui.py"
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "*",
+    "@earendil-works/pi-ai": "*",
+    "typebox": "*"
+  }
+}

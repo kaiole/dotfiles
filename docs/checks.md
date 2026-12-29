@@ -10,7 +10,9 @@ session discovery and, with their tools available:
 - Neovim 0.12+ tests without user init or plugins, plus a disposable theme
   build and second-pass drift check. No palette switch or reload.
 - Node 22.19+ Pi package tests with no installed SDK, including split-editor
-  when present. No provider, real inhibitors or dependency setup.
+  when present. [Thread tests](../pi/picosystem/threads/README.md#verify)
+  use private tmux servers if tmux is available. No provider, real inhibitors
+  or dependency setup.
 
 Missing optional tools or submodules are reported as skips, not installed.
 For a documentation-only change use `./check docs`. The [link checker](check_links.py)

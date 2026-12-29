@@ -40,6 +40,8 @@ with `"pi": { "extensions": ["./index.ts"] }` and Pi peer dependencies
 ([example](../../picosystem/browse/package.json)). Register the package in
 [settings](../../config/settings.json) and the [pi-check inventory](../../../scripts/pi-check/pi-check.mjs).
 The check also asserts the exact set of skill commands.
+[Interactive threads](../../picosystem/threads/README.md#enable-and-start)
+are optional on the host; the check always loads them in its disposable agent.
 
 [Install](../../../scripts/install) links configuration and resources under
 `~/.pi/agent/`. Only `immortalize` and `tmux-sessionizer` load as bare
@@ -66,9 +68,10 @@ Run [`pi-check`](../../../scripts/pi-check/pi-check.mjs) from anywhere. It check
 links, binaries, installed schemas, the local model catalog, discovery,
 types against the installed host and package tests. It runs real Pi offline
 with a mock model, temporary sessions, a local MCP fixture, stub notifications
-and a fake terminal and clipboard. It can briefly take real idle locks. No
-automatic installs; failures exit nonzero, optional omissions warn. For native
-UI checks, try `ctrl+b`, `/notifi test`, `/woke` and `/immortalize` in `qpi`
+and a fake terminal and clipboard. The [thread tests](../../picosystem/threads/README.md#verify)
+also run interactive Pi on isolated tmux servers. The RPC probe can briefly
+take real idle locks. No automatic installs; failures exit nonzero, optional
+omissions warn. For native UI checks, try `ctrl+b`, `/notifi test`, `/woke` and `/immortalize` in `qpi`
 in a fresh tmux pane.
 
 `pi-check --live` additionally spends one small Codex prompt and runs a

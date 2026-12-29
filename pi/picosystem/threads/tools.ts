@@ -1,0 +1,151 @@
+import { resolve } from "node:path";
+import { StringEnum } from "@earendil-works/pi-ai";
+import { truncateHead, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { Type } from "typebox";
+import type { Member } from "./member.ts";
+import { location } from "./runtime.ts";
+import { check } from "./store.ts";
+import { pendingWork } from "./mail.ts";
+import { actionKey, busy, control, coordinator, create, inform, permit, post, scope, start, touch, wait } from "./work.ts";
+import { describe } from "./ui.ts";
+
+const required = (description: string, maxLength = 4000) => Type.String({ description, minLength: 1, maxLength });
+const id = required("Assignment ID from thread_status", 128);
+const serial = { executionMode: "sequential", exposure: "model-only" } as const;
+function result<T>(text: string, details: T, terminate = false) {
+  const { content, truncated } = truncateHead(text);
+  return { content: [{ type: "text" as const, text: content + (truncated ? "\n[Truncated; inspect /threads for details]" : "") }], details, terminate };
+}
+
+export function registerTools(pi: ExtensionAPI, member: (ctx: ExtensionContext) => Member, directive: () => string | undefined) {
+  pi.registerTool({
+    ...serial, name: "thread_create", label: "Create thread",
+    description: "Queue a durable independent interactive Pi in another tmux window. For long, focused work, not small headless subagent tasks. Give a self-contained brief; no parent conversation is copied. Results arrive automatically: end your turn when waiting, never poll. Requires a saved interactive tmux session.",
+    parameters: Type.Object({
+      key: required("Stable unique decision key; retry with the same key", 128), name: required("Display name", 80),
+      cwd: required("Working directory"), brief: required("Goal, decisions, references, constraints, verification and what to report", 16000),
+      constraints: Type.Optional(required("Additional limits only; no approvals")),
+      planned: Type.Optional(Type.Boolean({ description: "Tentative. Do not dispatch until thread_start prepares it." })),
+      reuse: Type.Optional(required("Saved idle thread's session ID in this tree (inherits old context, not authority)")),
+      parallel: Type.Optional(Type.Boolean({ description: "Allow independent work alongside another editor in the same checkout" })),
+      priority: Type.Optional(Type.Integer({ minimum: -100, maximum: 100, description: "Higher ready work first; default 0" })),
+    }),
+    async execute(_id, p, _signal, _update, ctx) {
+      const m = member(ctx);
+      check(m.pane, "Start the coordinator in tmux");
+      const dest = location(resolve(ctx.cwd, p.cwd));
+      const job = m.action((db, parent) => create(db, parent, { ...p, ...dest }), directive());
+      const details = { id: job.id, thread: job.thread, state: job.state };
+      const next = job.state === "planned" ? "Prepare with thread_start or cancel; tentative work cannot wake you."
+        : "End your turn to wait. Check constraints and report in thread_status.";
+      return result(`${JSON.stringify(details)}. ${next}`, details);
+    },
+  });
+  pi.registerTool({
+    ...serial, name: "thread_start", label: "Prepare assignment",
+    description: "Supply a current complete brief for your planned assignment and queue it for dispatch.",
+    parameters: Type.Object({ id, brief: required("Current self-contained assignment", 16000) }),
+    async execute(_id, p, _signal, _update, ctx) {
+      member(ctx).action((db, parent) => start(db, parent, p.id, p.brief));
+      return result(`Queued ${p.id}`, {});
+    },
+  });
+  pi.registerTool({
+    ...serial, name: "thread_status", label: "Thread status",
+    description: "Inspect this assignment, authority, inbox and child decisions (50 KB/2000 lines). Do not poll.",
+    parameters: Type.Object({}),
+    async execute(_id, _p, _signal, _update, ctx) {
+      const m = member(ctx);
+      const job = m.current();
+      if (!job || job.state === "planned" || job.state === "queued") return result("No admitted assignment.", {});
+      return result(`${scope(m.db, job)}\n${describe(m.db, job, false)}`, {});
+    },
+  });
+  pi.registerTool({
+    ...serial, name: "thread_send", label: "Send thread message",
+    description: "Send to a direct parent or child assignment. You must include replyTo to answer a blocker. Progress is passive. Report material changes without copying private conversation. Never grants permission.",
+    parameters: Type.Object({ id, text: required("Message"), replyTo: Type.Optional(required("Question ID")), progress: Type.Optional(Type.Boolean()) }),
+    async execute(_id, p, _signal, _update, ctx) {
+      const sent = member(ctx).action((db, from) => {
+        const to = db.job(p.id);
+        check((coordinator(from) === to.id || coordinator(to) === from.id) && db.current(to.thread)?.id === to.id,
+          "Not your active parent or child");
+        return post(db, from, to.id, p.replyTo ? "reply" : p.progress ? "progress" : "update", p.text, p.replyTo);
+      });
+      return result(`Sent ${sent}`, { id: sent });
+    },
+  });
+  pi.registerTool({
+    ...serial, name: "thread_block", label: "Ask for a decision",
+    description: "Ask the parent for guidance and stop, or ask the human directly in this window. Only a human can widen authority. For an exception specify the exact next tool call for one-use confirmation.",
+    parameters: Type.Object({ on: StringEnum(["user", "parent"] as const), question: required("What is blocked and why?", 1500),
+      approval: Type.Optional(Type.Object({ tool: required("Action tool e.g. bash", 128), args: required("Exact JSON arguments", 8000) })) }),
+    async execute(_id, p, signal, _update, ctx) {
+      const m = member(ctx);
+      if (p.on === "parent") {
+        check(!p.approval, "Only the user can approve");
+        const question = m.action((db, job) => {
+          check(coordinator(job), "No parent");
+          // Don't release capacity until settlement; a mixed tool batch
+          // may still have work even though this result is terminating.
+          db.run("UPDATE assignments SET wait='parent' WHERE id=?", job.id);
+          return inform(db, job, p.question, "question");
+        });
+        return result(`Waiting on ${question}.`, {}, true);
+      }
+      const approval = p.approval;
+      check(!approval || !/^(?:thread_|subagent|codemode)/.test(approval.tool), "Request the direct action, not delegation");
+      const key = approval && actionKey(approval.tool, JSON.parse(approval.args));
+      m.action((db, job) => wait(db, job, "user"));
+      const answer = key ? await ctx.ui.confirm("Allow once for this assignment?", `${p.question}\n${key}`, { signal })
+        : await ctx.ui.input(p.question, "Reply locally", { signal });
+      signal?.throwIfAborted();
+      m.action((db, job) => {
+        touch(db, job, "Human addressed a blocker directly. No transferable approval.");
+        if (key) permit(db, job, key, p.question, answer === true);
+        busy(db, job);
+      });
+      if (answer === undefined) { ctx.abort(); throw new Error("Question dismissed"); }
+      return result(key ? answer ? "Allowed once here for the exact call." : "Denied." : `Local human answer (private): ${answer}`, {});
+    },
+  });
+  pi.registerTool({
+    ...serial, name: "thread_complete", label: "Report assignment",
+    description: "Stage your final child assignment report. Resolve all workers and children first. Then finish with a normal final reply and no further tool calls. Only successful settlement publishes the report.",
+    parameters: Type.Object({ summary: required("Result"), changes: required("Files and other changes"), verification: required("Checks and results"),
+      issues: required("Unresolved issues, or none"), failed: Type.Optional(Type.Boolean({ description: "Report failure rather than success" })) }),
+    async execute(_id, p, _signal, _update, ctx) {
+      const m = member(ctx);
+      m.action((db, job) => {
+        check(job.parent && !pendingWork(db, job) && !m.workers && !ctx.hasPendingMessages() && !job.wait,
+          "Only for child assignments after resolving pending work and reports");
+      });
+      m.stage = p;
+      return result("Report staged. Finish with a short reply now.", p);
+    },
+  });
+  pi.registerTool({
+    ...serial, name: "thread_cancel", label: "Cancel assignment",
+    description: "Abandon your direct child assignment without deleting the conversation. In-flight effects may remain.",
+    parameters: Type.Object({ id, subtree: Type.Optional(Type.Boolean()) }),
+    async execute(_id, p, _signal, _update, ctx) {
+      member(ctx).action((db, parent) => {
+        const child = db.job(p.id);
+        check(coordinator(child) === parent.id, "Not your child");
+        control(db, child, "cancel", !!p.subtree);
+      });
+      return result(`Cancelled ${p.id}`, {});
+    },
+  });
+  pi.registerTool({
+    ...serial, name: "thread_handoff", label: "Refresh thread context",
+    description: "As the last call, deliberately replace conversation context with a curated summary and continue this same saved thread. Preserve decisions, constraints, paths, verification and unresolved reports. History remains on disk.",
+    parameters: Type.Object({ summary: required("Self-contained handoff", 24000), next: required("Next step") }),
+    async execute(_id, p, _signal, _update, ctx) {
+      const m = member(ctx);
+      m.action(() => check(!m.workers && !ctx.hasPendingMessages(), "Resolve pending input and local workers first"), directive());
+      m.handoff = p;
+      return result("Refresh requested at the next safe boundary.", {}, true);
+    },
+  });
+}

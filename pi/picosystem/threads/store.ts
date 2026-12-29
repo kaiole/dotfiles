@@ -1,0 +1,159 @@
+import { closeSync, constants, existsSync, fstatSync, openSync, readSync, realpathSync } from "node:fs";
+import { DatabaseSync, type SQLInputValue } from "node:sqlite";
+import type { Pane } from "./tmux.ts";
+
+// One local ledger per agent directory. The session JSONL is still the only
+// transcript. In particular, an outbox write isn't proof Pi accepted anything.
+const schema = `
+CREATE TABLE threads (
+  id TEXT PRIMARY KEY, origin TEXT REFERENCES threads, name TEXT NOT NULL, cwd TEXT NOT NULL,
+  checkout TEXT NOT NULL, file TEXT UNIQUE, saved INTEGER NOT NULL DEFAULT 0, anchor TEXT,
+  pinned INTEGER NOT NULL DEFAULT 0, diverged INTEGER NOT NULL DEFAULT 0
+) STRICT;
+CREATE TABLE assignments (
+  id TEXT PRIMARY KEY, thread TEXT NOT NULL REFERENCES threads, parent TEXT REFERENCES assignments,
+  root TEXT NOT NULL REFERENCES assignments, decision TEXT, cause TEXT, brief TEXT NOT NULL,
+  constraintsText TEXT NOT NULL, source TEXT NOT NULL, localScope TEXT, revision INTEGER NOT NULL DEFAULT 1,
+  state TEXT NOT NULL CHECK(state IN ('planned','queued','running','waiting','interrupted','cancelled','completed','failed')),
+  wait TEXT, outcome TEXT, priority INTEGER NOT NULL DEFAULT 0, parallel INTEGER NOT NULL DEFAULT 0,
+  detached INTEGER NOT NULL DEFAULT 0, paused INTEGER NOT NULL DEFAULT 0, subtree INTEGER NOT NULL DEFAULT 0,
+  slot INTEGER NOT NULL DEFAULT 0, attempt INTEGER NOT NULL DEFAULT 0, capacity INTEGER NOT NULL,
+  UNIQUE(parent,decision)
+) STRICT;
+CREATE UNIQUE INDEX one_active ON assignments(thread) WHERE state NOT IN ('completed','failed','cancelled');
+CREATE INDEX children ON assignments(parent);
+CREATE INDEX slots ON assignments(root) WHERE slot=1;
+CREATE TABLE runtimes (
+  thread TEXT PRIMARY KEY REFERENCES threads, token TEXT NOT NULL UNIQUE, started INTEGER NOT NULL,
+  pid INTEGER, birth TEXT, pane TEXT, auto INTEGER NOT NULL, closing INTEGER NOT NULL DEFAULT 0,
+  busy INTEGER NOT NULL DEFAULT 0, stalled INTEGER NOT NULL DEFAULT 0
+) STRICT;
+CREATE TABLE messages (
+  id TEXT PRIMARY KEY, sender TEXT NOT NULL REFERENCES assignments, recipient TEXT NOT NULL REFERENCES assignments,
+  attempt INTEGER NOT NULL, kind TEXT NOT NULL, content TEXT NOT NULL, replyTo TEXT REFERENCES messages,
+  receipt TEXT, handled INTEGER NOT NULL DEFAULT 0
+) STRICT;
+CREATE INDEX inbox ON messages(recipient,handled);
+CREATE UNIQUE INDEX reply ON messages(replyTo) WHERE replyTo IS NOT NULL;
+CREATE TABLE permissions (
+  id TEXT PRIMARY KEY, assignment TEXT NOT NULL REFERENCES assignments, revision INTEGER NOT NULL,
+  action TEXT NOT NULL, reason TEXT NOT NULL, state TEXT NOT NULL
+) STRICT;
+PRAGMA user_version=1;`;
+
+export interface Thread {
+  id: string; origin: string | null; name: string; cwd: string; checkout: string;
+  file: string | null; saved: number; anchor: string | null; pinned: number; diverged: number;
+}
+export interface Assignment {
+  id: string; thread: string; parent: string | null; root: string; decision: string | null; cause: string | null;
+  brief: string; constraintsText: string; source: string; localScope: string | null; revision: number;
+  state: "planned" | "queued" | "running" | "waiting" | "interrupted" | "cancelled" | "completed" | "failed";
+  wait: "user" | "parent" | "children" | null; outcome: string | null; priority: number; parallel: number;
+  detached: number; paused: number; subtree: number; slot: number; attempt: number; capacity: number;
+}
+export interface Runtime {
+  thread: string; token: string; started: number; pid: number | null; birth: string | null; pane: string | null;
+  auto: number; closing: number; busy: number; stalled: number;
+}
+export interface Mail {
+  id: string; sender: string; recipient: string; attempt: number;
+  kind: "brief" | "report" | "question" | "reply" | "update" | "progress" | "intervention" | "recovery";
+  content: string; replyTo: string | null; receipt: string | null; handled: number;
+}
+
+export function paneOf(runtime: Runtime): Pane | undefined {
+  return runtime.pane ? JSON.parse(runtime.pane) : undefined;
+}
+
+export function check(condition: unknown, message: string): asserts condition {
+  if (!condition) throw new Error(message);
+}
+
+export function verifyFile(thread: Thread) {
+  check(thread.file && thread.saved, "No verified transcript yet");
+  const fd = openSync(thread.file, "r");
+  try {
+    const buffer = Buffer.alloc(32 * 1024);
+    const line = buffer.toString("utf8", 0, readSync(fd, buffer)).split("\n", 1)[0];
+    const header = JSON.parse(line);
+    check(header.type === "session" && header.id === thread.id && realpathSync(header.cwd) === thread.cwd,
+      `Wrong transcript for ${thread.id}`);
+  } finally { closeSync(fd); }
+}
+
+export function bind(db: Store, id: string) {
+  const thread = db.thread(id)!;
+  if (!thread.saved && thread.file && existsSync(thread.file)) {
+    verifyFile({ ...thread, saved: 1 });
+    db.run("UPDATE threads SET saved=1 WHERE id=?", id);
+  }
+}
+
+export class Store {
+  private db: DatabaseSync;
+
+  constructor(path: string) {
+    // Set the mode before SQLite creates any journal or writes a user brief.
+    const fd = openSync(path, constants.O_CREAT | constants.O_RDWR | constants.O_NOFOLLOW, 0o600);
+    try {
+      const stat = fstatSync(fd);
+      check(stat.isFile() && !(stat.mode & 0o077) && stat.uid === process.getuid?.(), `Not a private file: ${path}`);
+    } finally { closeSync(fd); }
+    this.db = new DatabaseSync(path);
+    try {
+      this.db.exec("PRAGMA busy_timeout=500; PRAGMA foreign_keys=ON");
+      const version = () => this.get<{ user_version: number }>("PRAGMA user_version")!.user_version;
+      if (!version()) this.write(() => { if (!version()) this.db.exec(schema); });
+      check(version() === 1, "Unsupported threads.db version");
+    } catch (error) { this.close(); throw error; }
+  }
+
+  close() { this.db.close(); }
+  get<T>(sql: string, ...args: SQLInputValue[]) { return this.db.prepare(sql).get(...args) as T | undefined; }
+  all<T>(sql: string, ...args: SQLInputValue[]) { return this.db.prepare(sql).all(...args) as T[]; }
+  run(sql: string, ...args: SQLInputValue[]) { return this.db.prepare(sql).run(...args).changes; }
+
+  // All decisions and their side of the outbox commit together. Never await,
+  // launch tmux, prompt the user or call Pi inside a transaction.
+  write<T>(fn: () => T): T {
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const value = fn();
+      this.db.exec("COMMIT");
+      return value;
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  thread(id: string) { return this.get<Thread>("SELECT * FROM threads WHERE id=?", id); }
+  runtime(id: string) { return this.get<Runtime>("SELECT * FROM runtimes WHERE thread=?", id); }
+  job(id: string) {
+    const job = this.get<Assignment>("SELECT * FROM assignments WHERE id=?", id);
+    check(job, `No assignment ${id}`);
+    return job;
+  }
+  current(thread: string) {
+    return this.get<Assignment>("SELECT * FROM assignments WHERE thread=? AND state NOT IN ('completed','failed','cancelled')", thread);
+  }
+  children(parent: string) {
+    return this.all<Assignment>(`SELECT * FROM assignments WHERE parent=? AND detached=0
+      AND state NOT IN ('completed','failed','cancelled') ORDER BY priority DESC,rowid`, parent);
+  }
+  pending(id: string) {
+    return this.all<Mail>(`SELECT * FROM messages WHERE recipient=? AND handled=0
+      ORDER BY CASE kind WHEN 'question' THEN 0 WHEN 'brief' THEN 1 ELSE 2 END,rowid`, id);
+  }
+  lineage(job: Assignment) {
+    const chain = [job];
+    while (job.parent) { job = this.job(job.parent); chain.unshift(job); }
+    return chain;
+  }
+  owner(thread: string, token: string) {
+    const runtime = this.runtime(thread);
+    check(runtime && runtime.token === token && runtime.pid && !runtime.closing, "Not this session's active owner");
+    return runtime;
+  }
+}

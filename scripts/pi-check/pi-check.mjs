@@ -18,7 +18,7 @@ const home = join(homedir(), '.pi/agent');
 const extensions = join(repo, 'pi/picosystem');
 const probe = join(import.meta.dirname, 'probe.ts');
 const mock = join(extensions, 'delegate/test/fixtures/mock-provider.ts');
-const packages = ['pdf-reader', 'split-editor', 'footer', 'notifi', 'delegate', 'woke', 'browse', 'dev-memory'];
+const packages = ['pdf-reader', 'split-editor', 'footer', 'threads', 'notifi', 'delegate', 'woke', 'browse', 'dev-memory'];
 const bare = ['immortalize', 'tmux-sessionizer'];
 const scratch = realpathSync(mkdtempSync(join(tmpdir(), 'pi-check-')));
 const agent = join(scratch, 'agent');
@@ -55,13 +55,17 @@ function links() {
 // Ask the running CLI for its package location (brew can wrap the actual binary).
 function discover(settings) {
   mkdirSync(agent);
-  assert.deepEqual(settings.packages.map(p => resolve(p.replace(/^~\//, homedir() + '/'))).sort(),
-    packages.map(p => join(extensions, p)).sort(), 'unexpected package selection');
+  // Threads are opt-in on the host. Exercise discovery in the disposable
+  // agent even on machines that haven't enabled interactive coordination.
+  const paths = [...settings.packages];
+  const pathOf = p => resolve(p.replace(/^~\//, homedir() + '/'));
+  if (!paths.some(p => pathOf(p) === join(extensions, 'threads'))) paths.push(join(extensions, 'threads'));
+  assert.deepEqual(paths.map(pathOf).sort(), packages.map(p => join(extensions, p)).sort(), 'unexpected package selection');
   for (const name of ['AGENTS.md', 'extensions', 'themes', 'keybindings.json', 'prompts']) {
     symlinkSync(join(home, name), join(agent, name));
   }
   // Compact a tiny transcript instead of generating 20k tokens. Never symlink mutable settings/auth.
-  writeFileSync(join(agent, 'settings.json'), JSON.stringify({ ...settings, compaction: { keepRecentTokens: 8 } }));
+  writeFileSync(join(agent, 'settings.json'), JSON.stringify({ ...settings, packages: paths, compaction: { keepRecentTokens: 8 } }));
   writeFileSync(join(scratch, 'notifi'), '#!/bin/sh\necho "$@" >> "$PI_CHECK_LOG"\necho visible\n', { mode: 0o700 });
   env.PI_CHECK_LOG = join(scratch, 'notifications');
   env.PATH = `${scratch}:${env.PATH}`;
@@ -80,6 +84,9 @@ function schemas(dir, settings) {
       schema.properties.subagents = { type: 'object', additionalProperties: false, required: ['concurrency'],
         properties: { concurrency: { const: 32 }, inactivityTimeout: { type: 'number', exclusiveMinimum: 0 } } };
       assert.ok(data.subagents, 'missing subagents settings');
+      const capacity = { type: 'integer', minimum: 1 };
+      schema.properties.threads = { type: 'object', additionalProperties: false, required: ['capacity'],
+        properties: { capacity, global: capacity } };
     }
     if (name === 'settings' || name === 'keybindings') schema.additionalProperties = false;
     const errors = [...Value.Errors(schema, data)];
@@ -132,7 +139,7 @@ Offline worker
   try {
     await client.start();
     const commands = (await client.getCommands()).map(c => c.name);
-    for (const name of ['immortalize', 'pdf-index', 'pdf-tools', 'subagents', 'notifi', 'woke']) assert.ok(commands.includes(name), name);
+    for (const name of ['immortalize', 'pdf-index', 'pdf-tools', 'subagents', 'threads', 'notifi', 'woke']) assert.ok(commands.includes(name), name);
     assert.deepEqual(commands.filter(c => c.startsWith('skill:')).sort(), [
       'skill:brainstorm', 'skill:cpp-base', 'skill:dev-memory', 'skill:handoff',
       'skill:release-readiness', 'skill:repo-docs', 'skill:review',
@@ -211,7 +218,8 @@ async function main() {
     console.warn('WARN  defaults differ from openai-codex/gpt-6.3-astra at medium');
   }
   await check('hybrid tools and extensions', () => {
-    for (const name of ['read', 'bash', 'edit', 'write', 'codemode', 'pdf_inspect', 'pdf_search', 'pdf_read', 'pdf_render', 'subagent', 'subagent_cancel', 'subagent_continue', 'subagent_wait']) {
+    for (const name of ['read', 'bash', 'edit', 'write', 'codemode', 'pdf_inspect', 'pdf_search', 'pdf_read', 'pdf_render', 'subagent', 'subagent_cancel', 'subagent_continue', 'subagent_wait',
+      'thread_create', 'thread_start', 'thread_status', 'thread_block', 'thread_send', 'thread_cancel', 'thread_complete', 'thread_handoff']) {
       assert.ok(host.tools.includes(name), `missing ${name}`);
     }
   });
