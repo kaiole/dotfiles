@@ -7,6 +7,7 @@ import { Store } from "../store.ts";
 import { actionKey, control, permit, post, start, wait, type Outcome } from "../work.ts";
 import { fixture } from "./fixture.ts";
 
+const directive = { text: "directive", source: "interactive input" };
 const outcome: Outcome = { summary: "done", changes: "none", verification: "checked", issues: "none" };
 
 function setup(t: TestContext, child = false) {
@@ -55,19 +56,24 @@ function setup(t: TestContext, child = false) {
       context: { contextMessages: [{ role: "assistant", stopReason: "stop" }], pendingMessages: [] },
     }, ctx);
   }
-  const projection = () => hooks.get("context_with_system")!({ messages: [{ role: "system", sections: {} }] });
+  const projection = (messages: unknown[] = [{ role: "system", sections: {} }]) =>
+    hooks.get("context_with_system")!({ messages }, ctx);
   return { ...f, job, member, tick, ui, sent, activity, branch, boundary, projection };
 }
 
 test("a rejected first brief rolls back its temporary assignment binding", t => {
-  const { member, parent, db, pane } = setup(t);
+  const { member, parent, db, pane, ui } = setup(t);
   control(db, parent, "cancel", false);
   member.pane = pane;
   member.begin();
-  assert.throws(() => member.action(() => { throw new Error("invalid brief"); }, "directive"), /invalid brief/);
+  ui.pending = true;
+  assert.throws(() => member.action(() => {}, directive), /queued input/);
+  assert.equal(member.current(), undefined);
+  ui.pending = false;
+  assert.throws(() => member.action(() => { throw new Error("invalid brief"); }, directive), /invalid brief/);
   assert.equal(member.assigned, false);
   assert.equal(member.current(), undefined);
-  const id = member.action((_db, job) => job.id, "directive");
+  const id = member.action((_db, job) => job.id, directive);
   assert.equal(member.current()?.id, id);
   assert.equal(member.assigned, true);
 });
@@ -83,7 +89,7 @@ test("cancellation fences both an issued turn and a queued one; the slot survive
   assert.equal(member.current(), undefined);
   member.begin(); // Pi got around to starting after cancellation
   assert.throws(() => member.beforeTool("edit", { path: "stale" }), /No current/);
-  assert.throws(() => member.action(() => {}, "new directive"), /No current/);
+  assert.throws(() => member.action(() => {}, directive), /No current/);
   child(parent, "next");
   assert.equal(reserve(), undefined);
   assert.equal(db.job(job.id).slot, 1);

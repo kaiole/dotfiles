@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import type { AgentBeforeSettleEvent, ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { Directive } from "./conversation.ts";
 import { canClose, nextBatch, observe, pendingWork, settle, stoppedEarly, unresolved } from "./mail.ts";
 import { claim, dispatch, location, reconcile, recordPane, release, reserve, type Launch } from "./runtime.ts";
 import { check, paneOf, Store, type Assignment } from "./store.ts";
@@ -108,7 +109,7 @@ export class Member {
       "Thread scope changed or execution stopped. Inspect /threads before resuming.");
   }
 
-  action<T>(fn: (db: Store, job: Assignment) => T, directive?: string): T {
+  action<T>(fn: (db: Store, job: Assignment) => T, directive?: Directive): T {
     // A rejected first brief rolls back the provisional root, including
     // this turn's binding. The model can then correct its arguments.
     let version = this.version;
@@ -116,8 +117,9 @@ export class Member {
       let job = this.current();
       if (!job && directive && !this.assigned) {
         check(this.pane, "Start the coordinator in tmux");
+        check(!this.ctx.hasPendingMessages(), "Wait for queued input before reviewing the assignment. Nothing started.");
         check(!this.workers, "Finish existing headless workers before starting coordination");
-        job = root(db, this.id, directive, "interactive input", this.capacity);
+        job = root(db, this.id, directive.text, directive.source, this.capacity);
         busy(db, job);
         job = db.job(job.id);
         version = stamp(job);

@@ -1,6 +1,7 @@
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
-import { getAgentDir, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { getAgentDir, stripFrontmatter, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { Conversation } from "./conversation.ts";
 import { database, Member } from "./member.ts";
 import { check, Store } from "./store.ts";
 import { registerTools } from "./tools.ts";
@@ -10,13 +11,11 @@ import { interrupt } from "./work.ts";
 export default function threads(pi: ExtensionAPI) {
   if (process.env.PI_SUBAGENT === "1") return;
   let current: Member | undefined;
-  let directive: string | undefined;
+  const conversation = new Conversation();
   let workers = false;
   let disabled = false;
   let inherited = false;
   let unavailable = false;
-  let submitted: string | undefined;
-  let starting: { prompt: string; directive: string } | undefined;
   const dir = getAgentDir();
   const path = database(dir);
 
@@ -88,20 +87,18 @@ export default function threads(pi: ExtensionAPI) {
     // A queued steer/follow-up may be withdrawn without ever being sent.
     // Don't let it replace the initiating directive, even before registration.
     if (!event.streamingBehavior) {
-      submitted = event.source === "interactive" && !current?.current() && !inherited ? event.text : undefined;
+      conversation.input(ctx.mode === "tui" && event.source === "interactive" && !current?.current() && !inherited
+        ? event.text : undefined);
     }
     if (event.source === "interactive") current?.human(event.streamingBehavior ? "queued" : "prompt");
   });
   pi.on("before_agent_start", event => {
-    if (event.messageType === "user" && submitted) {
-      // Preserve the user's /go limits, not just the unexpanded command.
-      starting = { prompt: event.prompt, directive: /^\/go(?:\s|$)/.test(submitted) ? event.prompt : submitted };
-    }
-    submitted = undefined;
+    conversation.start(event.messageType === "user" ? event.prompt : undefined,
+      () => stripFrontmatter(readFileSync(new URL("../../prompts/go.md", import.meta.url), "utf8")));
   });
   pi.on("user_bash", async (_event, ctx) => {
     await attach(ctx);
-    check(!disabled, "No session ownership");
+    if (disabled) return { result: { output: "No session ownership", exitCode: 1, cancelled: true, truncated: false } };
     current?.human("shell");
   });
   pi.on("agent_start", async (_event, ctx) => {
@@ -113,16 +110,16 @@ export default function threads(pi: ExtensionAPI) {
       current?.warn(`Cannot register this turn: ${error}`);
     }
   });
-  pi.on("message_start", ({ message }) => {
-    if (message.role === "user" && starting) {
+  pi.on("message_start", ({ message }, ctx) => {
+    if (message.role === "assistant") conversation.assistant();
+    if (message.role === "user") {
       const body = typeof message.content === "string" ? message.content : message.content.find(c => c.type === "text")?.text;
-      if (body === starting.prompt || body?.startsWith(starting.prompt + "\n\n")) directive = starting.directive;
-      starting = undefined;
+      conversation.delivered(pi, ctx.sessionManager, body);
     }
     if (message.role === "user" || message.role === "custom") current?.clear();
   });
   pi.on("agent_settled", ({ aborted }) => {
-    directive = submitted = starting = undefined;
+    conversation.reset();
     current?.settled(aborted);
   });
   pi.on("ui_prompt_start", () => { if (current) current.dialog = true; });
@@ -134,7 +131,7 @@ export default function threads(pi: ExtensionAPI) {
     if (current && name) current.write(db => { db.run("UPDATE threads SET name=? WHERE id=?", name, current!.id); });
   });
   pi.on("session_tree", (_event, ctx) => {
-    directive = undefined;
+    conversation.reset();
     if (!current) return;
     current.clear();
     current.write(db => {
@@ -172,6 +169,6 @@ export default function threads(pi: ExtensionAPI) {
     off();
     current?.shutdown();
   });
-  registerTools(pi, member, () => directive);
+  registerTools(pi, member, conversation);
   registerCommand(pi, member);
 }

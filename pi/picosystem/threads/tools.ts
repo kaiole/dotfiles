@@ -2,6 +2,7 @@ import { resolve } from "node:path";
 import { StringEnum } from "@earendil-works/pi-ai";
 import { truncateHead, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
+import type { Conversation, Review } from "./conversation.ts";
 import type { Member } from "./member.ts";
 import { location } from "./runtime.ts";
 import { check } from "./store.ts";
@@ -11,17 +12,27 @@ import { describe } from "./ui.ts";
 
 const required = (description: string, maxLength = 4000) => Type.String({ description, minLength: 1, maxLength });
 const id = required("Assignment ID from thread_status", 128);
+const review = Type.Optional(Type.Object({
+  include: Type.Array(required("Whole interactive input ID from thread_status relevant to this task", 128)),
+  limits: Type.Optional(required("Additional restrictions ONLY; never authorization")),
+}, { description: "For the first assignment only: select applicable earlier directions after reading thread_status. Never include old approvals." }));
 const serial = { executionMode: "sequential", exposure: "model-only" } as const;
 function result<T>(text: string, details: T, terminate = false) {
   const { content, truncated } = truncateHead(text);
   return { content: [{ type: "text" as const, text: content + (truncated ? "\n[Truncated; inspect /threads for details]" : "") }], details, terminate };
 }
 
-export function registerTools(pi: ExtensionAPI, member: (ctx: ExtensionContext) => Member, directive: () => string | undefined) {
+export function registerTools(pi: ExtensionAPI, member: (ctx: ExtensionContext) => Member, conversation: Conversation) {
+  function directive(m: Member, review?: Review) {
+    if (!m.current() && !m.assigned) return conversation.directive(m.ctx.sessionManager, m.db.thread(m.id)!.anchor, review);
+  }
+
   pi.registerTool({
     ...serial, name: "thread_create", label: "Create thread",
-    description: "Queue a durable independent interactive Pi in another tmux window. For long, focused work, not small headless subagent tasks. Give a self-contained brief; no parent conversation is copied. Results arrive automatically: end your turn when waiting, never poll. Requires a saved interactive tmux session.",
+    description: "Queue a durable independent interactive Pi in another tmux window. For long, focused work, not small headless subagent tasks. Give a self-contained brief; the child gets inherited scope, not the full conversation. Results arrive automatically: end your turn when waiting, never poll. Requires a saved interactive tmux session.",
+    promptGuidelines: ["Before the first thread_create or thread_handoff in a multi-prompt conversation, use thread_status to review prior user directions. Carry forward every applicable limit, not past approvals."],
     parameters: Type.Object({
+      review,
       key: required("Stable unique decision key; retry with the same key", 128), name: required("Display name", 80),
       cwd: required("Working directory"), brief: required("Goal, decisions, references, constraints, verification and what to report", 16000),
       constraints: Type.Optional(required("Additional limits only; no approvals")),
@@ -34,7 +45,7 @@ export function registerTools(pi: ExtensionAPI, member: (ctx: ExtensionContext) 
       const m = member(ctx);
       check(m.pane, "Start the coordinator in tmux");
       const dest = location(resolve(ctx.cwd, p.cwd));
-      const job = m.action((db, parent) => create(db, parent, { ...p, ...dest }), directive());
+      const job = m.action((db, parent) => create(db, parent, { ...p, ...dest }), directive(m, p.review));
       const details = { id: job.id, thread: job.thread, state: job.state };
       const next = job.state === "planned" ? "Prepare with thread_start or cancel; tentative work cannot wake you."
         : "End your turn to wait. Check constraints and report in thread_status.";
@@ -52,12 +63,13 @@ export function registerTools(pi: ExtensionAPI, member: (ctx: ExtensionContext) 
   });
   pi.registerTool({
     ...serial, name: "thread_status", label: "Thread status",
-    description: "Inspect this assignment, authority, inbox and child decisions (50 KB/2000 lines). Do not poll.",
-    parameters: Type.Object({}),
-    async execute(_id, _p, _signal, _update, ctx) {
+    description: "Inspect this assignment, authority, inbox and child decisions (50 KB/2000 lines). Before first delegation or handoff, review earlier directions for the assignment. Do not poll.",
+    parameters: Type.Object({ offset: Type.Optional(Type.Integer({ minimum: 0, description: "Next conversation review offset if provided" })) }),
+    async execute(_id, p, _signal, _update, ctx) {
       const m = member(ctx);
       const job = m.current();
-      if (!job || job.state === "planned" || job.state === "queued") return result("No admitted assignment.", {});
+      if (!job) return result(conversation.preview(ctx.sessionManager, m.db.thread(m.id)!.anchor, p.offset), {});
+      if (job.state === "planned" || job.state === "queued") return result("No admitted assignment.", {});
       return result(`${scope(m.db, job)}\n${describe(m.db, job, false)}`, {});
     },
   });
@@ -140,10 +152,12 @@ export function registerTools(pi: ExtensionAPI, member: (ctx: ExtensionContext) 
   pi.registerTool({
     ...serial, name: "thread_handoff", label: "Refresh thread context",
     description: "As the last call, deliberately replace conversation context with a curated summary and continue this same saved thread. Preserve decisions, constraints, paths, verification and unresolved reports. History remains on disk.",
-    parameters: Type.Object({ summary: required("Self-contained handoff", 24000), next: required("Next step") }),
+    parameters: Type.Object({ review, summary: required("Self-contained handoff", 24000), next: required("Next step") }),
     async execute(_id, p, _signal, _update, ctx) {
       const m = member(ctx);
-      m.action(() => check(!m.workers && !ctx.hasPendingMessages(), "Resolve pending input and local workers first"), directive());
+      m.action((db, job) => {
+        check(!m.workers && !ctx.hasPendingMessages(), "Resolve pending input and local workers first");
+      }, directive(m, p.review));
       m.handoff = p;
       return result("Refresh requested at the next safe boundary.", {}, true);
     },

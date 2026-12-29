@@ -15,8 +15,11 @@ with the parent, use [headless subagents](../delegate/README.md) instead.
 
 Include `"~/dotfiles/pi/picosystem/threads"` in `packages` in
 [settings](../../config/settings.json). Start a fresh Node Pi in tmux.
-Use the same agent directory in all windows. Loading only with `pi -e` isn't
-enough: children use normal package discovery and project trust. Use
+Use the same agent directory in all windows. Load Threads **before** any
+extension that transforms `input`: Pi keeps the source tag after a rewrite
+and doesn't expose the original text to subsequent handlers. Treat earlier
+handlers as trusted. Loading only with `pi -e` isn't enough: children use
+normal package discovery and project trust. Use
 [`/immortalize`](../../docs/features/terminal.md#save-a-temporary-chat) in
 `qpi` first. Launch from the host, not a container or a tmux session routed
 through a custom `default-command` (including ROS).
@@ -60,13 +63,33 @@ questions and the overall finish remain visible. Each Pi owns its own
 
 ## Scope and tools
 
-The first assignment records the initiating interactive prompt (including
-the local `/go` expansion), **not** the full conversation. Inspect it with
-`/threads show .`; set scope explicitly if important constraints are in earlier
-messages. Queued input doesn't replace that initiating directive.
-A correction interrupts affected runs and returns unstarted work
-to planning. A local override isn't forwarded. Current assignment ancestry,
-not conversation origin, supplies limits on each request.
+The first `thread_create` or `thread_handoff` records the initiating
+interactive prompt. Only a matching [local `/go`](../../prompts/go.md) expansion
+is copied; other transformations and ambiguous quoting retain the raw
+invocation. When there are earlier inputs, **the coordinator reviews them
+first**, without a user form.
+[`thread_status` pages through the active branch](conversation.ts), including
+pre-compaction history, since the previous assignment boundary. The model
+selects applicable task-wide directions and constraints by entry ID. Pi
+checks that review reached a later model turn and copies the selected
+inputs verbatim, not agent-authored quotations. The assignment and its
+scope commit together. Unselected history isn't forwarded.
+
+Pi stores a small `thread-input` provenance marker in the native transcript
+for delivered interactive prompts outside assignments. Ordinary conversations
+need no ledger or extra model calls. A user role alone isn't proof: older
+unmarked inputs, extension messages and delivered steers can inform **limits
+only**, not grants. Pending input delays admission. Withdrawn prompts don't
+count. For mixed, private or oversized material (16,000 characters of
+earlier excerpts total), the coordinator can add narrower limits instead
+of forwarding the whole turn. The model judges relevance; review doesn't
+prove it understood every restriction.
+
+Inspect with `/threads show .`. Use `/threads scope` for corrections or new
+authority during an assignment. A correction interrupts affected runs and
+returns unstarted work to planning. A local override isn't forwarded.
+Current assignment ancestry, not conversation origin, supplies limits on
+each request, including after refresh or restart.
 
 - [`thread_create`](tools.ts) queues a self-contained brief in a cwd. Reuse
   a stable decision key on retry. A tentative plan needs `thread_start` with

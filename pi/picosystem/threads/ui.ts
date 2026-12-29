@@ -55,7 +55,11 @@ export function registerCommand(pi: ExtensionAPI, member: (ctx: ExtensionContext
           const text = await ctx.ui.editor("User directive for this coordination tree");
           if (text?.trim()) {
             check(!m.workers && ctx.isIdle(), "Wait for this turn and its local workers to finish");
-            m.write(db => root(db, m.id, text, "interactive scope", m.capacity));
+            const anchor = ctx.sessionManager.getLeafId();
+            m.write(db => {
+              root(db, m.id, text, "interactive scope", m.capacity);
+              db.run("UPDATE threads SET anchor=? WHERE id=?", anchor, m.id);
+            });
           }
           return;
         }
