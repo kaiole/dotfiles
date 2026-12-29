@@ -41,7 +41,7 @@ with `"pi": { "extensions": ["./index.ts"] }` and Pi peer dependencies
 [settings](../../config/settings.json) and the [pi-check inventory](../../../scripts/pi-check/pi-check.mjs).
 The check also asserts the exact set of skill commands.
 [Interactive threads](../../picosystem/threads/README.md#enable-and-start)
-are optional on the host; the check always loads them in its disposable agent.
+are enabled with three executing children per tree. Start a fresh Pi in tmux.
 
 [Install](../../../scripts/install) links configuration and resources under
 `~/.pi/agent/`. Only `immortalize` and `tmux-sessionizer` load as bare

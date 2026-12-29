@@ -13,8 +13,8 @@ with the parent, use [headless subagents](../delegate/README.md) instead.
 
 ## Enable and start
 
-Include `"~/dotfiles/pi/picosystem/threads"` in `packages` in
-[settings](../../config/settings.json). Start a fresh Node Pi in tmux.
+Threads is enabled in [settings](../../config/settings.json) with capacity 3.
+Start a fresh Node Pi in tmux.
 Use the same agent directory in all windows. Load Threads **before** any
 extension that transforms `input`: Pi keeps the source tag after a rewrite
 and doesn't expose the original text to subsequent handlers. Treat earlier

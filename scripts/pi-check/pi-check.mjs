@@ -55,11 +55,8 @@ function links() {
 // Ask the running CLI for its package location (brew can wrap the actual binary).
 function discover(settings) {
   mkdirSync(agent);
-  // Threads are opt-in on the host. Exercise discovery in the disposable
-  // agent even on machines that haven't enabled interactive coordination.
-  const paths = [...settings.packages];
+  const paths = settings.packages;
   const pathOf = p => resolve(p.replace(/^~\//, homedir() + '/'));
-  if (!paths.some(p => pathOf(p) === join(extensions, 'threads'))) paths.push(join(extensions, 'threads'));
   assert.deepEqual(paths.map(pathOf).sort(), packages.map(p => join(extensions, p)).sort(), 'unexpected package selection');
   for (const name of ['AGENTS.md', 'extensions', 'themes', 'keybindings.json', 'prompts']) {
     symlinkSync(join(home, name), join(agent, name));
