@@ -42,7 +42,6 @@ export class Member {
   private lastStop?: string;
   private queued = 0;
   private launching?: Promise<Pane>;
-  private closeJob?: string;
   private status?: string;
   private warning?: { message: string; child?: string };
   private sweep = 0;
@@ -229,10 +228,10 @@ export class Member {
     if (kind === "prompt") this.submitting = true;
     if (kind === "shell") this.shellLeaf = this.ctx.sessionManager.getLeafId();
     this.clear();
-    this.closeJob = undefined;
     this.write(db => {
       const job = this.current();
       if (job) touch(db, job, "User intervened directly. Conversation remains private; check scope before follow-up.");
+      else if (db.runtime(this.id)?.auto) db.run("UPDATE threads SET pinned=1 WHERE id=?", this.id);
     });
   }
 
@@ -243,7 +242,6 @@ export class Member {
     this.warning = undefined;
     this.lastStop = undefined;
     this.queued = 0;
-    this.closeJob = undefined;
     this.write(db => {
       const job = this.current();
       // Retries are part of the original run. Never give an already-issued
@@ -389,7 +387,6 @@ export class Member {
     this.drain = this.workers;
     this.clear();
     if (!this.drain) this.version = undefined;
-    if (job?.state === "completed" && job.parent) this.closeJob = job.id;
     if (job?.state === "interrupted") {
       // Pi can discard a boundary proposal or catch a handler failure after
       // a normal assistant stop. Override that stop before Notifi settles.
@@ -465,16 +462,18 @@ export class Member {
         }
         return;
       }
-      if (this.closeJob && !this.editing && this.safe() && this.pane && canAutoClose(this.pane)) {
+      const job = this.current();
+      if (!job && runtime.auto && !runtime.busy && !this.assigned && !this.editing && this.safe() && this.pane &&
+          canClose(db, this.id, this.token) && canAutoClose(this.pane)) {
+        // Never operate on another process's pane. Recheck reuse, ownership
+        // and intervention after tmux probes, then shut down our own Pi only.
         const close = this.write(db => {
-          if (!canClose(db, db.job(this.closeJob!), this.token)) return false;
+          if (!canClose(db, this.id, this.token)) return false;
           db.run("UPDATE runtimes SET closing=1 WHERE thread=?", this.id);
           return true;
         });
-        this.closeJob = undefined;
         if (close) { clearInterval(this.timer); ctx.shutdown(); return; }
       }
-      const job = this.current();
       if (this.version && (!job || this.version !== stamp(job)) && !ctx.isIdle()) ctx.abort();
       if (this.queued && Date.now() - this.queued > 15_000 && ctx.isIdle()) {
         this.queued = 0;

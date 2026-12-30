@@ -302,11 +302,11 @@ test("a burst of progress never crowds intervention out of the final report", t 
   assert.doesNotMatch(content, /^progress 0$/m);
 });
 
-test("only untouched successful launched children can close; passive updates do not trigger a turn", t => {
+test("pinned children stay open; passive updates do not trigger a turn", t => {
   const { db, run, done, parent } = fixture(t);
   const job = run();
   const runtime = db.runtime(job.thread)!;
-  const close = () => canClose(db, db.job(job.id), runtime.token);
+  const close = () => canClose(db, job.thread, runtime.token);
   assert.ok(!close());
   touch(db, job, "Direct intervention");
   post(db, job, parent.id, "progress", "50%");
@@ -316,5 +316,5 @@ test("only untouched successful launched children can close; passive updates do 
   assert.ok(!close());
   control(db, db.job(job.id), "release", false);
   assert.ok(close());
-  assert.throws(() => canClose(db, job, "another owner"));
+  assert.throws(() => canClose(db, job.thread, "another owner"));
 });

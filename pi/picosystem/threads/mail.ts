@@ -1,3 +1,4 @@
+import { statSync } from "node:fs";
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
 import { processIdentity } from "./tmux.ts";
 import { bind, check, verifyFile, type Assignment, type Mail, type Store } from "./store.ts";
@@ -200,11 +201,22 @@ export function settle(db: Store, job: Assignment, outcome?: Outcome) {
   }
 }
 
-export function canClose(db: Store, job: Assignment, token: string) {
-  const runtime = db.owner(job.thread, token);
-  const thread = db.thread(job.thread)!;
-  if (!runtime.auto || runtime.busy || thread.pinned || thread.diverged || !thread.saved ||
-      job.state !== "completed" || !coordinator(job) || db.current(job.thread) || pendingWork(db, job)) return false;
-  verifyFile(thread);
+// A cancellation can arrive from another process while this Pi is idle.
+// Derive eligibility from the latest assignment, not a local success flag.
+export function canClose(db: Store, id: string, token: string) {
+  const runtime = db.owner(id, token);
+  const thread = db.thread(id)!;
+  if (!runtime.auto || runtime.busy || thread.pinned || thread.diverged || db.current(id)) return false;
+  const job = db.get<Assignment>("SELECT * FROM assignments WHERE thread=? ORDER BY rowid DESC LIMIT 1", id);
+  if (!job || !coordinator(job) || job.slot || db.children(job.id).length) return false;
+  if (job.state === "cancelled") {
+    // Abandoned mail can't wake a cancelled assignment. A fresh launch
+    // withdrawn before first delivery may never have created a transcript.
+    if (!thread.saved && !job.admitted && thread.file && !statSync(thread.file, { throwIfNoEntry: false })) return true;
+    verifyFile({ ...thread, saved: 1 }, true);
+  } else {
+    if (job.state !== "completed" || !thread.saved || incoming(db, job)) return false;
+    verifyFile(thread);
+  }
   return true;
 }

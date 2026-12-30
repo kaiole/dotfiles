@@ -1,4 +1,4 @@
-import { closeSync, constants, existsSync, fstatSync, openSync, readSync, realpathSync } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, openSync, readSync, realpathSync, statSync } from "node:fs";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import type { Pane } from "./tmux.ts";
@@ -93,14 +93,17 @@ export function check(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(message);
 }
 
-export function verifyFile(thread: Thread) {
+export function verifyFile(thread: Thread, closingCancellation = false) {
   check(thread.file && thread.saved, "No verified transcript yet");
   const fd = openSync(thread.file, "r");
   try {
     const buffer = Buffer.alloc(32 * 1024);
     const line = buffer.toString("utf8", 0, readSync(fd, buffer)).split("\n", 1)[0];
     const header = JSON.parse(line);
-    check(header.type === "session" && header.id === thread.id && realpathSync(header.cwd) === thread.cwd,
+    // A cancelled worker may outlive its temporary checkout. Only for
+    // shutdown, accept its exact recorded path if the directory is gone.
+    const removed = closingCancellation && header.cwd === thread.cwd && !statSync(header.cwd, { throwIfNoEntry: false });
+    check(header.type === "session" && header.id === thread.id && (removed || realpathSync(header.cwd) === thread.cwd),
       `Wrong transcript for ${thread.id}`);
   } finally { closeSync(fd); }
 }

@@ -82,8 +82,11 @@ Direct intervention pins a child and tells its parent **that**
 you intervened, not what you typed. No handback is needed. Pi can still
 report decisions and results; don't put secrets in briefs or reports.
 Untouched, automatically launched children can close after successful
-settlement. Viewing the window defers closure until you leave. Drafts,
-dialogs and uncertain input or ownership prevent closure.
+settlement or cancellation (including takeover). Pi waits for in-flight
+work to stop. Viewing the window defers closure until you leave. Drafts,
+dialogs, pins, reuse and uncertain ownership prevent closure. Interrupted
+and failed assignments stay available for inspection. Manually reopened
+sessions don't auto-close.
 Routine child success and waiting are quiet. Failures, interruptions, user
 questions and the overall finish remain visible. Each Pi owns its own
 [sleep inhibitor](../woke/README.md).

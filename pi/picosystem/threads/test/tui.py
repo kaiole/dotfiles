@@ -213,6 +213,7 @@ class ThreadsTUI(unittest.TestCase):
         parent, session = self.start_coordinator("TRUNCATE_ROOT TAKE_OVER")
         self.wait("explicit recovery", lambda: (parent, "finished") in self.shows()
                   and "Coordinator verified the result." in self.screen(parent))
+        self.wait("retired worker exits", lambda: self.panes() == {parent})
         events = self.events.read_text()
         self.assertEqual(events.count(" call thread_takeover"), 1, events)
         self.assertEqual(events.count(" call thread_complete"), 1, events)

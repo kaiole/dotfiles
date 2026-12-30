@@ -3,7 +3,7 @@ import { rmSync, statSync, writeFileSync } from "node:fs";
 import { test } from "node:test";
 import { canClose, nextBatch, observe, settle } from "../mail.ts";
 import { claim, reconcile, recordPane, release, reserve } from "../runtime.ts";
-import { bind, Store } from "../store.ts";
+import { bind, Store, verifyFile } from "../store.ts";
 import { control, interrupt, start } from "../work.ts";
 import { fixture } from "./fixture.ts";
 
@@ -136,10 +136,48 @@ test("a removed or headerless transcript cannot publish success or auto-close", 
   const next = run(parent, "next");
   done(next);
   db.run("UPDATE runtimes SET busy=0 WHERE thread=?", next.thread);
-  const close = () => canClose(db, db.job(next.id), db.runtime(next.thread)!.token);
+  const close = () => canClose(db, next.thread, db.runtime(next.thread)!.token);
   assert.ok(close());
   rmSync(db.thread(next.thread)!.file!);
   assert.throws(close, /ENOENT/);
+});
+
+test("a cancelled worker can close only once drained, with its own transcript, even after checkout removal", t => {
+  const { db, parent, run, child, dir } = fixture(t);
+  const job = run();
+  const token = db.runtime(job.thread)!.token;
+  const close = () => canClose(db, job.thread, token);
+  control(db, job, "cancel", false);
+  assert.ok(!close());
+  db.run("UPDATE runtimes SET busy=0 WHERE thread=?", job.thread);
+  assert.ok(!close());
+  db.run("UPDATE assignments SET slot=0 WHERE id=?", job.id);
+  assert.ok(close());
+  const cwd = dir + "/removed-worktree";
+  db.run("UPDATE threads SET cwd=? WHERE id=?", cwd, job.thread);
+  const thread = db.thread(job.thread)!;
+  assert.throws(close, /Wrong transcript/);
+  writeFileSync(thread.file!, JSON.stringify({ type: "session", id: job.thread, cwd }));
+  assert.throws(() => verifyFile(thread), /ENOENT/); // never permit a launch from the missing checkout
+  assert.ok(close());
+  child(parent, "another", { reuse: job.thread, cwd });
+  assert.ok(!close());
+});
+
+test("withdrawn first launches can close, but never a pinned or manually opened session", t => {
+  const { db, parent, child, reserve, pane, owner, session } = fixture(t);
+  const job = child(parent);
+  const spec = reserve()!;
+  recordPane(db, spec, pane);
+  control(db, db.job(job.id), "cancel", false);
+  claim(db, session(job.thread), owner(spec.token), true);
+  const close = () => canClose(db, job.thread, spec.token);
+  assert.ok(close());
+  db.run("UPDATE threads SET pinned=1 WHERE id=?", job.thread);
+  assert.ok(!close());
+  control(db, job, "release", false);
+  db.run("UPDATE runtimes SET auto=0 WHERE thread=?", job.thread);
+  assert.ok(!close());
 });
 
 test("a late first flush survives death and can be verified again at manual resume", t => {
