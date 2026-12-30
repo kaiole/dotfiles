@@ -118,7 +118,8 @@ export function held(db: Store, job: Assignment): boolean {
 // Reserving a window and admitting its first brief are separate transactions.
 // Apply the same coordinator gate at both, never to work already admitted.
 export function canDispatch(db: Store, parent: Assignment) {
-  return !!db.runtime(parent.thread)?.pid && !held(db, parent) && !draining(db, parent);
+  return !!parent.admitted && !!db.runtime(parent.thread)?.pid && !db.thread(parent.thread)?.diverged &&
+    !held(db, parent) && !draining(db, parent);
 }
 
 // Occupancy counts reservations and executing children, not idle Pi processes.

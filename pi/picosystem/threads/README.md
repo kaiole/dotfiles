@@ -5,7 +5,7 @@ Ask Pi to use threads for work that deserves its own conversation:
 > Use a fresh thread to investigate the failure in ../client. Review the
 > findings before starting a fix. Run offline tests only. Don't push.
 
-A coordinator prepares a brief, then **ends its turn**. Each child is an
+A coordinator prepares a brief and can keep working. Each child is an
 interactive Pi in a new, unfocused window of the same tmux session. You can
 answer it there, close the coordinator and come back later. Reports reach a
 busy coordinator between tool batches or wake it when idle.
@@ -36,6 +36,14 @@ continuations reacquire it. A human reply can proceed even at capacity.
 Work in the same Git checkout runs serially by default. The coordinator can
 mark independent work `parallel`; this does **not** isolate files. Headless
 worker limits are separate.
+
+A queued brief is **ready to run**. The coordinator fills free slots while
+working, even during a long tool or foreground worker. Pending human input,
+drafts, dialogs, compaction, pauses and checkout conflicts can defer launches.
+A busy coordinator counts as an editor of its checkout. End the turn to
+release it and wait. For decisions that still depend on another task, use
+`planned: true` and prepare a fresh brief with `thread_start` later. Don't
+rely on time to change or withdraw a queued brief.
 
 ## Inspect and intervene
 
@@ -103,7 +111,9 @@ each request, including after refresh or restart.
   a current brief. Reuse an idle, saved session in this tree for continuity
   or start fresh for an independent review.
 - `thread_status` inspects decisions and inbox. Don't poll. Use `thread_send`
-  between direct parent and child; progress is passive. Answer a
+  between direct parent and child; use passive `progress: true` for routine
+  news, ordinary updates for decisions and material changes. Messages to
+  an unstarted child wait for its brief. Answer a
   `thread_block` parent question with its `replyTo` ID. Ask the human directly
   for permission, in the window where the action will run.
 - Tell the coordinator **“Finish current assignments but don't start more

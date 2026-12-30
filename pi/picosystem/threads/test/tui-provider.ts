@@ -83,6 +83,21 @@ function respond(messages: Message[]): ToolCall | string {
 		assert(id);
 		return call("thread_handoff", { ...handoff, review: { include: [id] } });
 	}
+	if (users.includes("DISPATCH_CHILD")) {
+		if (!result) return call("thread_complete", {
+			summary: "Dispatched.", changes: "None", verification: "Checked", issues: "None",
+		});
+		assert(!result.isError && result.toolName === "thread_complete");
+		return "Independent work complete.";
+	}
+	if (users.includes("DISPATCH_ROOT")) {
+		if (results.length < 2) {
+			const key = "early-" + results.length;
+			return call("thread_create", { key, name: key, cwd: ".", parallel: true, brief: "DISPATCH_CHILD" });
+		}
+		assert(results.every(r => !r.isError));
+		return users.split("Dispatched.").length === 3 ? "Both reports reviewed." : "Waiting for dispatch.";
+	}
 	if (users.includes("ORDINARY_PI")) {
 		if (!result) return call("read", { path: "ordinary.txt" });
 		assert(!result.isError && text(result).includes("regular file"));
@@ -143,7 +158,7 @@ function respond(messages: Message[]): ToolCall | string {
 	}
 	if (users.includes("INBOX_ROOT")) {
 		assert(!users.includes("cancelled:"), "Unexpected cancellation mail");
-		if (!result) return call("thread_create", { key: "drop", name: "drop", cwd: ".", brief: "Never start" });
+		if (!result) return call("thread_create", { key: "drop", name: "drop", cwd: ".", planned: true, brief: "Never start" });
 		if (result.toolName === "thread_cancel") {
 			assert.match(text(result), /Never started/);
 			return call("thread_create", { key: "keep", name: "keep", cwd: ".", brief: "INBOX_CHILD" });
@@ -276,6 +291,14 @@ export default function (pi: ExtensionAPI) {
 					!messages.some(m => m.role === "toolResult")) {
 					trace("ready-to-queue");
 					while (!existsSync(join(root, "withdrawn"))) {
+						options?.signal?.throwIfAborted();
+						await delay(30);
+					}
+				}
+				if (messages.some(m => m.role === "user" && text(m) === "DISPATCH_ROOT") &&
+					messages.filter(m => m.role === "toolResult").length === 2) {
+					trace("busy-coordinator");
+					while (!existsSync(join(root, "allow-answer"))) {
 						options?.signal?.throwIfAborted();
 						await delay(30);
 					}

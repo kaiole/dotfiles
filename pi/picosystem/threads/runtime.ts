@@ -95,14 +95,20 @@ export function reserve(db: Store, thread: Thread, auto: boolean): Launch {
   return { id: thread.id, cwd: thread.cwd, file: thread.file, token };
 }
 
+// Preflight without a writer on each timer tick, then repeat under the
+// reservation transaction. Busy coordinators still occupy their checkout.
+export function ready(db: Store, job: Assignment, limit: number) {
+  if (job.state !== "queued" || job.attempt || held(db, job) || !room(db, job, limit)) return false;
+  const runtime = db.runtime(job.thread);
+  return (!runtime || (runtime.pid && !runtime.busy && !runtime.closing)) && !db.thread(job.thread)!.diverged;
+}
+
 export function dispatch(db: Store, parent: Assignment, limit: number): Launch | undefined {
   if (!canDispatch(db, parent)) return;
   for (const job of db.children(parent.id)) {
-    if (job.state !== "queued" || job.attempt || held(db, job) || !room(db, job, limit)) continue;
+    if (!ready(db, job, limit)) continue;
     const runtime = db.runtime(job.thread);
-    if (runtime && (!runtime.pid || runtime.busy || runtime.closing)) continue;
     const thread = db.thread(job.thread)!;
-    if (thread.diverged) continue;
     let spec: Launch | undefined;
     if (!runtime) {
       try { spec = reserve(db, thread, true); }

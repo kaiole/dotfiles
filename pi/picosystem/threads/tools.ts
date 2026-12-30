@@ -31,7 +31,7 @@ export function registerTools(pi: ExtensionAPI, member: (ctx: ExtensionContext) 
     ...serial, name: "thread_create", label: "Create thread",
     description: [
       "Queue a durable, interactive Pi in another tmux window. Use threads for sustained ownership, ongoing collaboration or direct user interaction. Use a headless subagent for a bounded task with a clear deliverable.",
-      "Give a self-contained brief; the child gets inherited scope, not the full conversation. Results arrive automatically: end your turn when waiting, never poll. Requires a saved interactive tmux session.",
+      "Give a self-contained brief; the child gets inherited scope, not the full conversation. Ready work starts as capacity and checkout rules allow, even while you work. Results arrive automatically; end your turn when waiting, never poll. Requires a saved interactive tmux session.",
     ].join(" "),
     promptGuidelines: [
       "On large projects, consider using thread_create for independent workstreams. A thread can own a subsystem through implementation, verification and refinement while you coordinate and integrate.",
@@ -54,7 +54,7 @@ export function registerTools(pi: ExtensionAPI, member: (ctx: ExtensionContext) 
       const job = await m.decide((db, parent) => create(db, parent, { ...p, ...dest }), directive(m, p.review));
       const details = { id: job.id, thread: job.thread, state: job.state };
       const next = job.state === "planned" ? "Prepare with thread_start or cancel; tentative work cannot wake you."
-        : "End your turn to wait. Check constraints and report in thread_status.";
+        : "Queued work can start now. End your turn to wait or release a shared checkout.";
       return result(`${JSON.stringify(details)}. ${next}`, details);
     },
   });
@@ -81,16 +81,18 @@ export function registerTools(pi: ExtensionAPI, member: (ctx: ExtensionContext) 
   });
   pi.registerTool({
     ...serial, name: "thread_send", label: "Send thread message",
-    description: "Send to a direct parent or child assignment. You must include replyTo to answer a blocker. Progress is passive. Report material changes without copying private conversation. Never grants permission.",
+    description: "Send to a direct parent or child assignment. You must include replyTo to answer a blocker. Use progress:true for routine updates (passive). Send decisions or material changes promptly without copying private conversation. Never grants permission.",
     parameters: Type.Object({ id, text: required("Message"), replyTo: Type.Optional(required("Question ID")), progress: Type.Optional(Type.Boolean()) }),
     async execute(_id, p, _signal, _update, ctx) {
       const sent = await member(ctx).decide((db, from) => {
         const to = db.job(p.id);
         check((coordinator(from) === to.id || coordinator(to) === from.id) && db.current(to.thread)?.id === to.id,
           "Not your active parent or child");
-        return post(db, from, to.id, p.replyTo ? "reply" : p.progress ? "progress" : "update", p.text, p.replyTo);
+        const id = post(db, from, to.id, p.replyTo ? "reply" : p.progress ? "progress" : "update", p.text, p.replyTo);
+        return { id, started: !!to.admitted, state: to.state };
       });
-      return result(`Sent ${sent}`, { id: sent });
+      return result(!sent.started ? `Queued ${sent.id}; recipient has not started (${sent.state}).` :
+        `Sent ${sent.id}${p.progress && !p.replyTo ? " (passive)" : ""}`, sent);
     },
   });
   pi.registerTool({

@@ -82,6 +82,45 @@ test("footer separates child slots from pending mail", t => {
   assert.equal(ui.status, " 0/1 · 1 pending");
 });
 
+test("busy dispatch obeys checkout exclusion, capacity, holds, input and admission", t => {
+  const { member, db, parent, pane, run, done, child, tick, ui, sent } = setup(t);
+  member.pane = pane;
+  const previous = run();
+  done(previous);
+  db.run("UPDATE runtimes SET busy=0 WHERE thread=?", previous.thread);
+  const later = child(parent, "later", { reuse: previous.thread });
+  member.begin();
+  ui.idle = false;
+  const writes = t.mock.method(member.db, "write");
+  tick(); // same checkout defaults to serial
+  assert.equal(writes.mock.callCount(), 0);
+  db.run("UPDATE assignments SET parallel=1 WHERE id=?", later.id);
+  for (const column of ["admitted", "paused"] as const) {
+    db.run(`UPDATE assignments SET ${column}=1-${column} WHERE id=?`, parent.id);
+    tick();
+    db.run(`UPDATE assignments SET ${column}=1-${column} WHERE id=?`, parent.id);
+  }
+  ui.pending = true;
+  tick();
+  ui.pending = false;
+  ui.text = "draft";
+  tick();
+  ui.text = "";
+  member.dialog = true;
+  tick();
+  member.dialog = false;
+  assert.equal(db.job(later.id).attempt, 0);
+  member.workers = true;
+  tick(); // foreground work and undelivered reports don't prevent dispatch
+  assert.equal(db.job(later.id).attempt, 1);
+  assert.equal(db.job(later.id).slot, 1);
+  const other = child(parent, "other", { parallel: true });
+  tick(); // reservation takes the only slot
+  assert.equal(writes.mock.callCount(), 1);
+  assert.equal(db.job(other.id).attempt, 0);
+  assert.deepEqual(sent, []);
+});
+
 test("a rejected first brief rolls back its temporary assignment binding", t => {
   const { member, parent, db, pane, ui } = setup(t);
   control(db, parent, "cancel", false);

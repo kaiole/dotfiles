@@ -4,10 +4,10 @@ import { setTimeout as delay } from "node:timers/promises";
 import type { AgentBeforeSettleEvent, ExtensionAPI, ExtensionContext, TurnEndEvent } from "@earendil-works/pi-coding-agent";
 import type { Directive } from "./conversation.ts";
 import { admit, canClose, delivery, nextBatch, observe, pendingWork, probeParent, runningBatch, settle, stoppedEarly, unresolved } from "./mail.ts";
-import { claim, dispatch, location, reconcile, recordPane, release, reserve, type Launch } from "./runtime.ts";
-import { check, ledgerBusy, paneOf, retryBusy, Store, type Assignment } from "./store.ts";
+import { claim, dispatch, location, ready, reconcile, recordPane, release, reserve, type Launch } from "./runtime.ts";
+import { check, ledgerBusy, paneOf, retryBusy, Store, verifyFile, type Assignment } from "./store.ts";
 import { alive, focus, here, launch, processIdentity, type Pane } from "./tmux.ts";
-import { actionKey, busy, checkAction, coordinator, draining, held, interrupt, parked, root, scope, touch, type Outcome } from "./work.ts";
+import { actionKey, busy, checkAction, coordinator, draining, held, interrupt, parked, room, root, scope, touch, type Outcome } from "./work.ts";
 
 export const database = (dir: string) => join(dir, "threads.db");
 const positive = (n: unknown, fallback: number) => typeof n === "number" && Number.isSafeInteger(n) && n > 0 ? n : fallback;
@@ -413,7 +413,9 @@ export class Member {
 
   private safe() { return this.ctx.isIdle() && this.readyForMail(); }
 
-  private readyForMail() {
+  private readyForMail() { return !this.workers && this.readyForLaunch(); }
+
+  private readyForLaunch() {
     if (this.shellLeaf !== undefined) {
       // Pi's isIdle() excludes user ! commands. Their completion is an
       // append, not an extension message event.
@@ -422,7 +424,7 @@ export class Member {
       if (!branch.slice(index + 1).some(e => e.type === "message" && e.message.role === "bashExecution")) return false;
       this.shellLeaf = undefined;
     }
-    return !this.submitting && !this.dialog && !this.compacting && !this.workers &&
+    return !this.submitting && !this.dialog && !this.compacting &&
       !this.ctx.hasPendingMessages() && !this.ctx.ui.getEditorText();
   }
 
@@ -462,8 +464,8 @@ export class Member {
       }
       this.footer(job);
       if (!job || held(db, job) || db.thread(this.id)?.diverged) return;
-      if (runtime.busy || !this.safe()) return;
-      if (delivery(db, job)) {
+      const idle = !runtime.busy && this.safe();
+      if (idle && delivery(db, job) && room(db, job, this.limit)) {
         const parent = job.state === "queued" ? probeParent(db, job) : null;
         const batch = this.write(db => nextBatch(db, db.job(job.id), this.limit, parent));
         if (batch) {
@@ -473,9 +475,19 @@ export class Member {
           return;
         }
       }
-      if (!draining(db, job) && db.children(job.id).some(j => j.state === "queued" && !j.attempt)) {
+      // Launch is not delivery. Explicitly prepared independent work need
+      // not wait for the parent's model, tool, or foreground worker to finish.
+      if (!idle && (!runtime.busy || ctx.isIdle() || this.queued || this.handoff || ctx.signal?.aborted ||
+          this.version !== stamp(job) || job.state !== "running" || job.wait || !this.readyForLaunch())) return;
+      if (this.failure || !job.admitted || draining(db, job)) return;
+      if (db.children(job.id).some(child => ready(db, child, this.limit))) {
         if (!this.pane) return this.warn("Reopen the coordinator in tmux to dispatch queued work", "attention");
-        const spec = this.write(db => dispatch(db, db.job(job.id), this.limit));
+        verifyFile(db.thread(this.id)!);
+        const spec = this.write(db => {
+          const live = db.job(job.id);
+          if (stamp(live) !== stamp(job)) return;
+          return dispatch(db, live, this.limit);
+        });
         if (spec) {
           this.launching = this.launch(spec);
           void this.launching.catch(error => this.warn(String(error))).finally(() => { this.launching = undefined; });

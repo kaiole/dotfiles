@@ -127,7 +127,7 @@ class ThreadsTUI(unittest.TestCase):
     def send(self, pane, text):
         self.tmux("send-keys", "-t", pane, text, "Enter")
 
-    def start_coordinator(self, prompt, navigation=False, withdraw=False, **settings):
+    def start_coordinator(self, prompt, navigation=False, withdraw=False, wait_idle=True, **settings):
         (self.agent / "settings.json").write_text(json.dumps({
             "packages": [str(THREADS), str(THREADS.parent / "notifi")],
             "extensions": [str(THREADS / "test/tui-provider.ts"), "-builtin:mcp", "-builtin:llama.cpp"],
@@ -147,7 +147,8 @@ class ThreadsTUI(unittest.TestCase):
             self.tmux("send-keys", "-t", parent, "M-Up", "C-u")
             self.wait("withdrawn", lambda: "Restored 1 queued" in self.screen(parent))
             (self.root / "withdrawn").touch()
-        self.wait("idle coordinator", lambda: f"{parent} settled" in self.events.read_text())
+        if wait_idle:
+            self.wait("idle coordinator", lambda: f"{parent} settled" in self.events.read_text())
         return parent, session_id
 
     def test_unavailable_ledger(self):
@@ -255,6 +256,19 @@ class ThreadsTUI(unittest.TestCase):
         self.send(parent, "NEW_ASSIGNMENT")
         self.wait("separate assignment", lambda: "Fresh scope verified." in self.screen(parent))
         self.assertEqual(self.events.read_text().count(" call thread_complete"), 2)
+
+    def test_busy_dispatch(self):
+        parent, _ = self.start_coordinator("DISPATCH_ROOT", threads={"capacity": 1}, wait_idle=False)
+        self.wait("coordinator executing", lambda: f"{parent} busy-coordinator" in self.events.read_text())
+        # The provider is blocked on its first run until *both* children settle.
+        self.wait("slot refilled", lambda: self.events.read_text().count(" settled\n") == 2
+                  and self.panes() == {parent})
+        self.assertNotIn(f"{parent} settled", self.events.read_text())
+        (self.root / "allow-answer").touch()
+        self.wait("both reports reviewed", lambda: "Both reports reviewed." in self.screen(parent)
+                  and (parent, "finished") in self.shows())
+        self.assertEqual(self.events.read_text().count(f"{parent} settled"), 1)
+        self.assertEqual(self.shows(), [(parent, "finished")])
 
     def test_busy_inbox(self):
         parent, session_id = self.start_coordinator("INBOX_ROOT")
