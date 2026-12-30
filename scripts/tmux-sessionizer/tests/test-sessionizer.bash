@@ -44,8 +44,10 @@ create_directory "$tmp/personal" 'literal $(touch nope)' >/dev/null
 
 printf '[TMUX] personal\n%s\n%s\n' "$tmp/personal" "$tmp/sandbox" > "$tmp/input"
 printf '%s\n' "$tmp/personal" "$tmp/sandbox" > "$tmp/input.create"
-[[ $(picker_filter "$tmp/input" 'pers:new-proj') == "$tmp/personal" ]]
-[[ $(picker_filter "$tmp/input" 'sand:child:with-colon') == "$tmp/sandbox" ]]
+# Anchor fzf matches to the basename: a random mktemp prefix can also
+# fuzzy-match "pers" in the path to sandbox (and vice versa).
+[[ $(picker_filter "$tmp/input" 'personal$:new-proj') == "$tmp/personal" ]]
+[[ $(picker_filter "$tmp/input" 'sandbox$:child:with-colon') == "$tmp/sandbox" ]]
 [[ -z $(picker_filter "$tmp/input" 'does-not-exist:child') ]]
 [[ $(picker_filter "$tmp/input" 'personal') == *'[TMUX] personal'* ]]
 [[ $(picker_preview 'pers:new project' "$tmp/personal") == "Create: $tmp/personal/new project" ]]
