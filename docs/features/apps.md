@@ -31,7 +31,7 @@ For all color changes start with [theme rules](../../theme/AGENTS.md).
   and [AUR build flags](../../pacman/makepkg.conf).
 - [Yazi file manager](../../yazi/yazi.toml) and [keys](../../yazi/keymap.toml);
   [Sioyek PDF settings](../../sioyek/prefs_user.config) and [keys](../../sioyek/keys_user.config);
-  [pz sync folder and picker](../../pz/config.toml) and [reading preset](../../scripts/tmux-sessionizer/presets/read).
+  [pz picker and font settings](../../pz/config.toml) and [reading preset](../../scripts/tmux-sessionizer/presets/read).
 - [Fastfetch](../../theme/templates/fastfetch/config.jsonc) is fully generated.
   [btop](../../theme/templates/btop/themes/palette.theme) gets only a theme.
   [One-time setup](../../README.md#theming) also covers Helium and Ghostty.
