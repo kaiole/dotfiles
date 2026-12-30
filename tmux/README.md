@@ -59,8 +59,10 @@ with Bash. The real container tests are opt-in.
 
 - [Agent keys](agents.conf) → [tree and next waiting](../scripts/notifi/docs/features/tmux.md).
   The [colors template](../theme/templates/tmux/colors.conf) renders
-  `@notifi` per pane. For Pi prompt splits see [Ctrl-G](../pi/picosystem/split-editor/README.md).
+  `@notifi` per pane. The right side of the status bar counts running,
+  pending and seen agents across this server from those same pane marks.
+  For Pi prompt splits see [Ctrl-G](../pi/picosystem/split-editor/README.md).
 - Prefix `a` → [manual sleep lock and indicator](../scripts/README.md#check-awake).
   `⸸` frames the session while prefix is down. The right-hand tibi timer
-  yields to the window list: tmux can't measure command output so `TIBI_W`
+  yields to the window list and agent counts: tmux can't measure command output so `TIBI_W`
   reserves 32 cells. Resize to check the cutoff against the [Waybar timer](../waybar/config.jsonc).
