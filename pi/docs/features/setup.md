@@ -42,6 +42,7 @@ with `"pi": { "extensions": ["./index.ts"] }` and Pi peer dependencies
 The check also asserts the exact set of skill commands.
 [Interactive threads](../../picosystem/threads/README.md#enable-and-start)
 are enabled with three executing children per tree. Start a fresh Pi in tmux.
+Leave the reserved `_pi_threads` session to Pi; use `/threads pick` to visit.
 
 [Install](../../../scripts/install) links configuration and resources under
 `~/.pi/agent/`. Only `immortalize` and `tmux-sessionizer` load as bare

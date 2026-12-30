@@ -15,6 +15,9 @@ SESSION_NAMES=()
 [[ $(unique_session_name "$tmp/_mem") == _mem-notes ]]
 SESSION_NAMES=(_mem-notes)
 [[ $(unique_session_name "$tmp/_mem") != _mem-notes ]]
+[[ $(unique_session_name "$tmp/_pi_threads") != _pi_threads ]]
+SESSION_NAMES=(threads)
+[[ $(unique_session_name "$tmp/_pi/threads") != _pi_threads ]]
 
 expect_failure() {
     if "$@" >/dev/null 2>&1; then
@@ -46,6 +49,20 @@ printf '%s\n' "$tmp/personal" "$tmp/sandbox" > "$tmp/input.create"
 [[ -z $(picker_filter "$tmp/input" 'does-not-exist:child') ]]
 [[ $(picker_filter "$tmp/input" 'personal') == *'[TMUX] personal'* ]]
 [[ $(picker_preview 'pers:new project' "$tmp/personal") == "Create: $tmp/personal/new project" ]]
+
+# A private tmux server exercises the real session filter. A thread must not
+# shadow a project, even if the project session was closed and must be created.
+if command -v tmux >/dev/null; then (
+    dir=$(mktemp -d /tmp/pi-picker.XXXXXX)
+    tmux() { env -i PATH="$PATH" HOME="$tmp" SHELL=/bin/sh tmux -u -f /dev/null -S "$dir/socket" "$@"; }
+    trap 'tmux -N kill-server 2>/dev/null || :; rm -rf -- "$dir"' EXIT
+    tmux new-session -ds _pi_threads -c "$tmp/personal" /bin/sleep 30
+    tmux new-session -ds _pi_threads-project -c "$tmp/sandbox" /bin/sleep 30
+    snapshot_sessions
+    expect_failure find_session_by_path "$tmp/personal"
+    [[ $(find_session_by_path "$tmp/sandbox") == '$1' ]]
+    [[ $(TMUX='' session_candidates <<< "$tmp/personal") == "[TMUX] _pi_threads-project"$'\n'"$tmp/personal" ]]
+); fi
 
 # Active sessions hide directories only in normal mode, not creation mode.
 TS_SEARCH_PATHS=("$tmp/personal:1" "$tmp/sandbox:0")

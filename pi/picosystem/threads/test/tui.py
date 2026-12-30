@@ -339,7 +339,7 @@ class ThreadsTUI(unittest.TestCase):
         child, = self.wait("second window", lambda: self.panes() - {parent})
         self.wait("child project trust", lambda: "Trust project folder?" in self.screen(child))
         self.assertIn(str(self.child), self.screen(child))
-        self.assertEqual(self.tmux("display-message", "-pt", child, "#{session_name} #{window_active}"), "test 0")
+        self.assertEqual(self.tmux("display-message", "-pt", child, "#{session_name} #{session_attached}"), "_pi_threads 0")
         self.assertEqual(self.tmux("display-message", "-pt", parent, "#{window_active}"), "1")
         self.assertNotIn(f"{child} startup", self.events.read_text())
         self.tmux("send-keys", "-t", child, "Enter")  # Trust only this disposable checkout.

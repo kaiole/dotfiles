@@ -38,7 +38,10 @@ export function processIdentity(pid: number): string | null {
 // $TMUX ends in server PID, session number. Store socket, PID, server birth
 // instead: every ID can recur on server restart. Socket names may contain ','.
 const address = /^(\/.*),([1-9]\d*),(\d+)$/;
-const format = "#{pid},#{start_time} #{session_id} #{window_id} #{pane_id} #{pane_dead} #{?#{==:#{@ros_container}#{default-command},},0,1}";
+const threads = "_pi_threads";
+const routed = "#{?#{==:#{@ros_container}#{default-command},},0,1}";
+const format = `#{pid},#{start_time} #{session_id} #{window_id} #{pane_id} #{pane_dead} ${routed} ` +
+  "#{window_active_clients} #{window_width} #{window_height}";
 
 function tmux(socket: string, ...args: string[]): string {
   const result = spawnSync("tmux", ["-u", "-N", "-S", socket, ...args], {
@@ -52,11 +55,11 @@ function tmux(socket: string, ...args: string[]): string {
 
 function parse(socket: string, row: string) {
   if (!row) return;
-  const match = row.match(/^(\d+,\d+) (\$\d+) (@\d+) (%\d+) ([01]) ([01])$/);
+  const match = row.match(/^(\d+,\d+) (\$\d+) (@\d+) (%\d+) ([01]) ([01]) (\d+) (\d+) (\d+)$/);
   if (!match) throw new Error("Unexpected tmux pane information");
-  const [, birth, session, window, pane, dead, routed] = match;
+  const [, birth, session, window, pane, dead, routed, viewers, width, height] = match;
   if (dead === "1") return;
-  return { location: { server: `${socket},${birth}`, session, window, pane }, routed: routed === "1" };
+  return { location: { server: `${socket},${birth}`, session, window, pane }, routed: routed === "1", viewers, width, height };
 }
 
 // A qualified display-message target can silently fall back, or even report a
@@ -89,9 +92,38 @@ function same(a: Pane | undefined, b: Pane): boolean {
   return !!a && a.server === b.server && a.session === b.session && a.window === b.window && a.pane === b.pane;
 }
 
-export function alive(pane: Pane): boolean {
+function verified(pane: Pane) {
   const parts = pane.server.match(address);
-  return !!parts && same(lookup(parts[1], parts[2], pane.session, pane.pane)?.location, pane);
+  if (!parts) return;
+  const found = lookup(parts[1], parts[2], pane.session, pane.pane);
+  if (same(found?.location, pane)) return found;
+}
+
+export function alive(pane: Pane): boolean {
+  return !!verified(pane);
+}
+
+// A detached session still has an active window. Defer automatic shutdown
+// while anyone is actually viewing it, including through a linked window.
+export function canAutoClose(pane: Pane): boolean {
+  return verified(pane)?.viewers === "0";
+}
+
+function destination(socket: string, server: string): string | undefined {
+  const row = tmux(socket, "list-sessions", "-f", `#{==:#{session_name},${threads}}`, "-F",
+    `#{pid},#{start_time} #{session_id} ${routed} #{session_grouped} #{==:#{@pi_threads},1}`);
+  if (!row) {
+    // A host coordinator can override global routing that a new session would inherit.
+    if (tmux(socket, "show-options", "-gqv", "default-command", ";", "show-options", "-gqv", "@ros_container")) {
+      throw new Error("Cannot launch threads across custom tmux routing");
+    }
+    return;
+  }
+  const match = row.match(/^(\d+,\d+) (\$\d+) 0 0 1$/);
+  if (!match || `${socket},${match[1]}` !== server) {
+    throw new Error(`Reserved tmux session ${threads} is not owned by Threads or has custom routing or grouping`);
+  }
+  return match[2];
 }
 
 export function launch(parent: Pane, { cwd, agentDir, id, file, token }: Launch): Pane {
@@ -114,15 +146,44 @@ export function launch(parent: Pane, { cwd, agentDir, id, file, token }: Launch)
   if (!token || !/^[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?$/i.test(id)) throw new Error("Invalid thread launch");
 
   // Only -c expands formats. Even with direct argv tmux treats a trailing
-  // semicolon as a command separator. -e is local to this launch, not the session.
-  const args = ["-dP", "-F", format, "-t", `${parent.session}:`, "-c", cwd.replaceAll("#", "##"),
-    "-e", `PI_CODING_AGENT_DIR=${agentDir}`, "-e", `PI_THREADS_TOKEN=${token}`,
-    ...(process.env.PI_OFFLINE === "1" ? ["-e", "PI_OFFLINE=1"] : []),
-    "--", process.execPath, cli, ...(file === null ? ["--session-id", id] : ["--session", file])];
-  const row = tmux(socket, "new-window", ...args.map(arg => arg.replace(/;$/, "\\;")));
-  const child = parse(socket, row)?.location;
-  if (!child || child.server !== parent.server || child.session !== parent.session) throw new Error("Unverified tmux launch");
-  return child;
+  // semicolon as a command separator. Never put the token in pane_start_command.
+  const env = { PI_THREADS_TOKEN: token, PI_CODING_AGENT_DIR: agentDir,
+    ...(process.env.PI_OFFLINE === "1" ? { PI_OFFLINE: "1" } : {}) };
+  const args = ["-dP", "-F", format, "-c", cwd.replaceAll("#", "##"),
+    ...Object.entries(env).flatMap(([key, value]) => ["-e", `${key}=${value}`]),
+    "--", process.execPath, cli, ...(file === null ? ["--session-id", id] : ["--session", file])]
+    .map(arg => arg.replace(/;$/, "\\;"));
+
+  for (let attempt = 0; ; attempt++) {
+    const session = destination(socket, parent.server);
+    let row: string;
+    try {
+      // No per-session overrides should survive between launches. For example,
+      // inheriting PI_SUBAGENT from another client would disable Threads.
+      if (session && tmux(socket, "show-environment", "-t", session)) {
+        throw new Error(`Reserved tmux session ${threads} has a custom environment`);
+      }
+      // The first Pi *is* the first window. Unlike new-window, new-session -e
+      // sets session variables: remove them in the same command group, before
+      // publishing our marker. Don't import a visiting client's environment.
+      row = session ? tmux(socket, "new-window", "-t", `${session}:`, ...args) :
+        tmux(socket, "new-session", "-E", "-s", threads, "-x", source.width, "-y", source.height, ...args,
+          ...Object.keys(env).flatMap(key => [";", "set-environment", "-u", "-t", `=${threads}`, key]),
+          ";", "set-option", "-t", `=${threads}:`, "update-environment", "",
+          ";", "set-option", "-t", `=${threads}:`, "@pi_threads", "1");
+    } catch (error) {
+      // Another coordinator created the session, or its last window just
+      // exited. Retry only a definite pre-spawn failure, never a timeout.
+      const races = session ? [`tmux new-window failed: can't find session: ${session}`,
+        `tmux show-environment failed: no such session: ${session}`] : [`tmux new-session failed: duplicate session: ${threads}`];
+      if (attempt < 2 && error instanceof Error && races.includes(error.message)) continue;
+      throw error;
+    }
+    const child = parse(socket, row);
+    if (!child || child.routed || child.location.server !== parent.server ||
+        (session && child.location.session !== session)) throw new Error("Unverified tmux launch");
+    return child.location;
+  }
 }
 
 /** Explicit user navigation only; never called as part of dispatch. */

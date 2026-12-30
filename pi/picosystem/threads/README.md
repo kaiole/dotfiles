@@ -6,9 +6,12 @@ Ask Pi to use threads for work that deserves its own conversation:
 > findings before starting a fix. Run offline tests only. Don't push.
 
 A coordinator prepares a brief and can keep working. Each child is an
-interactive Pi in a new, unfocused window of the same tmux session. You can
-answer it there, close the coordinator and come back later. Reports reach a
-busy coordinator between tool batches or wake it when idle.
+full interactive Pi in the background. Its windows live in the reserved
+`_pi_threads` session on the same tmux server, not in your project's window
+list or [session picker](../../../tmux/README.md). The session starts detached
+with the first worker and disappears with the last. You can visit a child,
+close the coordinator and come back later. Reports reach a busy coordinator
+between tool batches or wake it when idle.
 
 A thread can own a subsystem through implementation, verification and
 refinement while the coordinator integrates the pieces. For a bounded task
@@ -67,11 +70,15 @@ back from the actions to the list. The same checks and confirmations apply.
 | `/threads release ID` | Remove the pin against automatic close. This doesn't kill a pane. |
 
 Use [prefix y](../../../scripts/notifi/docs/features/tmux.md) to jump to a
-human blocker. Direct intervention pins a child and tells its parent **that**
+human blocker, or `/threads open ID` to visit any assignment. Switch back
+with **prefix o**. Only explicit navigation changes focus. Don't rename
+the reserved session or use it for other work.
+Direct intervention pins a child and tells its parent **that**
 you intervened, not what you typed. No handback is needed. Pi can still
 report decisions and results; don't put secrets in briefs or reports.
 Untouched, automatically launched children can close after successful
-settlement. Drafts, dialogs and uncertain input or ownership prevent closure.
+settlement. Viewing the window defers closure until you leave. Drafts,
+dialogs and uncertain input or ownership prevent closure.
 Routine child success and waiting are quiet. Failures, interruptions, user
 questions and the overall finish remain visible. Each Pi owns its own
 [sleep inhibitor](../woke/README.md).

@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFile, execFileSync, spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
-import { alive, focus, here, launch, processIdentity, type Pane } from "../tmux.ts";
+import { promisify } from "node:util";
+import { alive, canAutoClose, focus, here, launch, processIdentity, type Pane } from "../tmux.ts";
 
 const tmuxTest = spawnSync("tmux", ["-V"]).status === 0 ? test : test.skip;
 
@@ -19,7 +20,7 @@ async function until(ready: () => boolean) {
 function server(t: TestContext) {
   const root = realpathSync(mkdtempSync("/tmp/pi-threads-"));
   const socket = join(root, "test,socket");
-  const env = { HOME: root, PATH: process.env.PATH, SHELL: "/bin/sh", TMUX_TMPDIR: root };
+  const env = { HOME: root, PATH: process.env.PATH, SHELL: "/bin/sh", TERM: "xterm-256color", TMUX_TMPDIR: root };
   const flags = ["-u", "-f", "/dev/null", "-S", socket];
   const tmux = (...args: string[]) => execFileSync("tmux", [...flags, ...args], {
     cwd: root, env, encoding: "utf8", timeout: 3000,
@@ -34,18 +35,30 @@ function server(t: TestContext) {
   });
   const start = () => {
     tmux("new-session", "-ds", "other", "sleep", "60");
-    const ids = tmux("new-session", "-ds", "parent", "-P", "-F", "#{pid} #{session_id} #{pane_id}", "sleep", "60");
+    const ids = tmux("new-session", "-ds", "parent", "-x", "140", "-y", "48", "-P", "-F",
+      "#{pid} #{session_id} #{pane_id}", "sleep", "60");
     const [pid, session, pane] = ids.split(" ");
     return { TMUX: `${socket},${pid},${session.slice(1)}`, TMUX_PANE: pane };
   };
   process.env = { ...env, ...start(), PI_OFFLINE: "1" };
-  const parent = here();
+  const parent = here()!;
   assert.ok(parent);
   const active = () => tmux("display-message", "-pt", `${parent.session}:`, "#{pane_id}");
-  return { root, tmux, parent, active, start };
+  const clientPane = () => tmux("list-clients", "-F", "#{pane_id}");
+  async function attach() {
+    const command = `exec tmux -N -S '${socket}' attach-session -t parent`;
+    const args = process.platform === "darwin" ? ["-q", "/dev/null", "/bin/sh", "-c", command] :
+      ["-qfc", command, "/dev/null"];
+    const client = spawn("script", args, {
+      cwd: root, env: { ...env, SSH_CONNECTION: "visitor" }, stdio: ["pipe", "ignore", "ignore"],
+    });
+    t.after(() => { client.kill(); });
+    await until(() => clientPane() === parent.pane);
+  }
+  return { root, tmux, parent, active, start, attach, clientPane };
 }
 
-tmuxTest("direct detached Node argv, launch-local environment, explicit focus", async t => {
+tmuxTest("direct detached Node argv, launch-local environment, no project windows", async t => {
   const { root, tmux, parent, active } = server(t);
   const cwd = join(root, "work ' $HOME #{pid} #S ## #() end;");
   const agentDir = join(root, "agent #{pid} ;");
@@ -65,7 +78,7 @@ tmuxTest("direct detached Node argv, launch-local environment, explicit focus", 
     writeFileSync(output + '.tmp', JSON.stringify({
       pane: here(), birth: processIdentity(process.pid), tty: process.stdin.isTTY && process.stdout.isTTY,
       argv: process.argv, cwd: process.cwd(), agentDir: process.env.PI_CODING_AGENT_DIR,
-      offline: process.env.PI_OFFLINE, token, grandchild,
+      offline: process.env.PI_OFFLINE, project: process.env.PROJECT_ONLY, token, grandchild,
     }));
     renameSync(output + '.tmp', output);
     setTimeout(() => {}, 60000);
@@ -73,33 +86,107 @@ tmuxTest("direct detached Node argv, launch-local environment, explicit focus", 
   process.argv[1] = join(root, "pi"); // managed Pi runs the release's node_modules/.bin/pi
   symlinkSync(cli, process.argv[1]);
   const spec = { cwd, agentDir, id: "fresh-id", file: null, token: "first" };
+  tmux("new-session", "-ds", "_pi_threads-similar", "sleep", "60");
+  tmux("set-environment", "-t", parent.session, "PROJECT_ONLY", "private");
   const fresh = launch(parent, spec);
+  delete process.env.PI_OFFLINE;
   const resumed = launch(parent, { ...spec, file, token: "second" });
   assert.notEqual(fresh.window, resumed.window);
   assert.equal(active(), parent.pane);
+  assert.equal(tmux("list-windows", "-t", parent.session, "-F", "#{window_id}"), parent.window);
+  assert.equal(tmux("list-windows", "-t", fresh.session, "-F", "#{window_id}"), `${fresh.window}\n${resumed.window}`);
+  assert.notEqual(fresh.session, parent.session);
   for (const child of [fresh, resumed]) {
     assert.equal(child.server, parent.server);
-    assert.equal(child.session, parent.session);
+    assert.equal(child.session, fresh.session);
     assert.notEqual(child.window, parent.window);
     assert.equal(alive(child), true);
+    assert.equal(canAutoClose(child), true);
+    assert.equal(tmux("display-message", "-pt", child.pane,
+      "#{session_name} #{session_attached} #{window_width}x#{window_height}"), "_pi_threads 0 140x48");
+    assert.doesNotMatch(tmux("display-message", "-pt", child.pane, "#{pane_start_command}"), /first|second/);
     const output = join(root, child.pane);
     await until(() => existsSync(output));
     const pid = Number(tmux("display-message", "-pt", child.pane, "#{pane_pid}"));
     const args = child === fresh ? ["--session-id", spec.id] : ["--session", file];
     assert.deepEqual(JSON.parse(readFileSync(output, "utf8")), {
       pane: child, birth: processIdentity(pid), tty: true, argv: [process.execPath, cli, ...args],
-      cwd, agentDir, offline: "1", token: child === fresh ? "first" : "second", grandchild: "undefined",
+      cwd, agentDir, ...(child === fresh ? { offline: "1" } : {}), token: child === fresh ? "first" : "second",
+      grandchild: "undefined",
     });
   }
   assert.doesNotMatch(tmux("show-environment", "-t", parent.session), /PI_THREADS_TOKEN|PI_CODING_AGENT_DIR|PI_OFFLINE/);
-  tmux("split-window", "-t", fresh.pane, "sleep", "60");
-  tmux("select-window", "-t", parent.window);
+  assert.equal(tmux("show-environment", "-t", fresh.session), "");
+  assert.throws(() => focus(fresh), /single tmux client/);
   assert.equal(active(), parent.pane);
-  focus(fresh);
-  assert.equal(active(), fresh.pane);
+});
+
+function fixture(root: string) {
+  process.argv[1] = join(root, "cli.js");
+  writeFileSync(process.argv[1], "setTimeout(() => {}, 60000);");
+  return { cwd: root, agentDir: root, id: "test", file: null, token: "test-token" };
+}
+
+tmuxTest("manual cross-session focus, nested launches and automatic close while visiting", async t => {
+  if (spawnSync("/bin/sh", ["-c", "command -v script"]).status) return t.skip("requires script");
+  const { root, tmux, parent, attach, clientPane } = server(t);
+  const spec = fixture(root);
+  await attach();
+  const first = launch(parent, spec);
+  assert.equal(clientPane(), parent.pane);
+  const second = launch(parent, { ...spec, id: "second" });
+  assert.equal(clientPane(), parent.pane);
+  tmux("split-window", "-t", second.pane, "sleep", "60");
+  focus(second);
+  assert.equal(clientPane(), second.pane);
   assert.deepEqual(here(), parent); // original pane, not whatever is selected now
-  focus(resumed);
-  assert.equal(active(), resumed.pane);
+  assert.equal(canAutoClose(first), true);
+  assert.equal(canAutoClose(second), false);
+  const original = process.env;
+  process.env = { ...original, TMUX: original.TMUX!.replace(/,\d+$/, `,${second.session.slice(1)}`), TMUX_PANE: second.pane };
+  assert.deepEqual(here(), second);
+  const nested = launch(second, { ...spec, id: "nested" });
+  assert.equal(nested.session, second.session);
+  assert.equal(clientPane(), second.pane);
+  focus(first);
+  assert.equal(clientPane(), first.pane);
+  assert.equal(canAutoClose(second), true);
+  for (const pane of [second, nested]) tmux("kill-window", "-t", pane.window);
+  assert.equal(canAutoClose(first), false); // the last window would disconnect the client
+  tmux("switch-client", "-t", parent.session);
+  assert.equal(clientPane(), parent.pane);
+  assert.equal(canAutoClose(first), true);
+  tmux("switch-client", "-t", first.session); // external navigation without -E, as in notifi
+  assert.equal(clientPane(), first.pane);
+  assert.equal(tmux("show-environment", "-t", first.session), "");
+  tmux("switch-client", "-t", parent.session);
+  tmux("kill-window", "-t", first.window);
+  assert.equal(canAutoClose(first), false);
+  process.env = original;
+  const next = launch(parent, spec);
+  assert.notEqual(next.session, first.session); // no sentinel survives the last Pi
+  assert.equal(clientPane(), parent.pane);
+});
+
+tmuxTest("simultaneous dispatchers share one detached session with no extra panes", async t => {
+  const { root, tmux, parent, active } = server(t);
+  const spec = fixture(root);
+  const code = `
+    import { here, launch } from ${JSON.stringify(new URL("../tmux.ts", import.meta.url).href)};
+    const id = process.argv[1];
+    process.argv[1] = ${JSON.stringify(process.argv[1])};
+    console.log(JSON.stringify(launch(here(), { ...${JSON.stringify(spec)}, id, token: id })));
+  `;
+  const children = await Promise.all([1, 2, 3, 4].map(async n => {
+    const { stdout } = await promisify(execFile)(process.execPath,
+      ["--experimental-strip-types", "--input-type=module", "-e", code, `child-${n}`], { cwd: root, timeout: 5000 });
+    return JSON.parse(stdout) as Pane;
+  }));
+  assert.equal(new Set(children.map(c => c.session)).size, 1);
+  assert.equal(new Set(children.map(c => c.window)).size, children.length);
+  assert.equal(tmux("list-panes", "-s", "-t", children[0].session, "-F", "#{pane_id}").split("\n").length, children.length);
+  assert.equal(active(), parent.pane);
+  assert.equal(tmux("list-windows", "-t", parent.session, "-F", "#{window_id}"), parent.window);
 });
 
 tmuxTest("actual pane membership, dead panes, reused indices and restarted server", async t => {
@@ -138,9 +225,7 @@ tmuxTest("actual pane membership, dead panes, reused indices and restarted serve
 
 tmuxTest("no fallback to an unrelated pane, host routing or a missing path", t => {
   const { tmux, parent, root } = server(t);
-  const spec = { cwd: root, agentDir: root, id: "test", file: null, token: "test-token" };
-  process.argv[1] = join(root, "cli.js");
-  writeFileSync(process.argv[1], "");
+  const spec = fixture(root);
   assert.throws(() => launch({ ...parent, window: "@0" }, spec), /coordinator/);
   assert.throws(() => launch(parent, { ...spec, file: join(root, "missing") }));
   assert.throws(() => launch(parent, { ...spec, cwd: join(root, "missing") }));
@@ -157,6 +242,30 @@ tmuxTest("no fallback to an unrelated pane, host routing or a missing path", t =
   delete process.env.TMUX;
   assert.equal(here(), undefined);
   assert.throws(() => launch(parent, spec));
+});
+
+tmuxTest("never borrow unrelated, grouped or routed sessions for background work", t => {
+  const { tmux, parent, root } = server(t);
+  const spec = fixture(root);
+  tmux("new-session", "-ds", "_pi_threads", "sleep", "60");
+  assert.throws(() => launch(parent, spec), /not owned/);
+  tmux("kill-session", "-t", "_pi_threads");
+  tmux("set-option", "-g", "default-command", "custom");
+  tmux("set-option", "-t", parent.session, "default-command", "");
+  assert.throws(() => launch(parent, spec), /routing/);
+  tmux("set-option", "-g", "default-command", "");
+  const first = launch(parent, spec);
+  for (const [option, value] of [["@ros_container", "ubuntu-ros"], ["default-command", "custom-launcher"]]) {
+    tmux("set-option", "-t", first.session, option, value);
+    assert.throws(() => launch(parent, spec), /routing/);
+    tmux("set-option", "-ut", first.session, option);
+  }
+  tmux("set-environment", "-t", first.session, "PI_SUBAGENT", "1");
+  assert.throws(() => launch(parent, spec), /custom environment/);
+  tmux("set-environment", "-ut", first.session, "PI_SUBAGENT");
+  tmux("new-session", "-ds", "project", "-t", first.session);
+  assert.throws(() => launch(parent, spec), /grouping/);
+  assert.equal(tmux("list-windows", "-t", first.session, "-F", "#{pane_id}"), first.pane);
 });
 
 test("birth is stable outside tmux; only confirmed death releases a PID", t => {

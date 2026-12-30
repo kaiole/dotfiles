@@ -23,6 +23,10 @@ window/split binds through [ros-tmux](../scripts/tmux-sessionizer/ros-tmux).
   `parent-search:relative/name` creates under the highlighted directory;
   creation mode keeps parents hidden by existing sessions, rejects traversal
   and symlink escapes. Popup dimensions shrink for phones.
+- [Pi threads](../pi/picosystem/threads/README.md) share the reserved
+  `_pi_threads` session on this server. The picker ignores it, even when its
+  path matches the project. Use `/threads pick`, `/threads open ID` or
+  **prefix y** for a waiting agent, then **prefix o** to switch back.
 - [Discovery and preset rules](../scripts/tmux-sessionizer/tmux-sessionizer.conf)
   are trusted Bash in `~/.config/tmux-sessionizer`. Roots only unless `:1`
   includes children. Deepest matching preset root wins. Presets run only

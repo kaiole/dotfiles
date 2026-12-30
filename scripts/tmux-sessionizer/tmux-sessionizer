@@ -81,10 +81,13 @@ preset_for_path() {
 snapshot_sessions() {
     SESSION_IDS=(); SESSION_PATHS=(); SESSION_NAMES=()
     local id path name
+    # The first Pi thread sets its session path to a real project directory.
+    # Don't offer that session or let it claim the project for path reuse.
     while IFS=$'\t' read -r id path name; do
         [[ -n "$id" ]] || continue
         SESSION_IDS+=("$id"); SESSION_PATHS+=("$path"); SESSION_NAMES+=("$name")
-    done < <(tmux list-sessions -F $'#{session_id}\t#{session_path}\t#{session_name}' 2>/dev/null)
+    done < <(tmux list-sessions -f '#{!=:#{session_name},_pi_threads}' \
+        -F $'#{session_id}\t#{session_path}\t#{session_name}' 2>/dev/null)
 }
 
 find_session_by_path() {
@@ -99,6 +102,8 @@ find_session_by_path() {
 
 name_exists() {
     local name
+    # Reserve it even when no threads are running, including prefixed names.
+    [[ "$1" != _pi_threads ]] || return 0
     for name in "${SESSION_NAMES[@]}"; do [[ "$name" != "$1" ]] || return 0; done
     return 1
 }

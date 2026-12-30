@@ -6,7 +6,7 @@ import type { Directive } from "./conversation.ts";
 import { admit, canClose, delivery, nextBatch, observe, pendingWork, probeParent, runningBatch, settle, stoppedEarly, unresolved } from "./mail.ts";
 import { claim, dispatch, location, ready, reconcile, recordPane, release, reserve, type Launch } from "./runtime.ts";
 import { check, ledgerBusy, paneOf, retryBusy, Store, verifyFile, type Assignment } from "./store.ts";
-import { alive, focus, here, launch, processIdentity, type Pane } from "./tmux.ts";
+import { canAutoClose, focus, here, launch, processIdentity, type Pane } from "./tmux.ts";
 import { actionKey, busy, checkAction, coordinator, draining, held, interrupt, parked, room, root, scope, touch, type Outcome } from "./work.ts";
 
 export const database = (dir: string) => join(dir, "threads.db");
@@ -441,7 +441,7 @@ export class Member {
         }
         return;
       }
-      if (this.closeJob && !this.editing && this.safe() && this.pane && alive(this.pane)) {
+      if (this.closeJob && !this.editing && this.safe() && this.pane && canAutoClose(this.pane)) {
         const close = this.write(db => {
           if (!canClose(db, db.job(this.closeJob!), this.token)) return false;
           db.run("UPDATE runtimes SET closing=1 WHERE thread=?", this.id);
