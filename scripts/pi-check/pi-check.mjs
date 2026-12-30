@@ -216,7 +216,7 @@ async function main() {
   }
   await check('hybrid tools and extensions', () => {
     for (const name of ['read', 'bash', 'edit', 'write', 'codemode', 'pdf_inspect', 'pdf_search', 'pdf_read', 'pdf_render', 'subagent', 'subagent_cancel', 'subagent_continue', 'subagent_wait',
-      'thread_create', 'thread_start', 'thread_status', 'thread_block', 'thread_send', 'thread_pause', 'thread_resume', 'thread_cancel', 'thread_complete', 'thread_handoff']) {
+      'thread_create', 'thread_start', 'thread_status', 'thread_block', 'thread_send', 'thread_pause', 'thread_resume', 'thread_cancel', 'thread_takeover', 'thread_complete', 'thread_handoff']) {
       assert.ok(host.tools.includes(name), `missing ${name}`);
     }
   });

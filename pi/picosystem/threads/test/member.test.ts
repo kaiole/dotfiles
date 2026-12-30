@@ -4,7 +4,7 @@ import type { ExtensionAPI, ExtensionContext, SessionEntry } from "@earendil-wor
 import { Member } from "../member.ts";
 import { release } from "../runtime.ts";
 import { ledgerBusy, retryBusy, Store } from "../store.ts";
-import { actionKey, control, pause, permit, post, start, wait, type Outcome } from "../work.ts";
+import { actionKey, control, pause, permit, post, start, takeOver, wait, type Outcome } from "../work.ts";
 import { fixture } from "./fixture.ts";
 
 const directive = { text: "directive", source: "interactive input" };
@@ -68,7 +68,7 @@ function setup(t: TestContext, child = false) {
   return { ...f, job, member, tick, ui, sent, activity, branch, afterTools, boundary, projection };
 }
 
-test("footer separates child slots from pending mail", t => {
+test("footer separates child states from unread mail", t => {
   const { ui, tick, run, done, child, parent } = setup(t);
   ui.pending = true;
   tick();
@@ -76,10 +76,10 @@ test("footer separates child slots from pending mail", t => {
   const first = run();
   child(parent, "second");
   tick();
-  assert.equal(ui.status, " 1/2");
+  assert.equal(ui.status, " 1 running · 1 queued");
   done(first);
   tick();
-  assert.equal(ui.status, " 0/1 · 1 pending");
+  assert.equal(ui.status, " 1 queued · 1 unread");
 });
 
 test("busy dispatch obeys checkout exclusion, capacity, holds, input and admission", t => {
@@ -331,6 +331,8 @@ test("a busy coordinator reads reports between tools and drains late batches bef
   assert.ok(db.pending(parent.id).every(m => !m.receipt));
   branch.push({ ...first.entries[1], id: "first" });
   assert.match(await instructions(), /Do not announce completion/);
+  tick();
+  assert.equal(ui.status, " 1 unread");
   const late = await boundary();
   assert.equal(late.continue, true);
   assert.deepEqual(late.entries[0].details.ids, [report.id]);
@@ -338,6 +340,9 @@ test("a busy coordinator reads reports between tools and drains late batches bef
   branch.push({ ...late.entries[0], id: "late" });
   member.begin();
   assert.doesNotMatch(await instructions(), /Do not announce completion/);
+  tick();
+  assert.equal(ui.status, undefined);
+  assert.equal(db.pending(parent.id).length, 5); // received, but not yet processed
   assert.equal(await afterTools(), undefined);
   assert.equal(db.pending(parent.id).at(-1)?.receipt, "late");
   assert.equal(await boundary(), undefined);
@@ -464,6 +469,44 @@ test("a trust timeout during another turn is announced when idle and not on ever
   assert.deepEqual(activity, [{ quiet: true, fault: false }, { alert: "attention" }]);
 });
 
+test("interrupted siblings get one reminder, then explicit takeover resolves the tree", async t => {
+  const { db, parent, run, member, tick, ui, activity, receive, boundary, branch, projection } = setup(t);
+  const lost = [];
+  for (const key of ["follow-up A", "follow-up B"]) {
+    const child = run(parent, key);
+    lost.push(child.id);
+    release(db, db.runtime(child.thread)!, "database unavailable");
+  }
+  branch.push(receive(parent));
+  member.begin();
+  tick();
+  assert.equal(ui.status, " 2 interrupted");
+  const reminder = await boundary();
+  assert.equal(reminder.continue, true);
+  const entry = reminder.entries[0];
+  assert.equal(entry.customType, "thread-unresolved");
+  for (const id of lost) assert.ok(entry.content.includes(id));
+  branch.push({ ...entry, id: "reminder" });
+  member.begin();
+  assert.match((await projection()).messages[0].sections.threads, /thread_takeover/);
+  assert.equal(await boundary(), undefined);
+  member.settled(false);
+  tick();
+  assert.equal(db.job(parent.id).wait, "children");
+  assert.deepEqual(activity, [{ quiet: true, fault: false }, { alert: "error" }]);
+  member.begin();
+  for (const id of lost) {
+    member.action((db, live) => takeOver(db, live, id, "Inspected and verified the checkout"));
+    assert.equal(db.job(id).state, "cancelled");
+  }
+  assert.equal(await boundary(), undefined);
+  member.settled(false);
+  tick();
+  assert.equal(ui.status, undefined);
+  assert.equal(db.job(parent.id).state, "completed");
+  assert.deepEqual(activity.at(-1), { quiet: false, fault: false });
+});
+
 test("an unresolved child alert survives a quiet turn for a sibling report", async t => {
   const { db, parent, run, done, member, tick, activity, receive, boundary, branch } = setup(t);
   const lost = run();
@@ -471,7 +514,13 @@ test("an unresolved child alert survives a quiet turn for a sibling report", asy
   const settleReport = async () => {
     branch.push(receive(parent, 0, branch));
     member.begin();
-    await boundary();
+    const reminder = await boundary();
+    if (reminder) {
+      assert.equal(reminder.continue, true);
+      branch.push({ ...reminder.entries[0], id: "reminder" });
+      member.begin();
+      assert.equal(await boundary(), undefined);
+    }
     member.settled(false);
     tick();
     tick();

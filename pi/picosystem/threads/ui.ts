@@ -3,7 +3,7 @@ import type { Member } from "./member.ts";
 import { observe } from "./mail.ts";
 import { reconcile } from "./runtime.ts";
 import { check, paneOf, type Assignment, type Store } from "./store.ts";
-import { active, control, coordinator, draining, resumeSnapshot, root, scope, type Control } from "./work.ts";
+import { active, automatic, control, coordinator, draining, resumeSnapshot, root, scope, type Control } from "./work.ts";
 
 function row(db: Store, job: Assignment) {
   const t = db.thread(job.thread)!;
@@ -21,7 +21,7 @@ export function describe(db: Store, job: Assignment, human: boolean) {
   const t = db.thread(job.thread)!;
   const children = db.all<Assignment>("SELECT * FROM assignments WHERE parent=? ORDER BY rowid DESC", job.id);
   return [row(db, job), `Session ${job.thread} · origin ${t.origin ?? "none"}`, human && (t.saved ? t.file : "Not yet persisted"),
-    human && scope(db, job), job.outcome, ...db.pending(job.id).map(m => `${m.kind} ${m.id} from ${m.sender}${m.receipt ? " (received)" : ""}: ${m.content}`),
+    human && scope(db, job), job.outcome, ...db.pending(job.id).map(m => `${m.kind} ${m.id} from ${m.sender} (${m.receipt ? "received" : automatic(m) ? "unread" : "passive"}): ${m.content}`),
     ...children.map(a => `${a.decision}: ${row(db, a)} · session ${a.thread}\n${a.outcome ?? a.brief}`),
   ].filter(Boolean).join("\n");
 }

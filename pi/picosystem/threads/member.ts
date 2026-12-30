@@ -1,13 +1,13 @@
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import type { AgentBeforeSettleEvent, ExtensionAPI, ExtensionContext, TurnEndEvent } from "@earendil-works/pi-coding-agent";
+import type { AgentBeforeSettleEvent, ExtensionAPI, ExtensionContext, SessionEntry, TurnEndEvent } from "@earendil-works/pi-coding-agent";
 import type { Directive } from "./conversation.ts";
 import { admit, canClose, delivery, nextBatch, observe, pendingWork, probeParent, runningBatch, settle, stoppedEarly, unresolved } from "./mail.ts";
 import { claim, dispatch, location, ready, reconcile, recordPane, release, reserve, type Launch } from "./runtime.ts";
 import { check, ledgerBusy, paneOf, retryBusy, Store, verifyFile, type Assignment } from "./store.ts";
 import { canAutoClose, focus, here, launch, processIdentity, type Pane } from "./tmux.ts";
-import { actionKey, busy, checkAction, coordinator, draining, held, interrupt, parked, room, root, scope, touch, type Outcome } from "./work.ts";
+import { actionKey, automatic, busy, checkAction, coordinator, draining, held, humanStop, interrupt, parked, room, root, scope, touch, type Outcome } from "./work.ts";
 
 export const database = (dir: string) => join(dir, "threads.db");
 const positive = (n: unknown, fallback: number) => typeof n === "number" && Number.isSafeInteger(n) && n > 0 ? n : fallback;
@@ -119,21 +119,27 @@ export class Member {
     // A control can win after enqueue but before Pi requests context.
     check(!this.version || (job && this.version === stamp(job)), "Assignment changed before request");
     if (!job) return;
-    const history = current.sessionManager.getBranch();
-    if (!job.admitted) {
-      if (job.state !== "running") return;
-      const parent = probeParent(db, job);
+    if (!job.admitted && job.state !== "running") return;
+    const branch = !job.admitted || db.pending(job.id).some(m => !m.receipt && automatic(m))
+      ? current.sessionManager.getBranch() : undefined;
+    if (branch) {
+      // Record delivery before a potentially long request. Don't leave a
+      // projected batch marked unread until the next tool.
+      const parent = job.admitted ? null : probeParent(db, job);
       this.write(db => {
         const live = db.job(job.id);
         this.validate(live, this.version);
-        admit(db, live, history, parent);
+        if (!live.admitted) admit(db, live, branch, parent);
+        observe(db, live, branch);
       });
+      this.validate(db.job(job.id), this.version);
     }
-    const pending = pendingWork(db, job, history);
+    const pending = pendingWork(db, job, branch);
+    const interrupted = db.children(job.id).filter(c => c.state === "interrupted");
     return scope(db, job) + (pending
       ? "\nChildren or mail still pending. Do not announce completion. Answer blockers and resolve unpaused tentative plans. " +
         "End your turn to wait; don't poll."
-      : "");
+      : "") + (interrupted.length ? "\n" + recoveryNotice(db, interrupted) : "");
   }
 
   current() { return this.db.current(this.id); }
@@ -287,10 +293,11 @@ export class Member {
       }
       return { entries: [...event.entries, { type: "custom_message" as const, ...batch }], continue: true };
     }
-    if (!afterTools) return this.beforeSettle(snapshot.job, event, ctx);
+    if (!afterTools) return this.beforeSettle(snapshot.job, event, ctx, branch);
   }
 
-  private beforeSettle(job: Assignment, event: AgentBeforeSettleEvent, ctx: ExtensionContext) {
+  private beforeSettle(job: Assignment, event: AgentBeforeSettleEvent, ctx: ExtensionContext,
+    branch: SessionEntry[]) {
     const refresh = this.handoff;
     if (refresh && !this.workers && !held(this.db, job) && !draining(this.db, job) &&
         !event.continue && !this.dialog && !ctx.ui.getEditorText() &&
@@ -314,6 +321,23 @@ export class Member {
       // finish. Leave the assignment recoverable if we cannot make the cut.
       this.pi.events.emit("threads:activity", { quiet: false, fault: true });
       return;
+    }
+    // A coordinator may have fixed the work itself but left the interrupted
+    // assignments open. Give it one explicit chance to reconcile each incident.
+    // Never loop, replay edits, resume a child or infer acceptance from prose.
+    const children = this.db.children(job.id);
+    if (children.every(c => c.state === "interrupted") && children.some(c => !humanStop(this.db, c)) && !event.continue &&
+        !job.wait && !held(this.db, job) && !draining(this.db, job) && this.readyForMail() &&
+        !delivery(this.db, job)) {
+      const incident = children.map(stamp).sort().join(",");
+      if (!branch.some(e => e.type === "custom_message" && e.customType === "thread-unresolved" &&
+          e.details === incident)) {
+        return {
+          entries: [...event.entries, { type: "custom_message" as const, customType: "thread-unresolved",
+            details: incident, display: true, content: recoveryNotice(this.db, children) }],
+          continue: true,
+        };
+      }
     }
     const waiting = pendingWork(this.db, job) || parked(this.db, job) || job.wait === "parent";
     const fault = !!stoppedEarly(this.db, job) || (!waiting && !!job.parent && (!this.stage || !!this.stage.failed));
@@ -503,26 +527,28 @@ export class Member {
     let text: string | undefined;
     if (job) {
       const children = this.db.children(job.id);
-      const active = children.filter(child => child.slot).length;
       const inbox = this.db.pending(job.id);
-      const pending = inbox.length;
+      const unread = inbox.filter(m => !m.receipt && automatic(m)).length;
+      const interrupted = children.filter(child => child.state === "interrupted");
       // Notifi drops alerts during a run. Wait until the coordinator has
       // had a chance to resolve the report before flagging a stranded child.
       if (job.state === "waiting" && this.ctx.isIdle() && !this.workers && !this.compacting && !this.dialog &&
           (held(this.db, job) || !delivery(this.db, job, inbox))) {
         const problem = children.find(child => {
           const runtime = this.db.runtime(child.thread);
-          return runtime?.stalled || child.state === "interrupted" || (!runtime && child.state === "waiting");
+          return runtime?.stalled || (!runtime && child.state === "waiting");
         });
-        if (problem?.state === "interrupted") this.warn(`${problem.id} interrupted; inspect /threads show ${problem.id}`, "error", problem.id);
-        else if (problem) {
+        if (interrupted.length) {
+          const ids = interrupted.map(child => child.id).join(", ");
+          this.warn(`Coordination incomplete: ${ids} interrupted; inspect /threads pick`, "error", ids);
+        } else if (problem) {
           const why = problem.state === "waiting" ? "offline" : "starting; check project trust";
           this.warn(`${problem.id} ${why} with /threads open ${problem.id}`, "attention", problem.id);
         } else if (this.warning?.child) this.warning = undefined;
       }
       const state = job.state === "interrupted" ? "interrupted" : held(this.db, job) ? "paused" :
         draining(this.db, job) ? "starts paused" : job.wait === "children" ? undefined : job.wait;
-      const parts = [children.length && `${active}/${children.length}`, pending && `${pending} pending`, state].filter(Boolean);
+      const parts = [...childCounts(this.db, children), unread && `${unread} unread`, state].filter(Boolean);
       if (parts.length) text = ` ${parts.join(" · ")}`;
     }
     if (this.status !== text) this.ctx.ui.setStatus("threads", this.status = text);
@@ -552,6 +578,25 @@ export class Member {
       }
     } finally { this.db.close(); }
   }
+}
+
+function recoveryNotice(db: Store, children: Assignment[]) {
+  const ids = children.map(c => c.id + (humanStop(db, c) ? " (human review required)" : ""));
+  return `Coordination incomplete: interrupted assignments ${ids.join(", ")}. ` +
+    "Inspect partial work before continuing. For technical interruptions you are covering yourself, use thread_takeover after inspection. " +
+    "Otherwise explain the blocker and wait for human recovery. Never replay edits or bypass a user stop. This is not approval.";
+}
+
+function childCounts(db: Store, children: Assignment[]) {
+  const counts = new Map<string, number>();
+  for (const child of children) {
+    const state = child.state === "interrupted" ? "interrupted" :
+      child.wait === "user" || child.wait === "parent" ? "blocked" :
+      child.state === "running" ? "running" : held(db, child) || child.wait === "paused" ? "paused" :
+      child.state === "queued" && child.attempt ? "starting" : child.state;
+    counts.set(state, (counts.get(state) ?? 0) + 1);
+  }
+  return [...counts].map(([state, n]) => `${n} ${state}`);
 }
 
 function stamp(job: Assignment) { return `${job.id}:${job.revision}`; }

@@ -29,11 +29,13 @@ the path, branch and session name. For active
 [subagents](../../picosystem/delegate/README.md), `󱚝 2` means two running;
 `+3 queued` means three more waiting.
 
-For [interactive threads](../../picosystem/threads/README.md), `󱚝 2 |  1/3 · 1 pending`
-means two subagents running, one of three unfinished direct children holding
-a slot, and one message awaiting processing. The spinner covers local work.
-The thread section disappears when there’s no count, mail, pause, blocker or
-interruption to show. Use `/threads` for the whole tree, including offline work.
+For [interactive threads](../../picosystem/threads/README.md),
+` 1 running · 2 queued · 1 unread` counts unfinished direct children by
+state and messages still to deliver. A received report awaiting settlement
+isn't unread. Passive progress and intervention notices don't count. Look
+for `blocked` or `interrupted` if work stops. The section disappears when
+there’s nothing outstanding. The spinner covers local work. Use `/threads`
+for the whole tree, including offline work.
 
 The second row shows context and Codex usage opposite the [Git diff](../../picosystem/footer/diff.ts).
 The diff counts tracked changes against HEAD across the repo (staged and

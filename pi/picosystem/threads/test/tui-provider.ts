@@ -113,6 +113,18 @@ function respond(messages: Message[]): ToolCall | string {
 	if (users.includes("TRUNCATE_ROOT")) {
 		if (!result) return call("thread_create", { key: "short", name: "short", cwd: ".", brief: "TRUNCATE_CHILD" });
 		assert(!users.includes("Staged only"), "Truncated report was published");
+		if (users.includes("TAKE_OVER") && users.includes("Coordination incomplete:")) {
+			assert(!result.isError, text(result));
+			if (result.toolName === "thread_create") return call("read", { path: "inspection.txt" });
+			if (result.toolName === "read") {
+				const id = users.match(/assignment ([\w-]+), report /)?.[1];
+				assert(id && text(result).includes("verified"));
+				return call("thread_takeover", { id, evidence: "No work in flight. Checked inspection.txt." });
+			}
+			assert.equal(result.toolName, "thread_takeover");
+			assert.doesNotMatch(systemText, /Do not announce completion/);
+			return "Coordinator verified the result.";
+		}
 		return users.includes("Interrupted:") ? "Inspect the truncation." : "Waiting for final reply.";
 	}
 	if (users.includes("ONE_EDIT_CHILD")) {

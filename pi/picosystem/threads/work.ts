@@ -187,6 +187,32 @@ export function cancel(db: Store, job: Assignment, tree: boolean, issuer?: Assig
   return outcome;
 }
 
+// Older ledgers only recorded the reason for human stops. If an Escape
+// cannot be distinguished from an older failed settlement, err on the side
+// of waiting for human review.
+export function humanStop(db: Store, job: Assignment) {
+  return !!job.paused || !!job.subtree || draining(db, job) || !!db.thread(job.thread)!.diverged || !!job.localScope ||
+    job.outcome === "Stopped locally" || job.outcome === "Interrupted by request" || job.outcome === "Scope or approval changed";
+}
+
+// The coordinator takes responsibility for the remaining work, not credit
+// for a successful child run. Keep the original interruption and evidence
+// on the cancelled assignment. Never forward a grant or start another turn.
+export function takeOver(db: Store, parent: Assignment, id: string, evidence: string) {
+  const job = db.job(id);
+  check(coordinator(job) === parent.id && job.state === "interrupted", "Expected your direct interrupted child");
+  check(evidence.trim(), "Describe the partial work and what you checked");
+  const runtime = db.runtime(job.thread);
+  check(!job.slot && (!runtime || (runtime.pid && !runtime.busy && !runtime.closing)), "Wait for the child to stop");
+  check(!db.children(id).length, "Resolve the child's assignments first");
+  check(!humanStop(db, job) && !held(db, parent) && !db.thread(parent.thread)!.diverged,
+    "Human stop or scope change; inspect /threads before continuing");
+  const report = db.get<{ receipt: string | null }>(`SELECT receipt FROM messages
+    WHERE sender=? AND recipient=? AND kind='report' ORDER BY rowid DESC LIMIT 1`, id, parent.id);
+  check(report?.receipt, "Wait for the interruption report before taking over");
+  finish(db, job, "cancelled", `Taken over by ${parent.id} after interruption (${job.outcome}): ${evidence.trim()}`, false);
+}
+
 function invalidateDescendants(db: Store, id: string) {
   for (const child of db.all<Assignment>("SELECT * FROM assignments WHERE parent=?", id)) {
     if (active(child)) control(db, child, "revoke", true);
@@ -271,7 +297,8 @@ export function control(db: Store, job: Assignment, action: Control, tree: boole
       revoke(db, job);
       replan(db, job);
     } else if (job.state === "interrupted") {
-      db.run("UPDATE assignments SET revision=revision+1 WHERE id=?", job.id);
+      // A later human stop supersedes an earlier technical interruption.
+      db.run("UPDATE assignments SET paused=1,revision=revision+1 WHERE id=?", job.id);
     } else interrupt(db, job, "Scope or approval changed");
     return;
   }
@@ -290,7 +317,8 @@ export function control(db: Store, job: Assignment, action: Control, tree: boole
   }
   if (tree) for (const child of children) control(db, child, action, true);
   if (action === "interrupt") {
-    interrupt(db, job, "Interrupted by request");
+    if (job.state === "interrupted") db.run("UPDATE assignments SET paused=1,revision=revision+1 WHERE id=?", job.id);
+    else interrupt(db, job, "Interrupted by request");
   } else {
     check(!db.thread(job.thread)?.diverged, "Return to the coordinated branch before resuming");
     db.run(`UPDATE assignments SET paused=0${tree ? ",subtree=0" : ""} WHERE id=?`, job.id);

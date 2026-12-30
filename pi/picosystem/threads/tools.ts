@@ -7,7 +7,7 @@ import type { Member } from "./member.ts";
 import { location } from "./runtime.ts";
 import { check } from "./store.ts";
 import { pendingWork } from "./mail.ts";
-import { actionKey, busy, cancel, coordinator, create, draining, inform, parked, pause, pauseTicket, permit, post, resumePause, scope, start, touch, wait } from "./work.ts";
+import { actionKey, busy, cancel, coordinator, create, draining, inform, parked, pause, pauseTicket, permit, post, resumePause, scope, start, takeOver, touch, wait } from "./work.ts";
 import { describe } from "./ui.ts";
 
 const required = (description: string, maxLength = 4000) => Type.String({ description, minLength: 1, maxLength });
@@ -175,6 +175,15 @@ export function registerTools(pi: ExtensionAPI, member: (ctx: ExtensionContext) 
       if (!ok) return result("Not resumed. Leave paused until asked again.", {});
       const remaining = await m.decide((db, issuer) => resumePause(db, issuer, ticket));
       return result(`Lifted your pause on ${ticket.target}.` + (remaining ? " Other stops still apply." : " Inspect remaining work."), {});
+    },
+  });
+  pi.registerTool({
+    ...serial, name: "thread_takeover", label: "Take over interrupted work",
+    description: "After receiving your direct child's interruption report, inspect partial edits and running processes. Take responsibility for the remaining work yourself. Retires that assignment without resuming it, granting authority or claiming child success. Never bypass a user stop.",
+    parameters: Type.Object({ id, evidence: required("What you inspected, partial effects and what you will finish or verified yourself") }),
+    async execute(_id, p, _signal, _update, ctx) {
+      await member(ctx).decide((db, parent) => takeOver(db, parent, p.id, p.evidence));
+      return result(`Took over ${p.id}. Finish and verify the remaining work within your own scope.`, { id: p.id });
     },
   });
   pi.registerTool({

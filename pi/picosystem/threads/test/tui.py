@@ -208,6 +208,20 @@ class ThreadsTUI(unittest.TestCase):
         self.assertIn((child, "error"), self.shows())
         self.assertNotIn((parent, "finished"), self.shows())
 
+    def test_takeover(self):
+        (self.parent / "inspection.txt").write_text("verified\n")
+        parent, session = self.start_coordinator("TRUNCATE_ROOT TAKE_OVER")
+        self.wait("explicit recovery", lambda: (parent, "finished") in self.shows()
+                  and "Coordinator verified the result." in self.screen(parent))
+        events = self.events.read_text()
+        self.assertEqual(events.count(" call thread_takeover"), 1, events)
+        self.assertEqual(events.count(" call thread_complete"), 1, events)
+        self.assertEqual(self.shows().count((parent, "finished")), 1)
+        transcript, = (self.agent / "sessions").rglob(f"*_{session}.jsonl")
+        entries = [json.loads(line) for line in transcript.read_text().splitlines()]
+        self.assertEqual(sum(e.get("customType") == "thread-unresolved" for e in entries), 1)
+        self.assertEqual(sum(e.get("customType") == "thread-mail" for e in entries), 1)
+
     def test_dead_child(self):
         parent, _ = self.start_coordinator("ONE_EDIT_PARENT dead child")
         child, = self.wait("permission window", lambda: self.panes() - {parent})
@@ -279,7 +293,7 @@ class ThreadsTUI(unittest.TestCase):
         label = uuid4().hex[:10]
         self.send(child, f"result={label}")
         self.wait("child report during tool", lambda: f"{child} settled" in self.events.read_text()
-                  and "6 pending" in self.screen(parent))  # intervention, four updates and report
+                  and "5 unread" in self.screen(parent))  # four updates and report; intervention is passive
         self.send(parent, "yes")
         self.wait("review before finish", lambda: f"Finished with {label}." in self.screen(parent)
                   and (parent, "finished") in self.shows()

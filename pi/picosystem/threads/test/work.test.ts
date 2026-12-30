@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { canClose, nextBatch, pendingWork, settle } from "../mail.ts";
-import { busy, cancel, checkAction, control, finish, held, interrupt, pause, permit, post, scope, start, touch, wait } from "../work.ts";
+import { busy, cancel, checkAction, control, finish, held, interrupt, pause, permit, post, scope, start, takeOver, touch, wait } from "../work.ts";
 import { fixture } from "./fixture.ts";
 
 test("nested delegation at capacity 1: questions and reports release and reacquire a slot", t => {
@@ -105,6 +105,52 @@ test("human cancellation wakes the parent; admitted work still warns about in-fl
   assert.equal(batch.details.ids.length, 2);
   assert.match(batch.content, /cancelled: Never started/);
   assert.match(batch.content, /cancelled: Abandoned; check for in-flight changes/);
+});
+
+test("takeover requires a stopped direct child and a received report, and records evidence without granting authority", t => {
+  const { db, parent, coordinator, run, child, receive } = fixture(t);
+  const job = run();
+  const evidence = "Reviewed the diff, found no running processes, finished offline checks";
+  const retire = (owner = parent, note = evidence) => db.write(() => takeOver(db, owner, job.id, note));
+  assert.throws(() => retire(), /direct interrupted/);
+  permit(db, job, "exact", "from human", true);
+  interrupt(db, job, "ledger failure");
+  assert.throws(() => retire(), /stop/);
+  db.run("UPDATE runtimes SET busy=0 WHERE thread=?", job.thread);
+  db.run("UPDATE assignments SET slot=0 WHERE id=?", job.id);
+  assert.throws(() => retire(coordinator()), /direct interrupted/);
+  assert.throws(() => retire(parent, "  "), /Describe/);
+  assert.throws(() => retire(), /report/);
+  receive(parent);
+  const grandchild = child(job, "leaf", { planned: true });
+  assert.throws(() => retire(), /assignments first/);
+  cancel(db, grandchild, false, job);
+  control(db, db.job(job.id), "pause", true);
+  assert.throws(() => retire(), /Human stop/);
+  db.run("UPDATE assignments SET subtree=0 WHERE id=?", job.id);
+  retire();
+  assert.throws(() => retire(), /direct interrupted/);
+  assert.equal(db.current(job.thread), undefined);
+  assert.equal(db.job(job.id).state, "cancelled");
+  assert.ok(db.job(job.id).outcome!.includes(evidence));
+  assert.match(db.job(job.id).outcome!, /ledger failure/);
+  assert.match(checkAction(db, parent, "exact")!, /one-use/);
+  assert.equal(db.pending(parent.id).length, 1);
+  assert.equal(pendingWork(db, parent), false);
+});
+
+test("takeover never overrides a local stop, explicit interruption or later revocation", t => {
+  const { db, parent, run, receive } = fixture(t);
+  for (const action of ["escape", "interrupt", "revoke", "scope"] as const) {
+    const job = run(parent, action, { parallel: true });
+    db.run("UPDATE runtimes SET busy=0 WHERE thread=?", job.thread);
+    interrupt(db, job, action === "escape" ? "Stopped locally" : "lost");
+    receive(parent);
+    if (action !== "escape") control(db, db.job(job.id), action, true, "new scope");
+    assert.throws(() => takeOver(db, parent, job.id, "checked"), /Human stop/);
+    assert.equal(db.job(job.id).state, "interrupted");
+    wait(db, parent, "children");
+  }
 });
 
 test("a tentative plan alone cannot wake the coordinator", t => {

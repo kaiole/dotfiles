@@ -56,6 +56,11 @@ name or window index. Use `.` for the active assignment in this Pi. Or run
 **`/threads pick`** and select an assignment, then an action. Escape goes
 back from the actions to the list. The same checks and confirmations apply.
 
+The [footer](../../docs/features/terminal.md) counts unfinished direct children
+by state, not by occupied slots. `unread` counts automatic mail without a
+receipt, not passive updates or reports already in the active conversation.
+`/threads show ID` keeps received reports visible until settlement.
+
 | Command | Effect |
 | --- | --- |
 | `/threads show ID` | Inspect the brief, directive, state, pending mail, child decisions and transcript path. |
@@ -140,6 +145,12 @@ each request, including after refresh or restart.
   sending a report back to the caller. Human cancellations still notify the
   coordinator. Check for in-flight changes after cancelling started work
   or an interrupted launch whose admission is uncertain.
+- `thread_takeover` lets a coordinator retire an interrupted direct assignment
+  it will finish itself. First read the interruption report, wait for the child
+  to stop, check processes and partial edits, and resolve any descendants.
+  Record the evidence and remaining work. The assignment is **cancelled** with
+  the reason and evidence, not reported as successful. No approval transfers.
+  Human stops, scope changes, divergent branches and pauses need human review.
 - `thread_handoff` replaces model context at a safe boundary with a curated
   summary and next step. The session ID, prior history, constraints and
   unresolved inbox survive. A blocked refresh (for example, an unsent
@@ -177,6 +188,9 @@ A window closing is **not** a completion signal.
   one with `thread_start` or cancel. No daemon starts Pi.
 - If a child goes offline while waiting, reopen it to consume replies.
   A stalled launch or unresolved interruption alerts the idle coordinator.
+  When only technically interrupted work remains, Pi can ask once more at
+  the end of the run to resolve it explicitly. A final reply alone doesn't
+  resolve a child. The tree stays open until the work is accounted for.
 - For `interrupted`, inspect the transcript, actual files and child decisions
   before resuming. Check a stalled startup for a trust prompt. If there is no
   verified transcript, inspect the pane and any edits; cancel and prepare
