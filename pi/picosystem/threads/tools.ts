@@ -22,7 +22,7 @@ function result<T>(text: string, details: T, terminate = false) {
   return { content: [{ type: "text" as const, text: content + (truncated ? "\n[Truncated; inspect /threads for details]" : "") }], details, terminate };
 }
 
-export function registerTools(pi: ExtensionAPI, member: (ctx: ExtensionContext) => Member, conversation: Conversation) {
+export function registerTools(pi: ExtensionAPI, member: (ctx: ExtensionContext) => Promise<Member>, conversation: Conversation) {
   function directive(m: Member, review?: Review) {
     if (!m.current() && !m.assigned) return conversation.directive(m.ctx.sessionManager, m.db.thread(m.id)!.anchor, review);
   }
@@ -48,7 +48,7 @@ export function registerTools(pi: ExtensionAPI, member: (ctx: ExtensionContext) 
       priority: Type.Optional(Type.Integer({ minimum: -100, maximum: 100, description: "Higher ready work first; default 0" })),
     }),
     async execute(_id, p, _signal, _update, ctx) {
-      const m = member(ctx);
+      const m = await member(ctx);
       check(m.pane, "Start the coordinator in tmux");
       const dest = location(resolve(ctx.cwd, p.cwd));
       const job = await m.decide((db, parent) => create(db, parent, { ...p, ...dest }), directive(m, p.review));
@@ -63,7 +63,8 @@ export function registerTools(pi: ExtensionAPI, member: (ctx: ExtensionContext) 
     description: "Supply a current complete brief for your planned assignment and queue it for dispatch.",
     parameters: Type.Object({ id, brief: required("Current self-contained assignment", 16000) }),
     async execute(_id, p, _signal, _update, ctx) {
-      await member(ctx).decide((db, parent) => start(db, parent, p.id, p.brief));
+      const m = await member(ctx);
+      await m.decide((db, parent) => start(db, parent, p.id, p.brief));
       return result(`Queued ${p.id}`, {});
     },
   });
@@ -72,7 +73,7 @@ export function registerTools(pi: ExtensionAPI, member: (ctx: ExtensionContext) 
     description: "Inspect this assignment, authority, inbox and child decisions (50 KB/2000 lines). Before first delegation or handoff, review earlier directions for the assignment. Do not poll.",
     parameters: Type.Object({ offset: Type.Optional(Type.Integer({ minimum: 0, description: "Next conversation review offset if provided" })) }),
     async execute(_id, p, _signal, _update, ctx) {
-      const m = member(ctx);
+      const m = await member(ctx);
       const job = m.current();
       if (!job) return result(conversation.preview(ctx.sessionManager, m.db.thread(m.id)!.anchor, p.offset), {});
       if (!job.admitted) return result("No admitted assignment.", {});
@@ -84,7 +85,8 @@ export function registerTools(pi: ExtensionAPI, member: (ctx: ExtensionContext) 
     description: "Send to a direct parent or child assignment. You must include replyTo to answer a blocker. Use progress:true for routine updates (passive). Send decisions or material changes promptly without copying private conversation. Never grants permission.",
     parameters: Type.Object({ id, text: required("Message"), replyTo: Type.Optional(required("Question ID")), progress: Type.Optional(Type.Boolean()) }),
     async execute(_id, p, _signal, _update, ctx) {
-      const sent = await member(ctx).decide((db, from) => {
+      const m = await member(ctx);
+      const sent = await m.decide((db, from) => {
         const to = db.job(p.id);
         check((coordinator(from) === to.id || coordinator(to) === from.id) && db.current(to.thread)?.id === to.id,
           "Not your active parent or child");
@@ -101,7 +103,7 @@ export function registerTools(pi: ExtensionAPI, member: (ctx: ExtensionContext) 
     parameters: Type.Object({ on: StringEnum(["user", "parent"] as const), question: required("What is blocked and why?", 1500),
       approval: Type.Optional(Type.Object({ tool: required("Action tool e.g. bash", 128), args: required("Exact JSON arguments", 8000) })) }),
     async execute(_id, p, signal, _update, ctx) {
-      const m = member(ctx);
+      const m = await member(ctx);
       if (p.on === "parent") {
         check(!p.approval, "Only the user can approve");
         const question = await m.decide((db, job) => {
@@ -135,7 +137,7 @@ export function registerTools(pi: ExtensionAPI, member: (ctx: ExtensionContext) 
     parameters: Type.Object({ summary: required("Result"), changes: required("Files and other changes"), verification: required("Checks and results"),
       issues: required("Unresolved issues, or none"), failed: Type.Optional(Type.Boolean({ description: "Report failure rather than success" })) }),
     async execute(_id, p, _signal, _update, ctx) {
-      const m = member(ctx);
+      const m = await member(ctx);
       await m.decide((db, job) => {
         check(!parked(db, job), "Your coordination is paused; leave the assignment open until resumed");
         check(job.parent && !pendingWork(db, job) && !m.workers && !ctx.hasPendingMessages() && !job.wait,
@@ -150,7 +152,8 @@ export function registerTools(pi: ExtensionAPI, member: (ctx: ExtensionContext) 
     description: "Stop new starts throughout your subtree (or one direct child's subtree) until resumed. Let admitted assignments finish. Your own pause parks ordinary reports; answer outstanding blockers and end your turn. Use when the user wants no further starts.",
     parameters: Type.Object({ id: Type.Optional(id) }),
     async execute(_id, p, _signal, _update, ctx) {
-      const target = await member(ctx).decide((db, issuer) => pause(db, issuer, p.id));
+      const m = await member(ctx);
+      const target = await m.decide((db, issuer) => pause(db, issuer, p.id));
       return result(`New starts paused under ${target}. In-flight work may finish. Wait for the user to request resumption.`, { target });
     },
   });
@@ -159,7 +162,7 @@ export function registerTools(pi: ExtensionAPI, member: (ctx: ExtensionContext) 
     description: "Only when the user asks: confirm lifting your thread_pause here (or on a direct child). Never clears other holds, /threads pauses or interruptions. Inspect thread_status first.",
     parameters: Type.Object({ id: Type.Optional(id) }),
     async execute(_id, p, signal, _update, ctx) {
-      const m = member(ctx);
+      const m = await member(ctx);
       const ticket = await m.decide((db, issuer) => {
         const current = pauseTicket(db, issuer, p.id);
         wait(db, issuer, "user");
@@ -182,7 +185,8 @@ export function registerTools(pi: ExtensionAPI, member: (ctx: ExtensionContext) 
     description: "After receiving your direct child's interruption report, inspect partial edits and running processes. Take responsibility for the remaining work yourself. Retires that assignment without resuming it, granting authority or claiming child success. Never bypass a user stop.",
     parameters: Type.Object({ id, evidence: required("What you inspected, partial effects and what you will finish or verified yourself") }),
     async execute(_id, p, _signal, _update, ctx) {
-      await member(ctx).decide((db, parent) => takeOver(db, parent, p.id, p.evidence));
+      const m = await member(ctx);
+      await m.decide((db, parent) => takeOver(db, parent, p.id, p.evidence));
       return result(`Took over ${p.id}. Finish and verify the remaining work within your own scope.`, { id: p.id });
     },
   });
@@ -191,7 +195,8 @@ export function registerTools(pi: ExtensionAPI, member: (ctx: ExtensionContext) 
     description: "Cancel your direct child assignment without deleting the conversation. If it started, check for in-flight changes.",
     parameters: Type.Object({ id, subtree: Type.Optional(Type.Boolean()) }),
     async execute(_id, p, _signal, _update, ctx) {
-      const outcome = await member(ctx).decide((db, parent) => cancel(db, db.job(p.id), !!p.subtree, parent));
+      const m = await member(ctx);
+      const outcome = await m.decide((db, parent) => cancel(db, db.job(p.id), !!p.subtree, parent));
       return result(`Cancelled ${p.id}: ${outcome}`, {});
     },
   });
@@ -200,7 +205,7 @@ export function registerTools(pi: ExtensionAPI, member: (ctx: ExtensionContext) 
     description: "As the last call, deliberately replace conversation context with a curated summary and continue this same saved thread. Preserve decisions, constraints, paths, verification and unresolved reports. History remains on disk.",
     parameters: Type.Object({ review, summary: required("Self-contained handoff", 24000), next: required("Next step") }),
     async execute(_id, p, _signal, _update, ctx) {
-      const m = member(ctx);
+      const m = await member(ctx);
       await m.decide((db, job) => {
         check(!draining(db, job), "Starts paused; defer handoff until resumed");
         check(!m.workers && !ctx.hasPendingMessages(), "Resolve pending input and local workers first");

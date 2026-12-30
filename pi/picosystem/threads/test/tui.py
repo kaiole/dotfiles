@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import shutil
 import signal
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -271,6 +272,31 @@ class ThreadsTUI(unittest.TestCase):
         self.send(parent, "NEW_ASSIGNMENT")
         self.wait("separate assignment", lambda: "Fresh scope verified." in self.screen(parent))
         self.assertEqual(self.events.read_text().count(" call thread_complete"), 2)
+
+    def test_contended_settlement(self):
+        changes = self.parent / "changes.txt"
+        changes.write_text("END\n")
+        parent, _ = self.start_coordinator("LEDGER_ROOT")
+        child, = self.wait("editor", lambda: self.panes() - {parent})
+        self.wait("staged report", lambda: f"{child} staged-edit" in self.events.read_text())
+        # Hold a real writer in a separate process past the original timeout,
+        # after the external edit and through the model's final response.
+        db = sqlite3.connect(self.agent / "threads.db")
+        self.addCleanup(db.close)
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            (self.root / "allow-answer").touch()
+            self.wait("final reply", lambda: f"{child} reply Edited once." in self.events.read_text())
+            time.sleep(1.1)
+            self.assertNotIn(f"{child} settled", self.events.read_text())
+        self.wait("review and cleanup", lambda: self.panes() == {parent} and (parent, "finished") in self.shows()
+                  and "Reviewed once." in self.screen(parent))
+        self.assertEqual(changes.read_text(), "once\nEND\n")
+        self.assertEqual(self.events.read_text().count(f"{child} call edit\n"), 1)
+        self.assertEqual(self.shows(), [(parent, "finished")])
+        self.assertEqual(db.execute("SELECT state FROM assignments").fetchall(), [("completed",)] * 2)
+        self.assertEqual(db.execute("SELECT kind, handled FROM messages ORDER BY rowid").fetchall(),
+                         [("brief", 1), ("report", 1)])
 
     def test_busy_dispatch(self):
         parent, _ = self.start_coordinator("DISPATCH_ROOT", threads={"capacity": 1}, wait_idle=False)

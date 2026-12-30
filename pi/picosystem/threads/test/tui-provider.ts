@@ -83,6 +83,20 @@ function respond(messages: Message[]): ToolCall | string {
 		assert(id);
 		return call("thread_handoff", { ...handoff, review: { include: [id] } });
 	}
+	if (users.includes("LEDGER_CHILD")) {
+		if (!result) return call("edit", { path: "changes.txt", edits: [{ oldText: "END", newText: "once\nEND" }] });
+		assert(!result.isError, text(result));
+		if (result.toolName === "edit") return call("thread_complete", {
+			summary: "Applied once.", changes: "changes.txt", verification: "Checked", issues: "None",
+		});
+		assert.equal(result.toolName, "thread_complete");
+		return "Edited once.";
+	}
+	if (users.includes("LEDGER_ROOT")) {
+		if (!result) return call("thread_create", { key: "editor", name: "editor", cwd: ".", brief: "LEDGER_CHILD" });
+		assert(!result.isError && !users.includes("Interrupted:"), users);
+		return users.includes("Applied once.") ? "Reviewed once." : "Waiting for edit.";
+	}
 	if (users.includes("DISPATCH_CHILD")) {
 		if (!result) return call("thread_complete", {
 			summary: "Dispatched.", changes: "None", verification: "Checked", issues: "None",
@@ -307,9 +321,10 @@ export default function (pi: ExtensionAPI) {
 						await delay(30);
 					}
 				}
-				if (messages.some(m => m.role === "user" && text(m) === "DISPATCH_ROOT") &&
+				const editing = messages.some(m => m.role === "user" && text(m).includes("LEDGER_CHILD"));
+				if ((editing || messages.some(m => m.role === "user" && text(m) === "DISPATCH_ROOT")) &&
 					messages.filter(m => m.role === "toolResult").length === 2) {
-					trace("busy-coordinator");
+					trace(editing ? "staged-edit" : "busy-coordinator");
 					while (!existsSync(join(root, "allow-answer"))) {
 						options?.signal?.throwIfAborted();
 						await delay(30);

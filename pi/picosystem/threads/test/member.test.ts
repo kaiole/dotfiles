@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 import type { ExtensionAPI, ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-agent";
+import { nextBatch } from "../mail.ts";
 import { Member } from "../member.ts";
 import { release } from "../runtime.ts";
 import { ledgerBusy, retryBusy, Store } from "../store.ts";
@@ -65,7 +66,7 @@ function setup(t: TestContext, child = false) {
   }
   const projection = (messages: unknown[] = [{ role: "system", sections: {} }]) =>
     hooks.get("context_with_system")!({ messages }, ctx);
-  return { ...f, job, member, tick, ui, sent, activity, branch, afterTools, boundary, projection };
+  return { ...f, job, member, tick, ui, sent, activity, branch, afterTools, boundary, projection, hooks, ctx };
 }
 
 test("footer separates child states from unread mail", t => {
@@ -156,6 +157,67 @@ test("cancellation fences both an issued turn and a queued one; the slot survive
   member.settled(true);
   assert.equal(db.job(job.id).slot, 0);
   assert.ok(reserve());
+});
+
+for (const hook of ["input", "agent_start"]) {
+  test(`cancellation during ${hook} registration never unbinds the pending request`, async t => {
+    const { db, member, job, projection, activity } = setup(t, true);
+    const pending = db.write(() => {
+      const turn = member.guard(() => hook === "input" ? member.human("prompt") : member.begin());
+      control(db, db.job(job.id), "cancel", false);
+      return turn;
+    });
+    await pending;
+    if (hook === "input") member.begin();
+    assert.equal(await projection(), undefined);
+    assert.equal(activity[0], "abort");
+    assert.throws(() => member.beforeTool("edit", {}), /No current/);
+    member.settled(true);
+    assert.equal(member.assigned, false);
+  });
+}
+
+test("a failed initial identity read cannot fall through to unassigned tools", async t => {
+  const { member, job, db, projection, activity } = setup(t, true);
+  const original = member.db.current.bind(member.db);
+  t.mock.method(member.db, "current", () => { throw Object.assign(new Error("busy"), { errcode: 5 }); }, { times: 1 });
+  const turn = member.guard(() => member.begin());
+  control(db, db.job(job.id), "cancel", false);
+  await turn;
+  assert.equal(original(job.thread), undefined);
+  assert.equal(await projection(), undefined);
+  assert.equal(activity[0], "abort");
+  assert.throws(() => member.beforeTool("edit", {}), /No current/);
+});
+
+test("tree navigation fences dispatch and admission before Pi can change the leaf", async t => {
+  const { db, parent, child, reserve, attach, hooks, ctx, member } = setup(t);
+  const signal = new AbortController().signal;
+  const job = child(parent, "at-trust");
+  const launch = reserve()!;
+  child(parent, "later");
+  await db.write(() => hooks.get("session_before_tree")!({ signal }, ctx));
+  assert.equal(db.thread(parent.thread)?.diverged, 1);
+  assert.equal(db.job(parent.id).state, "interrupted");
+  assert.equal(db.job(job.id).slot, 0);
+  attach(launch);
+  assert.equal(nextBatch(db, db.job(job.id), 0), undefined);
+  assert.equal(reserve(), undefined);
+  await hooks.get("session_tree")!({}, ctx);
+  assert.equal(db.thread(parent.thread)?.diverged, 1);
+  const failure = t.mock.method(member.db, "write", () => { throw new Error("disk unavailable"); });
+  assert.deepEqual(await hooks.get("session_before_tree")!({ signal }, ctx), { cancel: true });
+  failure.mock.restore();
+});
+
+test("recording a launched pane does not delay stop detection", t => {
+  const { db, member, parent, tick, ui, pane, activity } = setup(t);
+  member.begin();
+  ui.idle = false;
+  Object.assign(member, { launching: Promise.resolve(pane) });
+  control(db, db.job(parent.id), "interrupt", false);
+  tick();
+  assert.deepEqual(activity, ["abort"]);
 });
 
 test("a changed revision blocks late tools, even after retry, until the old turn drains", async t => {
@@ -619,6 +681,23 @@ test("a failed settlement write gets a conservative idle retry", async t => {
   tick();
   assert.equal(db.runtime(job.thread)?.busy, 0);
   assert.equal(db.job(job.id).state, "interrupted");
+});
+
+test("a transient read failure building a handoff does not discard the request", async t => {
+  const { member, boundary } = setup(t);
+  member.begin();
+  member.handoff = { summary: "keep", next: "continue" };
+  const pending = member.db.pending.bind(member.db);
+  let attempts = 0;
+  t.mock.method(member.db, "pending", (id: string) => {
+    if (++attempts === 2) throw Object.assign(new Error("busy reading unresolved inbox"), { errcode: 5 });
+    return pending(id);
+  });
+  const result = await boundary();
+  assert.ok(attempts > 2);
+  assert.equal(result.continue, true);
+  assert.equal(result.entries[0].summary, "keep");
+  assert.equal(member.handoff, undefined);
 });
 
 test("context refresh preserves prior proposals and unresolved reports but yields to pending input", async t => {

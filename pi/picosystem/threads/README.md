@@ -202,8 +202,11 @@ A window closing is **not** a completion signal.
   or queueing a turn. If Pi didn't accept the brief, resume returns the
   assignment to planning. On upgrade, uncertain legacy starts require
   inspection and a new brief.
-- After `/tree`, return to the coordinated branch and use `/threads resume .`
-  there. A fork doesn't inherit assignments or permission. Give it a new
+- `/tree` interrupts coordination **before** switching branches, even if a
+  later summary is cancelled. Return to the coordinated branch and use
+  `/threads resume .` there. If an idle session has no assignment, reload on
+  the original branch to recheck reuse. A fork doesn't inherit assignments
+  or permission. Give it a new
   directive. Reload reconnects threads but [cancels local headless workers](../../AGENTS.md).
 - [Reports and updates](mail.ts) arrive in batches of up to four between
   tools. Pi checks again before settling, so a report arriving during a reply

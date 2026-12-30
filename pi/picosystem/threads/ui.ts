@@ -65,12 +65,12 @@ async function pick(db: Store, ctx: ExtensionContext) {
 const actions: Control[] = ["pause", "resume", "interrupt", "cancel", "detach", "release", "scope", "revoke"];
 const help = "/threads pick · /threads [show|open|pause|resume|interrupt|cancel|detach|release|scope|revoke] <assignment-id|.> [tree]";
 
-export function registerCommand(pi: ExtensionAPI, member: (ctx: ExtensionContext) => Member) {
+export function registerCommand(pi: ExtensionAPI, member: (ctx: ExtensionContext) => Promise<Member>) {
   pi.registerCommand("threads", {
     description: `Interactive assignments and recovery: ${help}`,
     handler: async (args, ctx) => {
       try {
-        const m = member(ctx);
+        const m = await member(ctx);
         const db = m.db;
         reconcile(db);
         const command = args.trim() === "pick" ? await pick(db, ctx) : args.trim().split(/\s+/);

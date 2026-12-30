@@ -66,7 +66,7 @@ export class Member {
     if (!launchToken) reconcile(db, this.id);
     const session = { id: this.id, file, name: sm.getSessionName() ?? "Coordinator", ...location(ctx.cwd) };
     const branch = sm.getBranch();
-    db.write(() => {
+    const threadName = db.write(() => {
       claim(db, session, { token: this.token, pid: process.pid, birth, pane: this.pane }, !!launchToken);
       const job = db.current(this.id);
       if (job) observe(db, job, branch);
@@ -74,8 +74,9 @@ export class Member {
         const anchor = db.thread(this.id)?.anchor;
         if (anchor) db.run("UPDATE threads SET diverged=? WHERE id=?", Number(!branch.some(e => e.id === anchor)), this.id);
       }
+      return db.thread(this.id)!.name;
     });
-    if (launchToken && !sm.getSessionName()) pi.setSessionName(db.thread(this.id)!.name);
+    if (launchToken && !sm.getSessionName()) pi.setSessionName(threadName);
     // Install the more expensive boundary and projection hooks only for
     // participating sessions. Avoid persisting stale authorization in prompts.
     this.off = [
@@ -101,6 +102,33 @@ export class Member {
           current.abort();
           this.warn(`Cannot load thread scope: ${error}`);
         }
+      }),
+      // Navigation can take a long time or be cancelled after this hook
+      // (e.g. during summarization). Fence dispatch and reuse *before* Pi
+      // moves its leaf, not in a best-effort handler after the fact.
+      pi.on("session_before_tree", async ({ signal }) => {
+        this.clear();
+        try {
+          const interrupted = await retryBusy(() => this.write(db => {
+            const job = this.current();
+            db.run("UPDATE threads SET diverged=1 WHERE id=?", this.id);
+            if (job) interrupt(db, job, "Tree navigation; inspect the coordinated branch");
+            return !!job;
+          }), signal);
+          if (interrupted) this.warn("Tree navigation paused coordination. Return to the coordinated branch and use /threads resume .");
+        } catch (error) {
+          this.warn(`Cancelled tree navigation: ${error}`);
+          return { cancel: true };
+        }
+      }),
+      pi.on("session_tree", async (_event, current) => {
+        const branch = current.sessionManager.getBranch();
+        await retryBusy(() => this.write(db => {
+          if (this.current()) return; // active assignments require explicit recovery
+          const anchor = db.thread(this.id)?.anchor;
+          const missing = !!anchor && !branch.some(e => e.id === anchor);
+          db.run("UPDATE threads SET diverged=? WHERE id=?", Number(missing), this.id);
+        }));
       }),
       ctx.ui.onTerminalInput(data => {
         // Ignore focus reports and mouse navigation. Be conservative about
@@ -224,8 +252,27 @@ export class Member {
 
   clear() { this.stage = this.handoff = undefined; }
 
+  // Capture the binding before trying to acquire the writer. A cancelled
+  // assignment must never turn a delayed prompt into an ordinary Pi run.
+  private bindTurn() {
+    if (this.assigned) return;
+    try {
+      const expected = this.current();
+      if (expected) this.version = stamp(expected);
+    } catch (error) {
+      // Even the initial read can fail under an exclusive lock. There is
+      // no safe assignment to infer from a later generation in that case.
+      this.version = "unverified";
+      this.failure = `Cannot establish the turn's assignment: ${error}`;
+      throw error;
+    }
+  }
+
   human(kind: "prompt" | "queued" | "shell") {
-    if (kind === "prompt") this.submitting = true;
+    if (kind === "prompt") {
+      this.submitting = true;
+      this.bindTurn();
+    }
     if (kind === "shell") this.shellLeaf = this.ctx.sessionManager.getLeafId();
     this.clear();
     this.write(db => {
@@ -237,6 +284,7 @@ export class Member {
 
   begin() {
     check(!this.retryStop, "Previous settlement pending; wait for the ledger");
+    this.bindTurn();
     this.submitting = this.drain = false;
     this.success = false;
     this.warning = undefined;
@@ -244,9 +292,6 @@ export class Member {
     this.queued = 0;
     this.write(db => {
       const job = this.current();
-      // Retries are part of the original run. Never give an already-issued
-      // request a new assignment or scope after a control change.
-      if (job) this.version ??= stamp(job);
       if (job && (job.state === "waiting" || job.state === "running") && this.version === stamp(job)) busy(db, job);
       else db.run("UPDATE runtimes SET busy=1 WHERE thread=?", this.id);
     });
@@ -300,9 +345,9 @@ export class Member {
     if (refresh && !this.workers && !held(this.db, job) && !draining(this.db, job) &&
         !event.continue && !this.dialog && !ctx.ui.getEditorText() &&
         !event.entries.some(e => e.type === "compaction" || e.type === "context_edit")) {
-      this.handoff = undefined;
       const reports = unresolved(this.db, job);
       const summary = reports ? `${refresh.summary}\n\nUnresolved inbox at refresh:\n${reports}` : refresh.summary;
+      this.handoff = undefined;
       // Put proposed messages *after* the cut: they must still reach the model.
       return {
         entries: [
@@ -450,7 +495,7 @@ export class Member {
   }
 
   private tick() {
-    if (this.closed || this.settling || this.launching) return;
+    if (this.closed || this.settling) return;
     const { db, ctx } = this;
     try {
       const runtime = db.owner(this.id, this.token);
@@ -463,7 +508,7 @@ export class Member {
         return;
       }
       const job = this.current();
-      if (!job && runtime.auto && !runtime.busy && !this.assigned && !this.editing && this.safe() && this.pane &&
+      if (!job && runtime.auto && !runtime.busy && !this.assigned && !this.launching && !this.editing && this.safe() && this.pane &&
           canClose(db, this.id, this.token) && canAutoClose(this.pane)) {
         // Never operate on another process's pane. Recheck reuse, ownership
         // and intervention after tmux probes, then shut down our own Pi only.
@@ -502,7 +547,7 @@ export class Member {
       // not wait for the parent's model, tool, or foreground worker to finish.
       if (!idle && (!runtime.busy || ctx.isIdle() || this.queued || this.handoff || ctx.signal?.aborted ||
           this.version !== stamp(job) || job.state !== "running" || job.wait || !this.readyForLaunch())) return;
-      if (this.failure || !job.admitted || draining(db, job)) return;
+      if (this.launching || this.failure || !job.admitted || draining(db, job)) return;
       if (db.children(job.id).some(child => ready(db, child, this.limit))) {
         if (!this.pane) return this.warn("Reopen the coordinator in tmux to dispatch queued work", "attention");
         verifyFile(db.thread(this.id)!);

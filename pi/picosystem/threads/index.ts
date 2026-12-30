@@ -7,7 +7,6 @@ import { database, Member } from "./member.ts";
 import { check, retryBusy, Store } from "./store.ts";
 import { registerTools } from "./tools.ts";
 import { registerCommand } from "./ui.ts";
-import { interrupt } from "./work.ts";
 
 // Print mode has no shutdown hook or pre-command veto. Only terminate
 // the standalone Pi CLI, never a process embedding the SDK.
@@ -64,7 +63,8 @@ export default function threads(pi: ExtensionAPI) {
       }
       current = await retryBusy(() => new Member(pi, ctx, ledger, dir, token));
       current.workers = workers;
-      const job = current.current();
+      const attached = current;
+      const job = await retryBusy(() => attached.current());
       if (job?.state === "interrupted") current.warn(`${job.outcome}; inspect /threads show .`);
     } catch (error) {
       // A corrupt ledger must not take down an unrelated fresh Pi. Fail
@@ -103,14 +103,14 @@ export default function threads(pi: ExtensionAPI) {
   pi.on("input", async (event, ctx) => {
     await attach(ctx);
     if (disabled) return { action: "handled" };
+    const m = current;
+    if (event.source === "interactive" && m) await m.guard(() => m.human(event.streamingBehavior ? "queued" : "prompt"));
     // A queued steer/follow-up may be withdrawn without ever being sent.
     // Don't let it replace the initiating directive, even before registration.
     if (!event.streamingBehavior) {
-      conversation.input(ctx.mode === "tui" && event.source === "interactive" && !current?.current() && !inherited
+      conversation.input(ctx.mode === "tui" && event.source === "interactive" && !m?.assigned && !inherited
         ? event.text : undefined);
     }
-    const m = current;
-    if (event.source === "interactive" && m) await m.guard(() => m.human(event.streamingBehavior ? "queued" : "prompt"));
   });
   pi.on("before_agent_start", event => {
     conversation.start(event.messageType === "user" ? event.prompt : undefined,
@@ -149,26 +149,11 @@ export default function threads(pi: ExtensionAPI) {
   pi.on("session_before_compact", () => { if (current) current.compacting = true; });
   pi.on("session_compact", () => { if (current) current.compacting = false; });
   pi.on("session_compact_failed", () => { if (current) current.compacting = false; });
-  pi.on("session_info_changed", ({ name }) => {
-    if (current && name) current.write(db => { db.run("UPDATE threads SET name=? WHERE id=?", name, current!.id); });
+  pi.on("session_info_changed", async ({ name }) => {
+    const m = current;
+    if (m && name) await retryBusy(() => m.write(db => { db.run("UPDATE threads SET name=? WHERE id=?", name, m.id); }));
   });
-  pi.on("session_tree", (_event, ctx) => {
-    conversation.reset();
-    if (!current) return;
-    current.clear();
-    current.write(db => {
-      const job = current!.current();
-      if (!job) {
-        const anchor = db.thread(current!.id)?.anchor;
-        const missing = !!anchor && !ctx.sessionManager.getBranch().some(e => e.id === anchor);
-        db.run("UPDATE threads SET diverged=? WHERE id=?", Number(missing), current!.id);
-        return;
-      }
-      db.run("UPDATE threads SET diverged=1 WHERE id=?", job.thread);
-      interrupt(db, job, "Tree navigation; inspect the coordinated branch");
-    });
-    if (current.current()) current.warn("Branch changed. Return to the coordinated branch and use /threads resume .");
-  });
+  pi.on("session_tree", () => { conversation.reset(); });
   pi.on("tool_call", async (event, ctx) => {
     if (disabled) return { block: true, reason: "No session ownership", terminate: true };
     const m = current;
@@ -191,6 +176,8 @@ export default function threads(pi: ExtensionAPI) {
     off();
     return current?.shutdown();
   });
-  registerTools(pi, member, conversation);
-  registerCommand(pi, member);
+  // The first thread command/tool also claims an ordinary Pi session.
+  const acquire = (ctx: ExtensionContext) => retryBusy(() => member(ctx), ctx.signal);
+  registerTools(pi, acquire, conversation);
+  registerCommand(pi, acquire);
 }
