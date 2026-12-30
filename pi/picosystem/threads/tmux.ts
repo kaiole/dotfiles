@@ -147,7 +147,8 @@ export function launch(parent: Pane, { cwd, agentDir, id, file, token }: Launch)
 
   // Only -c expands formats. Even with direct argv tmux treats a trailing
   // semicolon as a command separator. Never put the token in pane_start_command.
-  const env = { PI_THREADS_TOKEN: token, PI_CODING_AGENT_DIR: agentDir,
+  // A stale global headless-worker flag would disable the launch handshake.
+  const env = { PI_THREADS_TOKEN: token, PI_CODING_AGENT_DIR: agentDir, PI_SUBAGENT: "0",
     ...(process.env.PI_OFFLINE === "1" ? { PI_OFFLINE: "1" } : {}) };
   const args = ["-dP", "-F", format, "-c", cwd.replaceAll("#", "##"),
     ...Object.entries(env).flatMap(([key, value]) => ["-e", `${key}=${value}`]),

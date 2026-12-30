@@ -78,7 +78,7 @@ tmuxTest("direct detached Node argv, launch-local environment, no project window
     writeFileSync(output + '.tmp', JSON.stringify({
       pane: here(), birth: processIdentity(process.pid), tty: process.stdin.isTTY && process.stdout.isTTY,
       argv: process.argv, cwd: process.cwd(), agentDir: process.env.PI_CODING_AGENT_DIR,
-      offline: process.env.PI_OFFLINE, project: process.env.PROJECT_ONLY, token, grandchild,
+      offline: process.env.PI_OFFLINE, project: process.env.PROJECT_ONLY, subagent: process.env.PI_SUBAGENT, token, grandchild,
     }));
     renameSync(output + '.tmp', output);
     setTimeout(() => {}, 60000);
@@ -88,6 +88,8 @@ tmuxTest("direct detached Node argv, launch-local environment, no project window
   const spec = { cwd, agentDir, id: "fresh-id", file: null, token: "first" };
   tmux("new-session", "-ds", "_pi_threads-similar", "sleep", "60");
   tmux("set-environment", "-t", parent.session, "PROJECT_ONLY", "private");
+  tmux("set-environment", "-g", "PI_SUBAGENT", "1");
+  tmux("set-environment", "-t", parent.session, "PI_SUBAGENT", "0");
   const fresh = launch(parent, spec);
   delete process.env.PI_OFFLINE;
   const resumed = launch(parent, { ...spec, file, token: "second" });
@@ -112,7 +114,7 @@ tmuxTest("direct detached Node argv, launch-local environment, no project window
     assert.deepEqual(JSON.parse(readFileSync(output, "utf8")), {
       pane: child, birth: processIdentity(pid), tty: true, argv: [process.execPath, cli, ...args],
       cwd, agentDir, ...(child === fresh ? { offline: "1" } : {}), token: child === fresh ? "first" : "second",
-      grandchild: "undefined",
+      subagent: "0", grandchild: "undefined",
     });
   }
   assert.doesNotMatch(tmux("show-environment", "-t", parent.session), /PI_THREADS_TOKEN|PI_CODING_AGENT_DIR|PI_OFFLINE/);
