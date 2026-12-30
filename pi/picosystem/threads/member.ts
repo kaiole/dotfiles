@@ -2,12 +2,14 @@ import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import type { AgentBeforeSettleEvent, ExtensionAPI, ExtensionContext, SessionEntry, TurnEndEvent } from "@earendil-works/pi-coding-agent";
+import type { WorkerLink } from "../workers.ts";
+import { Workers } from "./workers.ts";
 import type { Directive } from "./conversation.ts";
-import { admit, canClose, delivery, nextBatch, observe, pendingWork, probeParent, runningBatch, settle, stoppedEarly, unresolved } from "./mail.ts";
+import { admit, canClose, delivery, nextBatch, observe, pendingWork, probeParent, projectMail, projectTree, runningBatch, settle, stoppedEarly, unresolved } from "./mail.ts";
 import { claim, dispatch, location, ready, reconcile, recordPane, release, reserve, type Launch } from "./runtime.ts";
 import { check, ledgerBusy, paneOf, retryBusy, Store, verifyFile, type Assignment } from "./store.ts";
 import { canAutoClose, focus, here, launch, processIdentity, type Pane } from "./tmux.ts";
-import { actionKey, automatic, busy, checkAction, coordinator, draining, held, humanStop, interrupt, parked, room, root, scope, touch, type Outcome } from "./work.ts";
+import { actionKey, automatic, busy, checkAction, coordinator, draining, held, humanStop, interrupt, parked, room, root, scope, touch, tryBusy, type Outcome } from "./work.ts";
 
 export const database = (dir: string) => join(dir, "threads.db");
 const positive = (n: unknown, fallback: number) => typeof n === "number" && Number.isSafeInteger(n) && n > 0 ? n : fallback;
@@ -23,7 +25,12 @@ export class Member {
   pane?: Pane;
   capacity: number;
   limit: number;
-  workers = false;
+  workerLimit: number;
+  // Only uncoordinated headless work blocks the whole session. Managed
+  // workers use the ledger, so an idle owner can receive mail and reply.
+  standaloneWorkers = false;
+  private pool: Workers;
+  link?: WorkerLink;
   dialog = false;
   compacting = false;
   editing = false;
@@ -33,6 +40,7 @@ export class Member {
   private agentDir: string;
   private version?: string;
   private submitting = false;
+  private refused = false;
   private shellLeaf?: string | null;
   private drain = false;
   private retryStop = false;
@@ -55,14 +63,24 @@ export class Member {
     this.db = db;
     const sm = ctx.sessionManager;
     this.id = sm.getSessionId();
+    // A fork may include entries from several ancestors. Match globally
+    // unique worker/message IDs across those sessions, never their authority.
+    const history = sm.getHeader()?.parentSession ? null : this.id;
+    let cached: string | undefined;
     this.token = launchToken || randomUUID();
+    this.pool = new Workers(db, this.id, this.token, message => {
+      if (this.assigned) this.failure = message;
+      this.pi.events.emit("threads:activity", { quiet: false, fault: true });
+      this.warn(message);
+    });
     this.pane = here();
     const birth = processIdentity(process.pid);
     const file = sm.getSessionFile();
     check(ctx.mode === "tui" && birth && file, "Threads need interactive Pi and a saved session. Use /immortalize in qpi.");
-    const settings = (pi.getSettings() as { threads?: { capacity?: number; global?: number } }).threads;
+    const settings = (pi.getSettings() as { threads?: { capacity?: number; global?: number; workers?: number } }).threads;
     this.capacity = positive(settings?.capacity, 3);
     this.limit = positive(settings?.global, 0);
+    this.workerLimit = positive(settings?.workers, 32);
     if (!launchToken) reconcile(db, this.id);
     const session = { id: this.id, file, name: sm.getSessionName() ?? "Coordinator", ...location(ctx.cwd) };
     const branch = sm.getBranch();
@@ -85,16 +103,26 @@ export class Member {
       pi.on("agent_end", ({ messages }) => {
         this.lastStop = messages.findLast(m => m.role === "assistant")?.stopReason;
       }),
+      // Aborting in agent_start still appends the attempted prompt. Replace it
+      // before persistence so a future mail wake can't execute a refused turn.
+      pi.on("message_end", ({ message }) => {
+        if (this.refused && message.role === "user") {
+          return { message: { role: message.role, timestamp: message.timestamp, content: "[Input rejected: checkout busy. No instruction.]" } };
+        }
+      }),
       pi.on("turn_end", (event, current) => this.guard(() => this.boundary(event, current), current.signal)),
       pi.on("agent_before_settle", (event, current) => this.guard(() => this.boundary(event, current), current.signal)),
       pi.on("context_with_system", async ({ messages }, current) => {
         try {
-          const text = await this.guard(() => this.instructions(current), current.signal);
-          if (!text) return;
-          const [head, ...rest] = messages;
+          const { text, projected } = await this.guard(() => ({
+            text: this.instructions(current), projected: projectMail(this.db, history, messages),
+          }), current.signal);
+          cached = this.version;
+          if (!text) return projected === messages ? undefined : { messages: projected };
+          const [head, ...rest] = projected;
           // Legacy sessions can have their first prompt patch after the conversation.
           if (head?.role !== "system") {
-            return { messages: [{ role: "system" as const, timestamp: 0, content: "", sections: { threads: text } }, ...messages] };
+            return { messages: [{ role: "system" as const, timestamp: 0, content: "", sections: { threads: text } }, ...projected] };
           }
           return { messages: [{ ...head, sections: { ...head.sections, threads: text } }, ...rest] };
         } catch (error) {
@@ -103,10 +131,33 @@ export class Member {
           this.warn(`Cannot load thread scope: ${error}`);
         }
       }),
+      // A cache refresh replays a frozen request without context hooks.
+      pi.on("cache_warming_decision", () => {
+        if (!history) return { action: "stop" };
+        if (!cached) return;
+        try {
+          const job = this.current();
+          if (job && stamp(job) === cached) return;
+        } catch { /* can't confirm the captured revision */ }
+        return { action: "stop" };
+      }),
+      pi.on("session_before_compact", async ({ preparation, signal }) => {
+        this.compacting = true;
+        try {
+          await this.guard(() => {
+            preparation.messagesToSummarize = projectMail(this.db, history, preparation.messagesToSummarize, true);
+            preparation.turnPrefixMessages = projectMail(this.db, history, preparation.turnPrefixMessages, true);
+          }, signal);
+        } catch (error) {
+          this.compacting = false;
+          this.warn(`Deferred compaction: ${error}`, "attention");
+          return { cancel: true };
+        }
+      }),
       // Navigation can take a long time or be cancelled after this hook
       // (e.g. during summarization). Fence dispatch and reuse *before* Pi
       // moves its leaf, not in a best-effort handler after the fact.
-      pi.on("session_before_tree", async ({ signal }) => {
+      pi.on("session_before_tree", async ({ preparation, signal }) => {
         this.clear();
         try {
           const interrupted = await retryBusy(() => this.write(db => {
@@ -115,6 +166,9 @@ export class Member {
             if (job) interrupt(db, job, "Tree navigation; inspect the coordinated branch");
             return !!job;
           }), signal);
+          if (preparation.userWantsSummary) {
+            await this.guard(() => projectTree(this.db, history, preparation.entriesToSummarize), signal);
+          }
           if (interrupted) this.warn("Tree navigation paused coordination. Return to the coordinated branch and use /threads resume .");
         } catch (error) {
           this.warn(`Cancelled tree navigation: ${error}`);
@@ -144,7 +198,7 @@ export class Member {
     const db = this.db;
     const job = this.current();
     // A control can win after enqueue but before Pi requests context.
-    check(!this.version || (job && this.version === stamp(job)), "Assignment changed before request");
+    check(!this.refused && (!this.version || (job && this.version === stamp(job))), "Assignment changed before request");
     if (!job) return;
     if (!job.admitted && job.state !== "running") return;
     const branch = !job.admitted || db.pending(job.id).some(m => !m.receipt && automatic(m))
@@ -163,8 +217,8 @@ export class Member {
     }
     const pending = pendingWork(db, job, branch);
     const interrupted = db.children(job.id).filter(c => c.state === "interrupted");
-    return scope(db, job) + (pending
-      ? "\nChildren or mail still pending. Do not announce completion. Answer blockers and resolve unpaused tentative plans. " +
+    return scope(db, job) + (db.working(job.id) ? "\nHeadless workers still outstanding. Results arrive as thread mail." : "") + (pending
+      ? "\nChildren, workers or mail still pending. Do not announce completion. Answer blockers and resolve unpaused tentative plans. " +
         "End your turn to wait; don't poll."
       : "") + (interrupted.length ? "\n" + recoveryNotice(db, interrupted) : "");
   }
@@ -191,8 +245,22 @@ export class Member {
 
   get assigned() { return this.version !== undefined; }
 
+  // The runner resolves this at execute time, after preflight of any
+  // parallel calls. Never downgrade a stopped turn to standalone delegation.
+  binding() {
+    const job = this.current();
+    if (!job && !this.assigned) return;
+    check(job && !this.closed, "Worker assignment ended");
+    this.validate(job, this.version);
+    return this.pool.binding(job);
+  }
+
+  get unboundWork() {
+    return this.standaloneWorkers || !!this.link?.pending() || this.db.occupied(this.id);
+  }
+
   private validate(job: Assignment, version: string | undefined) {
-    check(!this.retryStop && stamp(job) === version && (job.state === "running" || job.wait === "user") &&
+    check(!this.refused && !this.retryStop && stamp(job) === version && (job.state === "running" || job.wait === "user") &&
       job.wait !== "parent" && !this.db.thread(this.id)?.diverged,
       "Thread scope changed or execution stopped. Inspect /threads before resuming.");
   }
@@ -203,14 +271,17 @@ export class Member {
     // Pi may copy a very large transcript. Never do that with BEGIN IMMEDIATE held.
     const branch = this.ctx.sessionManager.getBranch();
     const leaf = this.ctx.sessionManager.getLeafId();
+    // No scheduler sweeps for an ordinary session yet. Reap dead foreign
+    // writers before admission, outside the transaction that creates the root.
+    if (directive && !this.assigned && !this.current()) reconcile(this.db);
     let version = this.version;
     const result = this.write(db => {
       let job = this.current();
       if (!job && directive && !this.assigned) {
         check(this.pane, "Start the coordinator in tmux");
         check(!this.ctx.hasPendingMessages(), "Wait for queued input before reviewing the assignment. Nothing started.");
-        check(!this.workers, "Finish existing headless workers before starting coordination");
-        job = root(db, this.id, directive.text, directive.source, this.capacity);
+        check(!this.unboundWork, "Finish existing headless workers and receive their results before starting coordination");
+        job = root(db, this.id, directive.text, directive.source, this.capacity, this.workerLimit);
         busy(db, job);
         job = db.job(job.id);
         version = stamp(job);
@@ -227,7 +298,7 @@ export class Member {
     return result;
   }
 
-  beforeTool(name: string, input: Record<string, unknown>) {
+  beforeTool(name: string, input: Record<string, unknown>, parentToolCallId?: string) {
     this.clear();
     // A cancelled assignment disappears from current(). Its in-flight turn
     // is still bound and must not fall through to ordinary Pi tool execution.
@@ -239,8 +310,8 @@ export class Member {
       if (blocked) return blocked;
       if (name === "subagent" || name === "subagent_continue") {
         if (held(db, job) || draining(db, job)) return "Starts paused; do not launch headless workers until resumed.";
-        // Only foreground delegate work receives the run's abort signal.
-        if (input.background) return "Run headless workers in the foreground during assignments, or use a child thread.";
+        // Only a top-level tool result carries the lease ID through the transcript.
+        if (parentToolCallId && !input.background) return "Call foreground workers directly so their results remain scoped.";
         const field = name === "subagent" ? "task" : "message";
         if (job.localScope) return "Local scope override: do not transfer sensitive work to a static headless worker.";
         task = { field, text: `${scope(db, job, false)}\nHeadless worker: keep all stricter limits. No exceptions or approvals transfer. Stop if blocked.\n\n${input[field]}` };
@@ -290,11 +361,13 @@ export class Member {
     this.warning = undefined;
     this.lastStop = undefined;
     this.queued = 0;
-    this.write(db => {
+    this.refused = !this.write(db => {
       const job = this.current();
-      if (job && (job.state === "waiting" || job.state === "running") && this.version === stamp(job)) busy(db, job);
-      else db.run("UPDATE runtimes SET busy=1 WHERE thread=?", this.id);
+      if (job && (job.state === "waiting" || job.state === "running") && this.version === stamp(job)) return tryBusy(db, job);
+      db.run("UPDATE runtimes SET busy=1 WHERE thread=?", this.id);
+      return true;
     });
+    check(!this.refused, "Checkout busy with another assignment's worker. Retry your prompt once it stops.");
   }
 
   private boundary(event: TurnEndEvent | AgentBeforeSettleEvent, ctx: ExtensionContext) {
@@ -310,7 +383,7 @@ export class Member {
     if (afterTools) {
       // Avoid a second write transaction on every ordinary tool call.
       const job = this.current();
-      if (!job || !this.db.pending(job.id).some(m => !m.receipt && (m.kind === "report" || m.kind === "update"))) return;
+      if (!job || !this.db.pending(job.id).some(m => !m.receipt && (m.kind === "report" || m.kind === "update" || m.kind === "worker"))) return;
     }
     const deliver = !this.handoff && this.readyForMail();
     const branch = ctx.sessionManager.getBranch();
@@ -342,19 +415,25 @@ export class Member {
   private beforeSettle(job: Assignment, event: AgentBeforeSettleEvent, ctx: ExtensionContext,
     branch: SessionEntry[]) {
     const refresh = this.handoff;
-    if (refresh && !this.workers && !held(this.db, job) && !draining(this.db, job) &&
+    if (refresh && !this.standaloneWorkers && !this.db.working(job.id) && !held(this.db, job) && !draining(this.db, job) &&
         !event.continue && !this.dialog && !ctx.ui.getEditorText() &&
         !event.entries.some(e => e.type === "compaction" || e.type === "context_edit")) {
-      const reports = unresolved(this.db, job);
-      const summary = reports ? `${refresh.summary}\n\nUnresolved inbox at refresh:\n${reports}` : refresh.summary;
+      const { reports, workers, ids } = unresolved(this.db, job);
+      // The author's summary and next step can quote unsettled answers.
+      // Keep both retractable, not just the automatic copies of worker mail.
+      const base = ids.length ? "Scoped handoff follows." : refresh.summary;
+      const summary = reports ? `${base}\n\nUnresolved inbox at refresh:\n${reports}` : base;
       this.handoff = undefined;
       // Put proposed messages *after* the cut: they must still reach the model.
       return {
         entries: [
           { type: "compaction" as const, summary, firstKeptEntryId: null, details: { thread: this.id } },
+          ...workers,
           ...event.entries,
           { type: "custom_message" as const, customType: "thread-next", display: true,
-            content: `Continue this assignment (agent handoff, not approval): ${refresh.next}` },
+            details: ids.length ? { ids } : undefined,
+            content: (ids.length ? refresh.summary + "\n\n" : "") +
+              `Continue this assignment (agent handoff, not approval): ${refresh.next}` },
         ],
         continue: true,
       };
@@ -370,6 +449,7 @@ export class Member {
     // Never loop, replay edits, resume a child or infer acceptance from prose.
     const children = this.db.children(job.id);
     if (children.every(c => c.state === "interrupted") && children.some(c => !humanStop(this.db, c)) && !event.continue &&
+        !this.db.working(job.id) &&
         !job.wait && !held(this.db, job) && !draining(this.db, job) && this.readyForMail() &&
         !delivery(this.db, job)) {
       const incident = children.map(stamp).sort().join(",");
@@ -402,12 +482,19 @@ export class Member {
   }
 
   settled(aborted: boolean, failure = this.failure) {
+    if (this.refused) {
+      // No turn or checkout was admitted. Don't turn the rejected prompt
+      // into a stop request for previously admitted work.
+      this.refused = false;
+      this.version = undefined;
+      return;
+    }
     this.retryStop = true;
     const branch = !aborted && !failure ? this.ctx.sessionManager.getBranch() : undefined;
     const leaf = this.ctx.sessionManager.getLeafId();
     const job = this.write(db => {
       const current = this.current();
-      if (!this.workers) {
+      if (!this.standaloneWorkers) {
         db.run("UPDATE runtimes SET busy=0 WHERE thread=?", this.id);
         db.run("UPDATE assignments SET slot=0 WHERE thread=? AND state IN ('interrupted','cancelled')", this.id);
       }
@@ -421,15 +508,16 @@ export class Member {
       const live = db.job(current.id);
       if (failure || aborted || !this.success || stamp(live) !== this.version) {
         interrupt(db, live, failure ?? (aborted ? "Stopped locally" : this.handoff ? "Thread refresh deferred; retry after inspection" : "Turn failed or scope changed"));
-      } else if (!this.workers) {
+      } else if (!this.standaloneWorkers) {
         db.anchor(this.id, leaf);
         settle(db, live, this.stage);
       }
       return db.job(current.id);
     });
+    this.pool.check(job);
     this.retryStop = false;
     this.failure = undefined;
-    this.drain = this.workers;
+    this.drain = this.standaloneWorkers;
     this.clear();
     if (!this.drain) this.version = undefined;
     if (job?.state === "interrupted") {
@@ -479,7 +567,7 @@ export class Member {
 
   private safe() { return this.ctx.isIdle() && this.readyForMail(); }
 
-  private readyForMail() { return !this.workers && this.readyForLaunch(); }
+  private readyForMail() { return !this.standaloneWorkers && this.readyForLaunch(); }
 
   private readyForLaunch() {
     if (this.shellLeaf !== undefined) {
@@ -499,6 +587,9 @@ export class Member {
     const { db, ctx } = this;
     try {
       const runtime = db.owner(this.id, this.token);
+      this.pool.recover();
+      const job = this.current();
+      this.pool.check(job);
       if (this.retryStop || this.drain) {
         if (this.safe()) {
           // An exhausted ledger retry or cancelled worker cannot prove success.
@@ -507,7 +598,6 @@ export class Member {
         }
         return;
       }
-      const job = this.current();
       if (!job && runtime.auto && !runtime.busy && !this.assigned && !this.launching && !this.editing && this.safe() && this.pane &&
           canClose(db, this.id, this.token) && canAutoClose(this.pane)) {
         // Never operate on another process's pane. Recheck reuse, ownership
@@ -526,7 +616,7 @@ export class Member {
         this.warn("Pi did not start the queued turn; inspect /threads");
         return;
       }
-      if (job && Date.now() > this.sweep) {
+      if ((job || runtime.auto) && Date.now() > this.sweep) {
         this.sweep = Date.now() + 4000;
         reconcile(db);
       }
@@ -576,7 +666,7 @@ export class Member {
       const interrupted = children.filter(child => child.state === "interrupted");
       // Notifi drops alerts during a run. Wait until the coordinator has
       // had a chance to resolve the report before flagging a stranded child.
-      if (job.state === "waiting" && this.ctx.isIdle() && !this.workers && !this.compacting && !this.dialog &&
+      if (job.state === "waiting" && this.ctx.isIdle() && !this.standaloneWorkers && !this.compacting && !this.dialog &&
           (held(this.db, job) || !delivery(this.db, job, inbox))) {
         const problem = children.find(child => {
           const runtime = this.db.runtime(child.thread);
@@ -598,13 +688,19 @@ export class Member {
     if (this.status !== text) this.ctx.ui.setStatus("threads", this.status = text);
   }
 
+  stopWorkers() { this.pool.closing = true; }
+
   async shutdown() {
     if (this.closed) return;
     this.closed = true;
+    this.stopWorkers();
     clearInterval(this.timer);
     for (const off of this.off) off();
     this.ctx.ui.setStatus("threads", undefined);
     try {
+      // The two extensions may receive session_shutdown in either order.
+      // Finish cancellation and ledger writes before dropping the owner.
+      await this.link?.shutdown();
       await this.launching?.catch(() => {});
       // /new, /resume and reload keep this PID alive. Reconciliation
       // cannot distinguish a failed release from a live writer.

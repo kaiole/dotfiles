@@ -24,10 +24,13 @@ profiles and quality-first Luna/Sol/Astra guidance. Bundled profiles:
 
 Names are unique within a parent session. Tool results and `/subagents` report
 model and thinking selections and changes. `subagent_continue` reopens a
-finished worker with its saved conversation, tools and working directory,
-even after the parent resumes. Model and thinking overrides persist
-independently. Start a fresh task for a review that should not inherit the
-implementer's conclusions.
+finished worker with its saved conversation, tools and original directory,
+even after the parent resumes. If it never started or its matching transcript
+is missing, inspect any partial work and start a new task. Inside [Threads](../threads/README.md#headless-workers)
+it must belong to the same assignment and revision. You can't continue a
+standalone worker inside an assignment or vice versa. Model and thinking
+overrides persist independently. Start a fresh task for a review that should
+not inherit the implementer's conclusions.
 
 [Profiles](agents/) specify access, not model choice. [src/agents.ts](src/agents.ts)
 loads bundled profiles, then `<agent-dir>/agents/`, then the nearest trusted
@@ -49,20 +52,34 @@ arbitrary shell execution: a worker with Bash can still launch Pi itself.
 submissions. Keep Pi's parallel tool execution: marking a tool sequential
 would serialize the whole turn, even with free worker slots.
 
-[index.ts](index.ts) handles two delivery paths:
+[index.ts](index.ts) routes results by call type and ownership:
 
 - **Foreground** calls return the answer and usage together as a tool result.
   Aborting the call cancels the task.
 - **Background** calls return immediately. Usage is recorded as it arrives.
-  Completion sends a `subagent-result` steering message so a busy parent
+  In ordinary Pi, completion sends a `subagent-result` steer so a busy parent
   sees the answer before finishing its run. Success and failure also wake
   an idle parent; cancellation does not start another turn.
+- **During a thread assignment**, background results instead go through
+  [thread mail](../threads/mail.ts). End the turn to wait without holding a
+  thread slot. Even an idle coordinator can receive an answer while other
+  workers continue. `/threads show .` distinguishes finished, received and
+  processed work. Pause, stop and checkout rules apply to foreground and
+  background calls, including queued continuations.
 
 Prefer foreground calls, in parallel in one turn. Use `background: true`
-only while the parent has independent work. When that runs out, use
-`subagent_wait` instead of sleeping or polling. It reports background
-status, never the answer. Esc interrupts the wait without killing the worker.
-Keep these ordering guarantees when changing delivery:
+only while the parent has independent work. When that runs out, end the
+turn in a thread or use `subagent_wait` instead of sleeping or polling. It
+reports status, never the answer. Outside an assignment, Esc interrupts the wait
+without killing the worker. In a thread, stopping the run also stops its
+workers.
+
+The extensions share a [lifecycle interface](../workers.ts) through the
+session-local `delegate:connect` event. Delegate owns the queue, child process,
+usage and saved files. [Threads](../threads/workers.ts) grants one lease per
+invocation and records admission, ownership, cancellation and delivery in
+its ledger. Workers don't run the interactive scheduler. Keep these ordering
+guarantees when changing delivery:
 
 1. Enqueue the answer before waking waiters or reporting zero activity.
    Otherwise the parent can go back to sleep or notify completion too early.
@@ -77,7 +94,10 @@ Look in `<agent-dir>/subagents/<parent-session-id>/<name>/`. The directory
 holds the saved configuration and status (`meta.json`), appended instructions
 (`prompt.md`), Pi transcript (`session/`), full latest result (`result.md`)
 and any stderr (`stderr.log`). Large answers are truncated for the parent,
-not on disk. Task directories are not automatically deleted.
+not on disk. For a truncated assignment result the message links to a
+separate copy so a continuation can't overwrite it. After a crash, inspect
+any unverified worker before starting fresh; don't replay its edits.
+Task directories are not automatically deleted.
 
 A zero exit code alone does not mean success. Check the JSON events for a
 nonempty final assistant reply, its stop reason and a non-aborted
@@ -85,6 +105,15 @@ nonempty final assistant reply, its stop reason and a non-aborted
 silence, not total runtime. Cancellation signals the worker's process group
 with SIGTERM and escalates to SIGKILL after five seconds if necessary.
 
+In Threads, the [Node preload](src/guard.mjs) also wraps Pi's detached
+Bash launch. A watchdog inside that group stops background processes when
+the shell exits or the worker dies, even if Pi can't run its signal handler.
+Don't launch persistent services this way. This targets Pi 1.12's local
+shell backend, not arbitrary daemons that start another session. Recheck
+the spawn signature and the combined TUI tests on Pi upgrades.
+
 Run [`pi-check`](../../AGENTS.md#verify) offline. The [delegate tests](test/delegate.test.ts)
 exercise real Pi processes with a mock provider, including queue order,
-cancellation, interleaved steering and usage accounting.
+cancellation, interleaved steering and usage accounting. The [runner tests](test/runner.test.ts)
+cover launch gating and teardown. The [combined TUI suite](../threads/README.md#verify)
+checks delivery through an interactive owner and cleanup after its death.

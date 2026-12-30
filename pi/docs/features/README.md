@@ -13,6 +13,8 @@
   pick a thread, answer blockers, recover assignments and refresh context.
 - [Headless subagents](../../picosystem/delegate/README.md) — choose access
   and model, run tasks in parallel, continue or cancel them, diagnose failures.
+  See [workers in threads](../../picosystem/threads/README.md#headless-workers)
+  for shared checkout rules, background delivery and the per-tree cap.
 - [Reading and citing PDFs](../../picosystem/pdf-reader/README.md) — four
   default tools, `/pdf-index` for search, `/pdf-tools` for OCR and images.
 - [Agent notifications](../../../scripts/notifi/docs/features/lifecycle.md#pi) — `/notifi`,

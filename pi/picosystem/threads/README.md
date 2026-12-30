@@ -5,7 +5,7 @@ Ask Pi to use threads for work that deserves its own conversation:
 > Use a fresh thread to investigate the failure in ../client. Review the
 > findings before starting a fix. Run offline tests only. Don't push.
 
-A coordinator prepares a brief and can keep working. Each child is an
+A coordinator prepares a brief and can keep working. Each child is a
 full interactive Pi in the background. Its windows live in the reserved
 `_pi_threads` session on the same tmux server, not in your project's window
 list or [session picker](../../../tmux/README.md). The session starts detached
@@ -16,12 +16,14 @@ between tool batches or wake it when idle.
 A thread can own a subsystem through implementation, verification and
 refinement while the coordinator integrates the pieces. For a bounded task
 with a clear deliverable, consider a [headless subagent](../delegate/README.md)
-instead, even if the task takes a while.
+instead, even if the task takes a while. Coordinators and children can both
+[run subagents in the background](#headless-workers).
 
 ## Enable and start
 
 Threads is enabled in [settings](../../config/settings.json) with capacity 3.
-Start a fresh Node Pi in tmux.
+Start a fresh Node Pi in tmux. Finish running work before upgrading all
+participants together; opening the ledger upgrades it to v4 in place.
 Use the same agent directory in all windows. Load Threads **before** Notifi
 so a failed settlement can override a normal stop, and **before** any extension
 that transforms `input`: Pi keeps the source tag after a rewrite and doesn't
@@ -32,13 +34,13 @@ normal package discovery and project trust. Use
 `qpi` first. Launch from the host, not a container or a tmux session routed
 through a custom `default-command` (including ROS).
 
-Optional top-level settings: `"threads": { "capacity": 3, "global": 6 }`.
-The default is three executing children per tree with no agent-wide cap.
-Reservations count, open windows don't. Waiting releases capacity; automatic
-continuations reacquire it. A human reply can proceed even at capacity.
-Work in the same Git checkout runs serially by default. The coordinator can
-mark independent work `parallel`; this does **not** isolate files. Headless
-worker limits are separate.
+Optional top-level settings: `"threads": { "capacity": 3, "global": 6, "workers": 32 }`.
+The default is three executing interactive children per tree with no agent-wide
+cap. Set `global` to limit those children across trees. Reservations count,
+open windows don't. Waiting releases capacity; automatic continuations
+reacquire it. Human replies can proceed even at capacity. Work in the same
+Git checkout runs serially by default. The coordinator can mark independent
+work `parallel`; this does **not** isolate files.
 
 A queued brief is **ready to run**. The coordinator fills free slots while
 working, even during a long tool or foreground worker. Pending human input,
@@ -47,6 +49,43 @@ A busy coordinator counts as an editor of its checkout. End the turn to
 release it and wait. For decisions that still depend on another task, use
 `planned: true` and prepare a fresh brief with `thread_start` later. Don't
 rely on time to change or withdraw a queued brief.
+
+## Headless workers
+
+Use `subagent` or `subagent_continue` for bounded work. Choose
+[readonly, web or workspace](../delegate/README.md#tasks-and-profiles)
+and set `background: true` if there's independent work to do. For example:
+
+> Have a readonly worker check the assumptions while you implement the fix.
+> Review its answer and the test results before reporting back.
+
+- Call foreground workers directly, not through codemode. Pi must retain the
+  invocation ID with the answer. A background answer, failure or cancellation
+  goes to **its owner's inbox**, not the owner's parent.
+  It can arrive after tools, before settlement or on an idle turn. End the
+  turn to wait and release interactive capacity. `subagent_wait` also works
+  but keeps the turn open. Neither polling nor a separate tmux window is needed.
+- Each call inherits the assignment's limits, never an approval or private
+  override. A continuation needs the **same assignment and revision**, even
+  after reload. Start fresh after an interruption, scope change or reuse.
+  Finish standalone workers and receive their results before starting a tree.
+- The coordinator's `threads.workers` limits executing headless calls across
+  the tree (default 32, saved when the tree starts). Each owner also has its
+  own [FIFO and concurrency limit](../delegate/README.md#scheduling-and-delivery).
+  Neither cap consumes interactive slots. Pauses hold queued calls; already
+  running workers can finish. The usual delivery holds apply.
+- Assign non-overlapping files within an assignment. A worker with write,
+  shell or unknown tools reserves its actual checkout even while its owner
+  waits. Other assignments wait to dispatch there; a conflicting worker
+  start fails instead of blocking two editors on each other. An assignment's
+  `parallel` opt-in covers its own checkout, not arbitrary `cwd` overrides.
+- Outstanding workers and unread results prevent completion and handoff.
+  Interrupting, revoking or cancelling the assignment stops queued and running
+  workers and retires outstanding answers. This does not roll back edits.
+  A cancellation report can precede the last worker's exit. Wait for the
+  follow-up confirming that the workers stopped.
+- A busy checkout can reject an interactive prompt. Retry it after the
+  other writer stops; a later mail delivery won't run the rejected prompt.
 
 ## Inspect and intervene
 
@@ -60,6 +99,10 @@ The [footer](../../docs/features/terminal.md) counts unfinished direct children
 by state, not by occupied slots. `unread` counts automatic mail without a
 receipt, not passive updates or reports already in the active conversation.
 `/threads show ID` keeps received reports visible until settlement.
+`/threads` and `/threads show ID` list each worker invocation, its revision,
+cwd, execution state and delivery (unread, received, processed or discarded).
+Use `/subagents` in the owner window for its files and session command, or
+`/subagents cancel NAME` to stop just one worker.
 
 | Command | Effect |
 | --- | --- |
@@ -163,12 +206,8 @@ each request, including after refresh or restart.
 Only the human can widen scope. An exception applies to the exact next
 tool and arguments in this assignment and revision. Changed calls, scope
 changes, reuse and delegation don't carry the grant. Reports, role labels
-and summaries aren't authorization. During an assignment, headless calls
-must run in the foreground so interruption can reach them. Parallel calls
-are fine. Background work can outlive a turn and its result can wake Pi
-after a scope change. Activity counts aren't cancellation or proof of
-delivery. Headless prompts are static; don't send work that needs a live
-exception. These checks aren't a sandbox:
+and summaries aren't authorization. Headless prompts are static; don't
+send work that needs a live decision or exception. These checks aren't a sandbox:
 Pi and its extensions run as you, and prose cannot police equivalent shell
 commands or undo a tool that's already running.
 
@@ -183,6 +222,13 @@ commands; RPC requests shutdown. This is cooperative ownership, not a file
 lock against other programs, SDK hosts or Pi with extensions disabled.
 A window closing is **not** a completion signal.
 
+- **Interactive children survive their coordinator; its headless workers
+  don't.** Closing, reloading or replacing an owner stops its workers. The
+  [v4 ledger](store.ts) records a reservation and process identity before a
+  [launch gate](../delegate/src/guard.mjs) lets the worker enter Pi. If the
+  owner dies, its pipe closes and the worker signals its process group.
+  A stuck process can delay cleanup. Check any orphan PID and partial edits;
+  reservations stay until exit can be verified. Lost calls aren't replayed.
 - Reopen a closed coordinator with `/threads open ID` from another saved Pi
   or `pi --session /exact/path.jsonl` in its cwd. Running children survive.
   Prepared work needs its responsible coordinator online and unpaused
@@ -198,18 +244,23 @@ A window closing is **not** a completion signal.
   before resuming. Check a stalled startup for a trust prompt. If there is no
   verified transcript, inspect the pane and any edits; cancel and prepare
   fresh work rather than guessing. Don't recreate a missing file by ID.
-  The v3 ledger tracks first admission separately from reserving a window
+  Since v3 the ledger tracks first admission separately from reserving a window
   or queueing a turn. If Pi didn't accept the brief, resume returns the
   assignment to planning. On upgrade, uncertain legacy starts require
   inspection and a new brief.
 - `/tree` interrupts coordination **before** switching branches, even if a
   later summary is cancelled. Return to the coordinated branch and use
   `/threads resume .` there. If an idle session has no assignment, reload on
-  the original branch to recheck reuse. A fork doesn't inherit assignments
-  or permission. Give it a new
-  directive. Reload reconnects threads but [cancels local headless workers](../../AGENTS.md).
-- [Reports and updates](mail.ts) arrive in batches of up to four between
-  tools. Pi checks again before settling, so a report arriving during a reply
+  the original branch to recheck reuse. A fork with thread history also
+  requires interactive Pi, but inherits no assignment or permission.
+  Give it a new directive. Reload reconnects threads but
+  [cancels local headless workers](../../AGENTS.md).
+- Discarded worker results remain in the audit transcript, not the model's
+  context, including on reuse, handoff and fork. Compaction defers if it
+  would summarize an answer that can still be retired before settlement.
+  This can't retract decisions or prose already written using an answer.
+- [Reports, updates and worker results](mail.ts) arrive in batches of up to
+  four between tools. Pi checks again before settling, so a report arriving during a reply
   can trigger another turn before the finish notification. The model is told
   not to announce completion while children or unread messages remain.
   New mail invalidates a staged child report; review it before calling
@@ -231,6 +282,9 @@ From this directory, `node --experimental-strip-types --test test/*.test.ts`
 runs ledger, lifecycle and disposable tmux tests. [`pi-check`](../../docs/features/setup.md#verify)
 also runs [the real TUI suite](test/tui.py) with a scripted provider, temporary
 checkouts, a private tmux server and notification stubs. Run just that suite
-with `python3 test/tui.py`. The navigation case uses the existing release
+with `python3 test/tui.py`. Use `-k background` for the combined Delegate and
+Threads cases, including local MCP, pause, interruption, reload, fork,
+compaction and process loss.
+The navigation case uses the existing release
 notifi binary in isolated SSH mode, or skips without it or `script`. No live
 provider or desktop delivery is needed.

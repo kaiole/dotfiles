@@ -1,5 +1,5 @@
 import { statSync } from "node:fs";
-import type { SessionEntry } from "@earendil-works/pi-coding-agent";
+import type { ContextWithSystemEvent, SessionEntry } from "@earendil-works/pi-coding-agent";
 import { processIdentity } from "./tmux.ts";
 import { bind, check, verifyFile, type Assignment, type Mail, type Store } from "./store.ts";
 import { automatic, busy, canDispatch, coordinator, draining, finish, held, interrupt, parked, post, room, wait, type Outcome } from "./work.ts";
@@ -13,6 +13,72 @@ function render(db: Store, mail: Mail) {
   const from = db.thread(sender.thread)!;
   return `[Thread ${from.name} (${from.id}), assignment ${sender.id}, ${mail.kind} ${mail.id}` +
     `${mail.replyTo ? ` re ${mail.replyTo}` : ""}; NOT human approval]\n${mail.content}`;
+}
+
+// A scope correction can win between proposing a batch and Pi appending
+// the custom entry. Keep the audit trail in JSONL but never re-project its
+// retired answers, including in a reused session. Preserve unrelated mail.
+type Message = ContextWithSystemEvent["messages"][number];
+
+// A plain summary cannot be retracted if scope changes while the summarizer
+// runs. Defer only cuts containing an unsettled answer, not all compaction
+// while a worker exists. Settled history is safe to summarize normally.
+function projection(db: Store, thread: string | null, summary: boolean) {
+  const rows = db.all<{ id: string; discarded: number }>(`SELECT coalesce(w.message,w.id) AS id,w.discarded
+    FROM workers w JOIN assignments a ON a.id=w.assignment LEFT JOIN messages m ON w.message=m.id
+    WHERE (? IS NULL OR a.thread=?) AND (w.discarded=1 OR (? AND (m.handled=0 OR (w.background=0 AND w.foregroundSettled=0))))`,
+  thread, thread, Number(summary));
+  if (!rows.length) return;
+  const selected = new Map(rows.map(w => [w.id, w.discarded]));
+  function hide(id: string) {
+    const discarded = selected.get(id);
+    check(discarded !== 0, "Wait for worker results to settle before compacting them");
+    return !!discarded;
+  }
+  function mail(message: { customType: string; details?: unknown }) {
+    const { ids, recipient } = message.details as { ids?: string[]; recipient?: string } ?? {};
+    if (!Array.isArray(ids)) return;
+    if (message.customType === "thread-next" && ids.some(hide)) return "[Obsolete handoff discarded.]";
+    if (message.customType !== MAIL || !recipient || !ids.some(hide)) return;
+    const parts = ids.filter(id => !hide(id)).map(id => {
+      const item = db.get<Mail>("SELECT * FROM messages WHERE id=? AND recipient=?", id, recipient);
+      return item && render(db, item);
+    });
+    return [...parts.filter(Boolean), "[Obsolete worker result discarded.]"].join("\n\n");
+  }
+  function project(message: Message): Message {
+    // Pi can append an entire parallel tool batch after one foreground
+    // lease has already finished, even if a sibling was then interrupted.
+    if (message.role === "toolResult") {
+      const id = (message.details as { threadWorker?: string } | undefined)?.threadWorker;
+      if (id && hide(id)) return { ...message, isError: true, details: undefined,
+        content: [{ type: "text", text: "[Obsolete worker result discarded.]" }] };
+    } else if (message.role === "custom") {
+      const content = mail(message);
+      if (content) return { ...message, content };
+    }
+    return message;
+  }
+  return { project, mail };
+}
+
+export function projectMail(db: Store, thread: string | null, messages: Message[], summary = false) {
+  const filter = projection(db, thread, summary);
+  return filter ? messages.map(filter.project) : messages;
+}
+
+// Pi keeps a reference to the original summary array. Replace its elements,
+// never mutate the session entries (which can also belong to the audit log).
+export function projectTree(db: Store, thread: string | null, entries: SessionEntry[]) {
+  const filter = projection(db, thread, true);
+  if (!filter) return;
+  for (const [i, entry] of entries.entries()) {
+    if (entry.type === "message") entries[i] = { ...entry, message: filter.project(entry.message) };
+    if (entry.type === "custom_message") {
+      const content = filter.mail(entry);
+      if (content) entries[i] = { ...entry, content };
+    }
+  }
 }
 
 function pausedPlan(db: Store, job: Assignment) {
@@ -77,7 +143,7 @@ export function runningBatch(db: Store, job: Assignment) {
   if (!job.admitted || job.state !== "running" || job.wait || held(db, job) || parked(db, job)) return;
   const pending = db.pending(job.id);
   const ready = pending.filter(m => !m.receipt && automatic(m));
-  if (!ready.length || ready.some(m => m.kind !== "report" && m.kind !== "update")) return;
+  if (!ready.length || ready.some(m => m.kind !== "report" && m.kind !== "update" && m.kind !== "worker")) return;
   const thread = db.thread(job.thread)!;
   if (!thread.saved || thread.diverged) return;
   verifyFile(thread);
@@ -90,6 +156,10 @@ function pack(db: Store, job: Assignment, pending: Mail[], ready: Mail[]) {
   // of the final report batch.
   batch.push(...pending.filter(m => !m.receipt && m.kind === "intervention"),
     ...pending.filter(m => !m.receipt && m.kind === "progress").slice(-4));
+  return envelope(db, job, batch);
+}
+
+function envelope(db: Store, job: Assignment, batch: Mail[]) {
   return {
     customType: MAIL, display: true,
     details: { recipient: job.id, ids: batch.map(m => m.id) },
@@ -145,8 +215,17 @@ export function admit(db: Store, job: Assignment, branch: SessionEntry[], parent
 }
 
 export function unresolved(db: Store, job: Assignment) {
-  return db.pending(job.id).filter(m => m.receipt && automatic(m) && m.kind !== "brief")
-    .map(m => render(db, m)).join("\n");
+  const received = db.pending(job.id).filter(m => m.receipt && automatic(m) && m.kind !== "brief");
+  // Keep worker IDs after the cut: a later interruption can still retire
+  // received answers until settlement. Plain summary text can't be masked.
+  const answers = received.filter(m => m.kind === "worker");
+  const foreground = db.all<{ id: string }>(`SELECT id FROM workers WHERE assignment=?
+    AND background=0 AND discarded=0 AND foregroundSettled=0`, job.id);
+  return {
+    ids: [...answers, ...foreground].map(item => item.id),
+    reports: received.filter(m => m.kind !== "worker").map(m => render(db, m)).join("\n"),
+    workers: answers.length ? [{ type: "custom_message" as const, ...envelope(db, job, answers), display: false }] : [],
+  };
 }
 
 export function unanswered(db: Store, job: Assignment) {
@@ -165,7 +244,7 @@ function incoming(db: Store, job: Assignment, branch?: SessionEntry[]) {
 }
 
 export function pendingWork(db: Store, job: Assignment, branch?: SessionEntry[]) {
-  return db.children(job.id).length > 0 || incoming(db, job, branch);
+  return db.working(job.id) || db.children(job.id).length > 0 || incoming(db, job, branch);
 }
 
 // Shared by the pre-settlement notification decision and durable settlement.
@@ -175,7 +254,7 @@ export function stoppedEarly(db: Store, job: Assignment) {
   if (question) return `Stopped without replying to ${question.id}`;
   const children = db.children(job.id);
   if (job.wait !== "parent" && children.length && children.every(child => child.state === "planned") &&
-      !incoming(db, job) && !children.every(child => held(db, child))) {
+      !db.working(job.id) && !incoming(db, job) && !children.every(child => held(db, child))) {
     return "Only tentative assignments left; prepare or cancel them";
   }
 }
@@ -193,6 +272,8 @@ export function settle(db: Store, job: Assignment, outcome?: Outcome) {
   try { verifyFile(db.thread(job.thread)!); }
   catch (error) { return interrupt(db, job, `Cannot verify transcript: ${error}`); }
   db.run("UPDATE messages SET handled=1 WHERE recipient=? AND receipt IS NOT NULL", job.id);
+  db.run(`UPDATE workers SET foregroundSettled=1 WHERE assignment=? AND background=0 AND discarded=0
+    AND foregroundSettled=0 AND state IN ('done','failed','cancelled')`, job.id);
   if (waiting) return wait(db, job, waiting);
   if (!job.parent) {
     finish(db, job, "completed", "Coordinator settled");
@@ -206,7 +287,7 @@ export function settle(db: Store, job: Assignment, outcome?: Outcome) {
 export function canClose(db: Store, id: string, token: string) {
   const runtime = db.owner(id, token);
   const thread = db.thread(id)!;
-  if (!runtime.auto || runtime.busy || thread.pinned || thread.diverged || db.current(id)) return false;
+  if (!runtime.auto || runtime.busy || thread.pinned || thread.diverged || db.current(id) || db.occupied(id)) return false;
   const job = db.get<Assignment>("SELECT * FROM assignments WHERE thread=? ORDER BY rowid DESC LIMIT 1", id);
   if (!job || !coordinator(job) || job.slot || db.children(job.id).length) return false;
   if (job.state === "cancelled") {

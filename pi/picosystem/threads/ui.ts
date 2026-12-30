@@ -2,7 +2,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import type { Member } from "./member.ts";
 import { observe } from "./mail.ts";
 import { reconcile } from "./runtime.ts";
-import { check, paneOf, type Assignment, type Store } from "./store.ts";
+import { check, paneOf, type Assignment, type Store, type Worker } from "./store.ts";
 import { active, automatic, control, coordinator, draining, resumeSnapshot, root, scope, type Control } from "./work.ts";
 
 function row(db: Store, job: Assignment) {
@@ -17,21 +17,41 @@ function row(db: Store, job: Assignment) {
   return `${job.id} ${t.name} · ${job.state} ${flags.join(" ")} · ${runtime} ${r && paneOf(r)?.pane || ""} · ${t.cwd}`;
 }
 
+// Show each invocation (including continued workers), not just the latest
+// meta.json for a name. Receipt and successful processing are different.
+function workerRows(db: Store, job: Assignment, indent: string) {
+  const rows = db.all<Worker & { receipt: string | null; handled: number | null; orphan: number }>(
+    `SELECT w.*,m.receipt,m.handled,r.token IS NULL AS orphan FROM workers w
+      LEFT JOIN messages m ON w.message=m.id LEFT JOIN runtimes r ON w.owner=r.token
+      WHERE w.assignment=? ORDER BY w.rowid`, job.id);
+  return rows.map(w => {
+    const delivery = w.discarded ? "discarded" : !w.message ? "" : w.handled ? "processed" : w.receipt ? "received" : "unread";
+    const live = w.state === "running" || w.state === "starting";
+    const status = [w.background ? "background" : "foreground", w.state, delivery,
+      live && w.pid && `pid ${w.pid}`, live && w.orphan && "orphan; check process"].filter(Boolean);
+    return `${indent}↳ ${w.name} (${w.agent}, r${w.revision}) · ${status.join(" · ")} · ${w.cwd}`;
+  });
+}
+
 export function describe(db: Store, job: Assignment, human: boolean) {
   const t = db.thread(job.thread)!;
   const children = db.all<Assignment>("SELECT * FROM assignments WHERE parent=? ORDER BY rowid DESC", job.id);
+  // Model-facing status shows workerRows, never a second copy of answers
+  // that would bypass a delivery hold or survive revocation in a tool result.
+  const inbox = db.pending(job.id).filter(m => human || m.kind !== "worker");
   return [row(db, job), `Session ${job.thread} · origin ${t.origin ?? "none"}`, human && (t.saved ? t.file : "Not yet persisted"),
-    human && scope(db, job), job.outcome, ...db.pending(job.id).map(m => `${m.kind} ${m.id} from ${m.sender} (${m.receipt ? "received" : automatic(m) ? "unread" : "passive"}): ${m.content}`),
-    ...children.map(a => `${a.decision}: ${row(db, a)} · session ${a.thread}\n${a.outcome ?? a.brief}`),
+    human && scope(db, job), job.outcome, ...workerRows(db, job, "  "), ...inbox.map(m => `${m.kind} ${m.id} from ${m.sender} (${m.receipt ? "received" : automatic(m) ? "unread" : "passive"}): ${m.content}`),
+    ...children.flatMap(a => [`${a.decision}: ${row(db, a)} · session ${a.thread}\n${a.outcome ?? a.brief}`, ...workerRows(db, a, "  ")]),
   ].filter(Boolean).join("\n");
 }
 
-function tree(db: Store) {
+function tree(db: Store, workers = false) {
   const rows: string[] = [];
   const jobs = db.all<Assignment>("SELECT * FROM assignments ORDER BY rowid DESC");
   function show(parent: string | null, indent: string) {
     for (const job of jobs) if (job.parent === parent) {
       rows.push(indent + row(db, job));
+      if (workers) rows.push(...workerRows(db, job, indent + "  "));
       show(job.id, indent + "  ");
     }
   }
@@ -77,15 +97,15 @@ export function registerCommand(pi: ExtensionAPI, member: (ctx: ExtensionContext
         if (!command) return;
         const [verb, target, suffix] = command;
         const action = verb as Control;
-        if (!verb) return ctx.ui.notify(`${tree(db).join("\n") || "No assignments yet."}\n${help}`, "info");
+        if (!verb) return ctx.ui.notify(`${tree(db, true).join("\n") || "No assignments yet."}\n${help}`, "info");
         const job = !target || target === "." ? m.current() : db.job(target);
         if (action === "scope" && !job) {
           const text = await ctx.ui.editor("User directive for this coordination tree");
           if (text?.trim()) {
-            check(!m.workers && ctx.isIdle(), "Wait for this turn and its local workers to finish");
+            check(!m.unboundWork && ctx.isIdle(), "Wait for this turn and its local workers to finish");
             const anchor = ctx.sessionManager.getLeafId();
             m.write(db => {
-              root(db, m.id, text, "interactive scope", m.capacity);
+              root(db, m.id, text, "interactive scope", m.capacity, m.workerLimit);
               db.run("UPDATE threads SET anchor=? WHERE id=?", anchor, m.id);
             });
           }

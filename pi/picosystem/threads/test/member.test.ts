@@ -5,7 +5,8 @@ import { nextBatch } from "../mail.ts";
 import { Member } from "../member.ts";
 import { release } from "../runtime.ts";
 import { ledgerBusy, retryBusy, Store } from "../store.ts";
-import { actionKey, control, pause, permit, post, start, takeOver, wait, type Outcome } from "../work.ts";
+import { Workers } from "../workers.ts";
+import { actionKey, busy, control, pause, permit, post, start, takeOver, wait, type Outcome } from "../work.ts";
 import { fixture } from "./fixture.ts";
 
 const directive = { text: "directive", source: "interactive input" };
@@ -44,7 +45,7 @@ function setup(t: TestContext, child = false) {
   const ctx = {
     mode: "tui", cwd: dir, abort: () => activity.push("abort"), isIdle: () => ui.idle, hasPendingMessages: () => ui.pending,
     sessionManager: {
-      getSessionFile: () => f.session(job.thread).file, getSessionName: () => "test",
+      getSessionFile: () => f.session(job.thread).file, getSessionName: () => "test", getHeader: () => ({}),
       getSessionId: () => job.thread, getBranch: () => branch, getLeafId: () => branch.at(-1)?.id ?? null,
     },
     ui: { setStatus(key: string, value?: string) { if (key === "threads") ui.status = value; }, notify() {}, onTerminalInput: () => () => {}, getEditorText: () => ui.text },
@@ -111,7 +112,7 @@ test("busy dispatch obeys checkout exclusion, capacity, holds, input and admissi
   tick();
   member.dialog = false;
   assert.equal(db.job(later.id).attempt, 0);
-  member.workers = true;
+  member.standaloneWorkers = true;
   tick(); // foreground work and undelivered reports don't prevent dispatch
   assert.equal(db.job(later.id).attempt, 1);
   assert.equal(db.job(later.id).slot, 1);
@@ -120,6 +121,25 @@ test("busy dispatch obeys checkout exclusion, capacity, holds, input and admissi
   assert.equal(writes.mock.callCount(), 1);
   assert.equal(db.job(other.id).attempt, 0);
   assert.deepEqual(sent, []);
+});
+
+test("a first brief recovers stale checkout reservations without a running scheduler", async t => {
+  const { member, parent, db, dir, coordinator, pane } = setup(t);
+  control(db, parent, "cancel", false);
+  member.pane = pane;
+  member.begin();
+  const other = coordinator();
+  busy(db, other);
+  const pool = new Workers(db, other.thread, db.runtime(other.thread)!.token, assert.fail);
+  const writer = await pool.binding(other).enqueue({ name: "writer", agent: "test", cwd: dir, sessionId: "s", background: true, writable: true });
+  assert.ok(writer.admit());
+  await writer.started(process.pid);
+  assert.throws(() => member.action(() => {}, directive), /Checkout busy/);
+  db.run("UPDATE runtimes SET birth='expired' WHERE thread=?", other.thread);
+  db.run("UPDATE workers SET birth='expired' WHERE assignment=?", other.id);
+  member.action(() => {}, directive);
+  assert.equal(db.job(other.id).state, "interrupted");
+  assert.equal(db.working(other.id), false);
 });
 
 test("a rejected first brief rolls back its temporary assignment binding", t => {
@@ -196,7 +216,7 @@ test("tree navigation fences dispatch and admission before Pi can change the lea
   const job = child(parent, "at-trust");
   const launch = reserve()!;
   child(parent, "later");
-  await db.write(() => hooks.get("session_before_tree")!({ signal }, ctx));
+  await db.write(() => hooks.get("session_before_tree")!({ signal, preparation: {} }, ctx));
   assert.equal(db.thread(parent.thread)?.diverged, 1);
   assert.equal(db.job(parent.id).state, "interrupted");
   assert.equal(db.job(job.id).slot, 0);
@@ -206,7 +226,7 @@ test("tree navigation fences dispatch and admission before Pi can change the lea
   await hooks.get("session_tree")!({}, ctx);
   assert.equal(db.thread(parent.thread)?.diverged, 1);
   const failure = t.mock.method(member.db, "write", () => { throw new Error("disk unavailable"); });
-  assert.deepEqual(await hooks.get("session_before_tree")!({ signal }, ctx), { cancel: true });
+  assert.deepEqual(await hooks.get("session_before_tree")!({ signal, preparation: {} }, ctx), { cancel: true });
   failure.mock.restore();
 });
 
@@ -300,7 +320,12 @@ test("headless calls carry narrower scope; even a different tool expires a one-u
   const { member, db, job } = setup(t, true);
   member.begin();
   for (const [name, field] of [["subagent", "task"], ["subagent_continue", "message"]]) {
-    assert.match(member.beforeTool(name, { [field]: "edit", background: true })!, /foreground/);
+    // A nested foreground result would lose its invocation ID when the
+    // outer tool (e.g. codemode) incorporates the answer into its output.
+    assert.match(member.beforeTool(name, { [field]: "inspect" }, "outer")!, /directly/);
+    const background = { [field]: "edit", background: true };
+    assert.equal(member.beforeTool(name, background, "outer"), undefined);
+    assert.match(String(background[field]), /no push/);
     const input = { [field]: "review only" };
     assert.equal(member.beforeTool(name, input), undefined);
     assert.match(input[field], /no push/);
@@ -432,9 +457,9 @@ test("running delivery respects holds, queued input, drafts, workers and idle-on
   ui.text = "draft";
   assert.equal(await afterTools(), undefined);
   ui.text = "";
-  member.workers = true;
+  member.standaloneWorkers = true;
   assert.equal(await afterTools(), undefined);
-  member.workers = false;
+  member.standaloneWorkers = false;
   for (const hold of [() => control(db, parent, "pause", false), () => pause(db, parent)]) {
     hold();
     assert.equal(await afterTools(), undefined);
@@ -491,15 +516,45 @@ test("idle delivery waits for ! completion, dialogs, drafts and prompt preflight
   assert.equal(sent.length, 1);
 });
 
+test("a checkout conflict rejects a human turn without interrupting existing work", async t => {
+  const { db, dir, job, member, coordinator, boundary, tick, hooks } = setup(t);
+  const spec = { name: "reader", agent: "test", cwd: dir, sessionId: "worker", background: true, writable: false };
+  member.begin();
+  const reader = await member.binding()!.enqueue(spec);
+  assert.ok(reader.admit());
+  await boundary();
+  member.settled(false);
+  const other = coordinator();
+  busy(db, other);
+  const pool = new Workers(db, other.thread, db.runtime(other.thread)!.token, assert.fail);
+  const writer = await pool.binding(other).enqueue({ ...spec, writable: true });
+  assert.ok(writer.admit());
+  member.human("prompt");
+  assert.throws(() => member.begin(), /Checkout busy/);
+  const message = { role: "user", content: "REJECTED_INPUT" };
+  const replace = hooks.get("message_end")!;
+  assert.doesNotMatch(JSON.stringify(replace({ message }).message), /REJECTED_INPUT/);
+  member.settled(true);
+  assert.equal(replace({ message }), undefined);
+  tick();
+  assert.equal(db.job(job.id).state, "waiting");
+  assert.equal(db.job(job.id).revision, job.revision);
+  assert.equal(reader.signal.aborted, false);
+  await writer.finish("done", "writer");
+  await reader.finish("done", "reader");
+  member.begin();
+  assert.ok(member.assigned);
+});
+
 test("delegate cancellation without another model turn releases occupancy, not a staged outcome", async t => {
   const { member, db, job, tick, boundary } = setup(t, true);
   member.begin();
-  member.workers = true;
+  member.standaloneWorkers = true;
   member.stage = outcome;
   await boundary();
   member.settled(false);
   assert.equal(db.runtime(job.thread)?.busy, 1);
-  member.workers = false;
+  member.standaloneWorkers = false;
   tick();
   assert.equal(db.runtime(job.thread)?.busy, 0);
   assert.equal(db.job(job.id).state, "interrupted");
@@ -698,6 +753,63 @@ test("a transient read failure building a handoff does not discard the request",
   assert.equal(result.continue, true);
   assert.equal(result.entries[0].summary, "keep");
   assert.equal(member.handoff, undefined);
+});
+
+test("Pi summaries cannot bring discarded answers back into context or change the audit trail", async t => {
+  const { member, dir, hooks, ctx, afterTools } = setup(t);
+  member.begin();
+  const binding = member.binding()!;
+  const spec = { name: "review", agent: "test", cwd: dir, sessionId: "worker", writable: false };
+  const worker = await binding.enqueue({ ...spec, background: true });
+  const sibling = await binding.enqueue({ ...spec, background: false });
+  assert.ok(worker.admit() && sibling.admit());
+  await worker.finish("done", "retired mail");
+  await sibling.finish("done", "retired foreground");
+  const batch = (await afterTools()).entries[0];
+  const foreground = { role: "toolResult", details: { threadWorker: sibling.id }, content: "retired foreground" };
+  const signal = new AbortController().signal;
+  const prepare = () => ({ messagesToSummarize: [{ ...batch, role: "custom" }], turnPrefixMessages: [foreground] });
+  const compact = hooks.get("session_before_compact")!;
+  // An answer still awaiting settlement can be revoked during summarization.
+  assert.deepEqual(await compact({ signal, preparation: prepare() }, ctx), { cancel: true });
+  const tree = { userWantsSummary: true, entriesToSummarize: [batch, { type: "message", message: foreground }] };
+  await hooks.get("session_before_tree")!({ signal, preparation: tree }, ctx);
+  assert.match(tree.entriesToSummarize[0].content, /discarded/);
+  assert.doesNotMatch(JSON.stringify(tree), /retired/);
+  const preparation = prepare();
+  assert.equal(await compact({ signal, preparation }, ctx), undefined);
+  assert.doesNotMatch(JSON.stringify(preparation), /retired/);
+  assert.match(batch.content, /retired mail/);
+  assert.equal(foreground.content, "retired foreground");
+});
+
+test("a handoff keeps worker answers identifiable if a scope correction wins before the next turn", async t => {
+  const { member, job, dir, db, boundary, branch, afterTools, projection, hooks } = setup(t);
+  member.begin();
+  const lease = await member.binding()!.enqueue({
+    name: "reader", agent: "test", cwd: dir, sessionId: "worker", background: true, writable: false,
+  });
+  assert.ok(lease.admit());
+  await lease.finish("done", "answer before correction");
+  const batch = (await afterTools()).entries[0];
+  branch.push({ ...batch, id: "receipt" });
+  member.handoff = { summary: "summary: answer before correction", next: "continue with answer before correction" };
+  const { entries } = await boundary();
+  assert.doesNotMatch(entries[0].summary, /answer before correction/);
+  assert.deepEqual(entries[1].details, batch.details);
+  const messages = [{ role: "system", sections: {} }, { role: "compactionSummary", summary: entries[0].summary },
+    ...entries.slice(1).map((e: object) => ({ ...e, role: "custom" }))];
+  assert.match(JSON.stringify(await projection(messages)), /continue with answer before correction/);
+  const warm = hooks.get("cache_warming_decision")!;
+  assert.equal(warm({}), undefined);
+  control(db, db.job(job.id), "scope", true, "new directive");
+  assert.deepEqual(warm({}), { action: "stop" });
+  member.settled(true);
+  control(db, db.job(job.id), "resume", false);
+  member.begin();
+  const projected = JSON.stringify(await projection(messages));
+  assert.doesNotMatch(projected, /answer before correction/);
+  assert.match(projected, /discarded/);
 });
 
 test("context refresh preserves prior proposals and unresolved reports but yields to pending input", async t => {

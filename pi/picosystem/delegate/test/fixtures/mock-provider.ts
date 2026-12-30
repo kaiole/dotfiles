@@ -42,14 +42,16 @@ export default function (pi: ExtensionAPI) {
     if (ctx.mode !== "rpc") return;
     pi.events.on("delegate:activity", (counts) => pi.appendEntry("activity", { counts, idle: ctx.isIdle() }));
     // Queue two completions of the same task around two steers in one batch.
-    // The invalid spawn argument fails synchronously; the slow worker stays live.
+    // Seed a real transcript before exercising the two synchronous spawn
+    // failures. A task that has never run cannot be continued.
     pi.registerTool({
       name: "stage_queue", label: "Stage queue", description: "Test steering order",
       parameters: Type.Object({ abort: Type.Boolean() }),
       async execute(_id, { abort }, signal, _update, ctx) {
         const worker = { agent: "mock", model: "subagent-test/mock", thinking: "off", background: true };
         await ctx.executeTool("subagent", { ...worker, task: "HANG", name: "slow" }, { signal });
-        await ctx.executeTool("subagent", { ...worker, task: "bad\0first", name: "fast" }, { signal });
+        await ctx.executeTool("subagent", { ...worker, task: "seed", name: "fast", background: false }, { signal });
+        await ctx.executeTool("subagent_continue", { name: "fast", message: "bad\0first", background: true }, { signal });
         if (abort) {
           for (const name of ["late1", "late2"]) {
             await ctx.executeTool("subagent", { ...worker, name, task: "GATE" }, { signal });

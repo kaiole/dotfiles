@@ -35,6 +35,7 @@ export function registerTools(pi: ExtensionAPI, member: (ctx: ExtensionContext) 
     ].join(" "),
     promptGuidelines: [
       "On large projects, consider using thread_create for independent workstreams. A thread can own a subsystem through implementation, verification and refinement while you coordinate and integrate.",
+      "Use background subagents for bounded work alongside your own. In a thread, results arrive as thread mail; end the turn to wait. Reuse a worker only within the same assignment and revision.",
       "Before the first thread_create or thread_handoff in a multi-prompt conversation, use thread_status to review prior user directions. Carry forward every applicable limit, not past approvals.",
     ],
     parameters: Type.Object({
@@ -140,7 +141,7 @@ export function registerTools(pi: ExtensionAPI, member: (ctx: ExtensionContext) 
       const m = await member(ctx);
       await m.decide((db, job) => {
         check(!parked(db, job), "Your coordination is paused; leave the assignment open until resumed");
-        check(job.parent && !pendingWork(db, job) && !m.workers && !ctx.hasPendingMessages() && !job.wait,
+        check(job.parent && !pendingWork(db, job) && !m.standaloneWorkers && !ctx.hasPendingMessages() && !job.wait,
           "Only for child assignments after resolving pending work and reports");
       });
       m.stage = p;
@@ -208,7 +209,8 @@ export function registerTools(pi: ExtensionAPI, member: (ctx: ExtensionContext) 
       const m = await member(ctx);
       await m.decide((db, job) => {
         check(!draining(db, job), "Starts paused; defer handoff until resumed");
-        check(!m.workers && !ctx.hasPendingMessages(), "Resolve pending input and local workers first");
+        check(!m.standaloneWorkers && !db.working(job.id) && !ctx.hasPendingMessages() &&
+          !db.pending(job.id).some(mail => mail.kind === "worker" && !mail.receipt), "Resolve pending input and local workers first");
       }, directive(m, p.review));
       m.handoff = p;
       return result("Refresh requested at the next safe boundary.", {}, true);

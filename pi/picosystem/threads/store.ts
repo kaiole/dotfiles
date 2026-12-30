@@ -63,6 +63,30 @@ UPDATE assignments SET state='interrupted',revision=revision+1,wait=NULL,slot=0,
   WHERE admitted=0 AND state IN ('running','waiting');
 PRAGMA user_version=3;`;
 
+// Runs, not names: a continued worker can have multiple outstanding results.
+// Keep process ownership beyond the interactive runtime's lifetime. Only
+// delivery uses the normal outbox; a queued invocation is never replayed.
+const workerSchema = `
+ALTER TABLE assignments ADD COLUMN workerLimit INTEGER NOT NULL DEFAULT 32;
+CREATE TABLE workers (
+  id TEXT PRIMARY KEY, assignment TEXT NOT NULL REFERENCES assignments, revision INTEGER NOT NULL,
+  owner TEXT NOT NULL, name TEXT NOT NULL, session TEXT NOT NULL, agent TEXT NOT NULL,
+  cwd TEXT NOT NULL, checkout TEXT NOT NULL, writable INTEGER NOT NULL, parallel INTEGER NOT NULL,
+  background INTEGER NOT NULL, pid INTEGER, birth TEXT,
+  state TEXT NOT NULL CHECK(state IN ('queued','starting','running','done','failed','cancelled','lost')),
+  message TEXT REFERENCES messages, discarded INTEGER NOT NULL DEFAULT 0, foregroundSettled INTEGER NOT NULL DEFAULT 0
+) STRICT;
+CREATE INDEX assignment_workers ON workers(assignment,state);
+CREATE INDEX executing_workers ON workers(state,checkout) WHERE state IN ('starting','running');
+PRAGMA user_version=4;`;
+
+export interface Worker {
+  id: string; assignment: string; revision: number; owner: string; name: string; session: string; agent: string;
+  cwd: string; checkout: string; writable: number; parallel: number; background: number;
+  pid: number | null; birth: string | null; message: string | null; discarded: number; foregroundSettled: number;
+  state: "queued" | "starting" | "running" | "done" | "failed" | "cancelled" | "lost";
+}
+
 export interface Thread {
   id: string; origin: string | null; name: string; cwd: string; checkout: string;
   file: string | null; saved: number; anchor: string | null; pinned: number; diverged: number;
@@ -73,7 +97,7 @@ export interface Assignment {
   state: "planned" | "queued" | "running" | "waiting" | "interrupted" | "cancelled" | "completed" | "failed";
   wait: "user" | "parent" | "children" | "paused" | null; outcome: string | null; priority: number; parallel: number;
   detached: number; paused: number; subtree: number; pauseGeneration: number;
-  slot: number; attempt: number; admitted: number; capacity: number;
+  slot: number; attempt: number; admitted: number; capacity: number; workerLimit: number;
 }
 export interface Runtime {
   thread: string; token: string; started: number; pid: number | null; birth: string | null; pane: string | null;
@@ -81,7 +105,7 @@ export interface Runtime {
 }
 export interface Mail {
   id: string; sender: string; recipient: string; attempt: number;
-  kind: "brief" | "report" | "question" | "reply" | "update" | "progress" | "intervention" | "recovery";
+  kind: "brief" | "report" | "question" | "reply" | "update" | "progress" | "intervention" | "recovery" | "worker";
   content: string; replyTo: string | null; receipt: string | null; handled: number;
 }
 
@@ -121,12 +145,14 @@ export function ledgerBusy(error: unknown) {
   return (Number((error as { errcode?: number } | null)?.errcode) & 255) === 5;
 }
 
+export const contentionMs = 15_000;
+
 // Retry only a synchronous ledger decision: BEGIN didn't run the callback or
 // the entire transaction rolled back. No tools, launches, input mutations or
 // notifications in fn. Yield between attempts; re-read owner and controls each
 // time. SQLite handles short waits (including COMMIT) within an attempt.
 export async function retryBusy<T>(fn: () => T, signal?: AbortSignal) {
-  const deadline = performance.now() + 15_000;
+  const deadline = performance.now() + contentionMs;
   for (let backoff = 40; ; backoff = Math.min(400, backoff * 2)) {
     signal?.throwIfAborted();
     try { return fn(); } catch (error) {
@@ -150,12 +176,13 @@ export class Store {
     try {
       this.db.exec("PRAGMA busy_timeout=250; PRAGMA foreign_keys=ON");
       const version = () => this.get<{ user_version: number }>("PRAGMA user_version")!.user_version;
-      if (version() < 3) this.write(() => {
+      if (version() < 4) this.write(() => {
         if (!version()) this.db.exec(schema);
         if (version() === 1) this.db.exec(pauseSchema);
         if (version() === 2) this.db.exec(admissionSchema);
+        if (version() === 3) this.db.exec(workerSchema);
       });
-      check(version() === 3, "Unsupported threads.db version");
+      check(version() === 4, "Unsupported threads.db version");
     } catch (error) { this.close(); throw error; }
   }
 
@@ -195,6 +222,18 @@ export class Store {
     return this.all<Assignment>(`SELECT * FROM assignments WHERE parent=? AND detached=0
       AND state NOT IN ('completed','failed','cancelled') ORDER BY priority DESC,rowid`, parent);
   }
+  // Cancel removes an assignment from children() immediately, not its
+  // executing processes. Keep the barrier up each cancelled, attached link.
+  private outstanding(column: "id" | "thread", value: string) {
+    return !!this.get(`WITH RECURSIVE owners(id) AS (
+      SELECT id FROM assignments WHERE ${column}=?
+      UNION ALL SELECT a.id FROM assignments a JOIN owners o ON a.parent=o.id
+        WHERE a.state='cancelled' AND a.detached=0
+    ) SELECT 1 FROM owners JOIN workers w ON w.assignment=owners.id
+      WHERE w.state IN ('queued','starting','running') LIMIT 1`, value);
+  }
+  working(assignment: string) { return this.outstanding("id", assignment); }
+  occupied(thread: string) { return this.outstanding("thread", thread); }
   pauses(target: string) {
     return this.all<{ issuer: string; id: string }>("SELECT issuer,id FROM pauses WHERE target=?", target);
   }

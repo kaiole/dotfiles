@@ -83,7 +83,7 @@ function schemas(dir, settings) {
       assert.ok(data.subagents, 'missing subagents settings');
       const capacity = { type: 'integer', minimum: 1 };
       schema.properties.threads = { type: 'object', additionalProperties: false, required: ['capacity'],
-        properties: { capacity, global: capacity } };
+        properties: { capacity, global: capacity, workers: capacity } };
     }
     if (name === 'settings' || name === 'keybindings') schema.additionalProperties = false;
     const errors = [...Value.Errors(schema, data)];

@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, afterEach, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { RpcClient, type UsageRecord } from "@earendil-works/pi-coding-agent";
+import type { WorkerLink } from "../../workers.ts";
 import delegate from "../index.ts";
 import { discoverAgents, parseAgent } from "../src/agents.ts";
 
@@ -53,8 +54,10 @@ function setup(settings: Record<string, unknown> = {}, sessionId = `parent-${++s
   const activities: { active: number; queued: number }[] = [];
   const delivered: number[] = [];
   const usage: UsageRecord[] = [];
+  let link!: WorkerLink;
   const pi = {
     events: { emit(name: string, counts: { active: number; queued: number }) {
+      if (name === "delegate:connect") { link = counts as unknown as WorkerLink; return; }
       assert.equal(name, "delegate:activity");
       activities.push(counts);
       delivered.push(sent.length);
@@ -89,7 +92,7 @@ function setup(settings: Record<string, unknown> = {}, sessionId = `parent-${++s
   const shutdown = async () => { await handlers.get("session_shutdown")?.({ type: "session_shutdown", reason: "quit" }, ctx); };
   open.push(shutdown);
   const emit = (type: string, event: object = {}) => handlers.get(type)?.({ type, ...event }, ctx);
-  return { tools, list, sent, statuses, activities, delivered, usage, call, sessionId, shutdown, emit, ctx };
+  return { tools, list, sent, statuses, activities, delivered, usage, call, sessionId, shutdown, emit, ctx, link };
 }
 
 async function until(check: () => boolean, ms: number) {
@@ -447,13 +450,16 @@ test("session shutdown releases waiters, kills background workers and drops thei
 });
 
 test("subagent_cancel kills an active background worker without starting another turn", async () => {
-  const { call, sent, usage, delivered } = setup();
+  const { call, sent, usage, delivered, ctx, link } = setup();
   await call("subagent", { agent: "sleeper", task: "SLEEP", background: true });
   await until(() => pgrep("sleep 47.31"), 15_000);
   await call("subagent_cancel", { name: "sleeper-1" });
   await until(() => sent.length === 1 && !pgrep("sleep 47.31"), 6000);
   assert.equal(sent[0]!.message.details.status, "cancelled");
   assert.equal(sent[0]!.options.triggerTurn, false);
+  assert.equal(link.pending(), true);
+  Object.assign(ctx.sessionManager, { getEntries: () => [{ type: "custom_message", details: sent[0]!.message.details }] });
+  assert.equal(link.pending(), false); // no subagent_wait required before starting a thread
   assert.equal(usage[0]!.usage.totalTokens, 12);
   assert.deepEqual(delivered, [0, 1]);
 });
@@ -509,6 +515,48 @@ test("continuation preserves session and capabilities, updates model and effort 
   assert.equal(last.details.previous.length, 2);
   assert.equal(readdirSync(join(taskDir(first.sessionId, name), "session")).length, 1);
   await assert.rejects(reloaded.call("subagent_continue", { name: "missing", message: "x" }), /No subagent named 'missing'/);
+});
+
+test("continuations stay in the original directory and require the saved transcript", async () => {
+  const { call, sessionId } = setup();
+  const name = "aliased";
+  const cwd = join(home, "alias");
+  symlinkSync(workdir, cwd);
+  await call("subagent", { name, agent: "mock", task: "one", cwd });
+  const dir = taskDir(sessionId, name);
+  assert.equal(JSON.parse(readFileSync(join(dir, "meta.json"), "utf8")).loadout.cwd, realpathSync(workdir));
+  rmSync(cwd);
+  symlinkSync(home, cwd);
+  const again = () => call("subagent_continue", { name, message: "two" });
+  assert.match((await again()).content[0].text, /Echo: one \| two$/);
+  rmSync(join(dir, "session"), { recursive: true });
+  await assert.rejects(again(), /transcript.*fresh/i);
+});
+
+test("worker ownership fences both sides of a thread boundary, including persisted continuations", async () => {
+  const a = setup();
+  const owner = { assignment: "first", revision: 1 };
+  const scope = () => ({ owner, enqueue() { throw new Error("paused while enqueueing"); }, pending: () => true });
+  const task = { agent: "mock", name: "restricted", task: "one", background: true };
+  const again = { name: task.name, message: "two" };
+  await a.call("subagent", { ...task, background: false, name: "ordinary" });
+  a.link.binding = scope;
+  await assert.rejects(a.call("subagent_continue", { ...again, name: "ordinary" }), /different assignment/);
+  await assert.rejects(a.call("subagent", task), /paused while enqueueing/);
+  assert.match(await a.list(), /restricted .*failed · first r1/);
+  assert.match((await a.call("subagent_wait", {})).content[0].text, /result is queued/);
+  assert.deepEqual(a.sent, []);
+  await a.shutdown();
+  const b = setup({}, a.sessionId);
+  await assert.rejects(b.call("subagent_continue", again), /different assignment/);
+  b.link.binding = scope;
+  owner.revision++;
+  await assert.rejects(b.call("subagent_continue", again), /different assignment/);
+  owner.revision--;
+  owner.assignment = "second";
+  await assert.rejects(b.call("subagent_continue", again), /different assignment/);
+  owner.assignment = "first";
+  await assert.rejects(b.call("subagent_continue", again), /transcript.*fresh/i);
 });
 
 test("truncation saves the full result and returns its path", async () => {
@@ -656,7 +704,7 @@ for (const prompt of ["DRAIN", "CLEARED", "CLEARED_STEER", "DURING"]) {
       await client.start();
       await client.setSteeringMode("one-at-a-time");
       await client.prompt("ABORT_QUEUE");
-      await until(() => continued === 1, 10_000);
+      await until(() => continued === 2, 10_000);
       const abort = client.abort();
       await until(() => ending, 10_000);
       if (prompt === "DURING") await client.clearQueue();

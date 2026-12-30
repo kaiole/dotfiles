@@ -1,7 +1,8 @@
 import { existsSync, readFileSync, realpathSync, writeSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { getAgentDir, getPackageDir, stripFrontmatter, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { getAgentDir, getPackageDir, stripFrontmatter, type ExtensionAPI, type ExtensionContext, type SessionEntry } from "@earendil-works/pi-coding-agent";
+import type { WorkerLink } from "../workers.ts";
 import { Conversation } from "./conversation.ts";
 import { database, Member } from "./member.ts";
 import { check, retryBusy, Store } from "./store.ts";
@@ -17,11 +18,18 @@ function standalone() {
   return ["dist/cli.js", "dist/bundle/cli.js"].some(path => cli === join(getPackageDir(), path));
 }
 
+function threadHistory(entry: SessionEntry) {
+  if (entry.type === "custom_message") return entry.customType === "thread-mail" || entry.customType === "thread-next";
+  if (entry.type !== "message" || entry.message.role !== "toolResult") return false;
+  return entry.message.toolName.startsWith("thread_") || !!(entry.message.details as { threadWorker?: string })?.threadWorker;
+}
+
 export default function threads(pi: ExtensionAPI) {
   if (process.env.PI_SUBAGENT === "1") return;
   let current: Member | undefined;
   const conversation = new Conversation();
-  let workers = false;
+  let standaloneWorkers = false;
+  let link: WorkerLink | undefined;
   let disabled = false;
   let inherited = false;
   let unavailable = false;
@@ -36,7 +44,8 @@ export default function threads(pi: ExtensionAPI) {
       const db = new Store(path);
       try { current = new Member(pi, ctx, db, dir); }
       catch (error) { db.close(); throw error; }
-      current.workers = workers;
+      current.standaloneWorkers = standaloneWorkers;
+      current.link = link;
     }
     return current;
   }
@@ -48,7 +57,9 @@ export default function threads(pi: ExtensionAPI) {
     if (current || unavailable || disabled || !file) return;
     if (!token && !existsSync(path)) return;
     let db: Store | undefined;
-    let coordinated = !!token;
+    // A fork has a new session ID, but copies invocation IDs verbatim. It
+    // needs the projection hooks even before it gets its own assignment.
+    let coordinated = !!token || inherited;
     try {
       const ledger = db = await retryBusy(() => new Store(path));
       const id = ctx.sessionManager.getSessionId();
@@ -62,7 +73,8 @@ export default function threads(pi: ExtensionAPI) {
         await delay(100);
       }
       current = await retryBusy(() => new Member(pi, ctx, ledger, dir, token));
-      current.workers = workers;
+      current.standaloneWorkers = standaloneWorkers;
+      current.link = link;
       const attached = current;
       const job = await retryBusy(() => attached.current());
       if (job?.state === "interrupted") current.warn(`${job.outcome}; inspect /threads show .`);
@@ -92,12 +104,10 @@ export default function threads(pi: ExtensionAPI) {
   pi.on("session_start", async (_event, ctx) => {
     const token = process.env.PI_THREADS_TOKEN;
     delete process.env.PI_THREADS_TOKEN;
+    inherited = !!ctx.sessionManager.getHeader()?.parentSession && ctx.sessionManager.getEntries().some(threadHistory);
     await attach(ctx, token);
-    if (!current?.current() && ctx.sessionManager.getHeader()?.parentSession) {
-      inherited = ctx.sessionManager.getBranch().some(e =>
-        e.type === "custom_message" && e.customType === "thread-mail" ||
-        e.type === "message" && e.message.role === "toolResult" && e.message.toolName.startsWith("thread_"));
-      if (inherited) ctx.ui.notify("Fork has no thread authority. Set a new directive with /threads scope before delegating.", "warning");
+    if (inherited && !disabled && !current?.current()) {
+      ctx.ui.notify("Fork has no thread authority. Set a new directive with /threads scope before delegating.", "warning");
     }
   });
   pi.on("input", async (event, ctx) => {
@@ -146,7 +156,6 @@ export default function threads(pi: ExtensionAPI) {
   });
   pi.on("ui_prompt_start", () => { if (current) current.dialog = true; });
   pi.on("ui_prompt_end", () => { if (current) current.dialog = false; });
-  pi.on("session_before_compact", () => { if (current) current.compacting = true; });
   pi.on("session_compact", () => { if (current) current.compacting = false; });
   pi.on("session_compact_failed", () => { if (current) current.compacting = false; });
   pi.on("session_info_changed", async ({ name }) => {
@@ -159,21 +168,31 @@ export default function threads(pi: ExtensionAPI) {
     const m = current;
     if (!m) return;
     try {
-      const denial = await m.guard(() => m.beforeTool(event.toolName, event.input), ctx.signal);
+      const denial = await m.guard(() => m.beforeTool(event.toolName, event.input, event.parentToolCallId), ctx.signal);
       if (denial) return { block: true, reason: denial };
+      if (m.assigned && !link && (event.toolName === "subagent" || event.toolName === "subagent_continue")) {
+        return { block: true, reason: "Delegate is not connected to Threads. Start a fresh Pi with both extensions." };
+      }
     } catch (error) {
       m.warn(String(error));
       return { block: true, reason: String(error), terminate: true };
     }
   });
+  const disconnect = pi.events.on("delegate:connect", data => {
+    link = data as WorkerLink;
+    link.binding = () => current?.binding();
+    link.closing = () => current?.stopWorkers();
+    if (current) current.link = link;
+  });
   const off = pi.events.on("delegate:activity", data => {
-    const { active, queued } = data as { active: number; queued: number };
-    workers = active + queued > 0;
-    if (current) current.workers = workers;
+    const { active, queued, managed = 0 } = data as { active: number; queued: number; managed?: number };
+    standaloneWorkers = active + queued > managed;
+    if (current) current.standaloneWorkers = standaloneWorkers;
   });
   pi.on("session_shutdown", () => {
     disabled = true;
     off();
+    disconnect();
     return current?.shutdown();
   });
   // The first thread command/tool also claims an ordinary Pi session.

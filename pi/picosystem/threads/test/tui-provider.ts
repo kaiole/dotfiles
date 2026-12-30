@@ -11,10 +11,12 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 const root = process.env.THREADS_TUI_DIR!;
 const cwd = join(root, "child checkout");
+const worker = process.env.PI_SUBAGENT === "1";
 const cost = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
 
 function trace(event: string) {
-	appendFileSync(join(root, "events"), `${process.env.TMUX_PANE} ${event}\n`);
+	// Headless Pi inherits the owner's TMUX_PANE, but not its settlement lifecycle.
+	appendFileSync(join(root, "events"), `${worker ? "worker" : process.env.TMUX_PANE} ${event}\n`);
 }
 
 function text({ content }: Message) {
@@ -30,6 +32,155 @@ function respond(messages: Message[]): ToolCall | string {
 	const results = messages.filter(m => m.role === "toolResult");
 	const result = results.at(-1);
 	const systemText = JSON.stringify(messages.filter(m => m.role === "system"));
+	if (worker) {
+		assert.equal(process.env.PI_OFFLINE, "1");
+		assert.equal(process.env.HOME, root);
+		assert.equal(process.cwd(), join(root, "parent"));
+		assert(process.argv.includes("--no-extensions") && process.argv.some(a => a.endsWith("/tui-provider.ts")));
+		if (users.includes("PROFILE_ROOT")) {
+			const profile = users.match(/CHECK_PROFILE:(\w+)/)?.[1];
+			assert.match(users, /Headless worker:/);
+			const tools = getCurrentTools(messages).map(t => t.name).sort().join(",");
+			if (result) {
+				assert(!result.isError, text(result));
+				if (profile === "web") assert.match(text(result), /offline web_search_exa/);
+				return `Checked profile:${profile}.`;
+			}
+			if (profile === "workspace") {
+				assert.equal(tools, "bash,edit,find,grep,ls,read,write");
+				return call("bash", { command: "node ../worker-gate.mjs", timeout: 45 });
+			}
+			if (profile === "readonly") {
+				assert.equal(tools, "find,git_diff,git_log,git_show,git_status,grep,ls,read");
+				return call("read", { path: "worker.txt" });
+			}
+			assert.equal(profile, "web");
+			assert.equal(tools, "mcp__exa__web_fetch_exa,mcp__exa__web_search_exa");
+			return call("mcp__exa__web_search_exa", {});
+		}
+		assert.match(systemText, /GATED_PROFILE/);
+		assert.match(users, /WORKER_TASK/);
+		assert.match(users, /BACKGROUND_ROOT/); // inherited directive, not just the worker task
+		if (users.includes("WORKER_TASK:second")) {
+			if (!users.includes("REVIEW_SECOND")) return "Second answer.";
+			assert.equal(users.split("Headless worker:").length, 3);
+			return "Continuation verified.";
+		}
+		if (!result) {
+			const command = "node ../worker-gate.mjs" + (users.includes("BACKGROUND_ROOT:KILL") ? " --stream" : "");
+			return call("bash", { command, timeout: 45 });
+		}
+		assert(!result.isError, text(result));
+		assert.match(text(result).trim(), /^[a-f0-9-]+$/);
+		return `Worker answer:${text(result).trim()}`;
+	}
+	if (users.includes("PROFILE_ROOT")) {
+		if (!result) return call("thread_create", { key: "later", name: "later", cwd: ".", brief: "DISPATCH_CHILD" });
+		const profiles = ["workspace", "readonly", "web"];
+		if (result.toolName !== "thread_handoff") {
+			assert(!result.isError, text(result));
+			const agent = profiles[results.length - 1];
+			if (agent) return call("subagent", {
+				agent, model: "threads-test/mock", thinking: "off", background: true, name: agent, task: `CHECK_PROFILE:${agent}`,
+			});
+			return call("thread_handoff", { summary: "Too early", next: "Must not run" });
+		}
+		assert(result.isError && text(result).includes("local workers"), "Premature handoff accepted");
+		if (!users.includes("Dispatched.") || !profiles.every(p => users.includes(`Checked profile:${p}.`))) return "Waiting for checks.";
+		assert.doesNotMatch(systemText, /Do not announce completion/);
+		return "Reviewed all profiles.";
+	}
+	if (users.includes("MASKED_FORK") || users.includes("MASKED_COMPACTION")) {
+		assert.doesNotMatch(JSON.stringify(messages), /Worker answer:|Second answer\./);
+		// A split-turn summary also makes a separate prefix-only request.
+		if (!users.includes("MASKED_COMPACTION") || users.includes("BACKGROUND_OWNER")) {
+			assert.match(JSON.stringify(messages), /Obsolete worker result discarded/);
+		}
+		if (users.includes("MASKED_COMPACTION")) return "Summary masked.";
+		if (users.includes("MASKED_FORK_SCOPED")) {
+			assert.match(systemText, /INDEPENDENT_FORK_SCOPE/);
+			assert.doesNotMatch(systemText, /BACKGROUND_ROOT/);
+			return "Scoped fork masked.";
+		}
+		return "Fork masked.";
+	}
+	const mode = users.match(/BACKGROUND_OWNER:(\w+)/)?.[1];
+	if (mode) {
+		const start = (name: string) => call("subagent", {
+			agent: "gated", model: "threads-test/mock", thinking: "off", background: true, name, task: `WORKER_TASK:${name}`,
+		});
+		const complete = (summary: string) => call("thread_complete", {
+			summary, changes: "Fixture edits", verification: "Checked", issues: "None",
+		});
+		if (!result) return start("first");
+		const answer = users.match(/Worker answer:([a-f0-9-]+)/)?.[1];
+		if (mode === "FORK" && answer) {
+			const params = { ...start("second").arguments, background: false };
+			if (results.length === 1) return call("codemode", { code: `return await tools.subagent(${JSON.stringify(params)})` });
+			if (result.toolName === "codemode") {
+				assert.match(text(result), /foreground workers directly/);
+				return call("subagent", params);
+			}
+			assert.match(text(result), /Second answer\./);
+			return "Stopped without a report."; // interrupts before settlement
+		}
+		// The refused attempt remains the last tool result when mail wakes the idle owner.
+		const early = mode === "IDLE" && result.toolName === "thread_complete" &&
+			results.filter(r => r.toolName === "thread_complete").length === 1;
+		if (early) {
+			assert(result.isError, "Premature report accepted");
+			if (!answer) return "Waiting for worker.";
+		} else assert(!result.isError, text(result));
+		if (mode === "CANCEL") {
+			if (users.includes("Subagent first was cancelled.")) {
+				if (result.toolName === "thread_complete") return "Cancellation reviewed.";
+				return complete("Worker cancellation confirmed.");
+			}
+			if (users.includes("STOP_ONE") && result.toolName === "subagent") return call("subagent_cancel", { name: "first" });
+			return "Waiting for cancellation.";
+		}
+		if (mode === "PAUSE") {
+			if (results.length === 1) return start("second");
+			if (!answer || !users.includes("Second answer.")) return "Waiting for both.";
+			if (result.toolName === "thread_complete") return "Worker reviewed.";
+			if (result.toolName === "subagent_continue") {
+				assert.match(text(result), /Continuation verified/);
+				return complete(`Accepted:${answer}`);
+			}
+			return call("subagent_continue", { name: "second", message: "REVIEW_SECOND" });
+		}
+		if (answer) {
+			assert(mode === "IDLE" || mode === "WAIT", "Stale result after stop");
+			if (result.toolName === "thread_complete" && !early) return "Worker reviewed.";
+			return complete(`Accepted:${answer}`);
+		}
+		if (mode === "INTERRUPT" && results.length === 1) return start("second");
+		if (mode === "WAIT") {
+			assert.equal(result.toolName, "subagent", "Missing mail immediately after subagent_wait");
+			return call("subagent_wait", {});
+		}
+		if (mode === "IDLE") {
+			if (result.toolName === "subagent") return call("edit", {
+				path: "owner.txt", edits: [{ oldText: "END", newText: "independent\nEND" }],
+			});
+			assert.equal(result.toolName, "edit");
+			return complete("Premature");
+		}
+		return "Waiting for worker.";
+	}
+	const background = users.match(/BACKGROUND_ROOT:(\w+)/);
+	if (background) {
+		assert.doesNotMatch(users, /REJECTED_INPUT/);
+		if (!result) return call("thread_create", {
+			key: "owner", name: "owner", cwd: ".", brief: `BACKGROUND_OWNER:${background[1]}`,
+		});
+		assert(!result.isError, text(result));
+		assert.doesNotMatch(users, /Premature|\[subagent /);
+		if (users.includes("Interrupted:")) return "Inspect interrupted owner.";
+		if (users.includes("Worker cancellation confirmed.")) return "Reviewed cancellation.";
+		const summary = users.match(/Accepted:[a-f0-9-]+/)?.[0];
+		return summary ?? "Waiting for owner.";
+	}
 	const limit = "Don't run native tests for this effort.";
 	if (users.includes("SCOPE_CHILD") || users.includes("UNRELATED_CHILD")) {
 		assert(!systemText.includes("PRIVATE_CONTEXT"));
@@ -297,6 +448,10 @@ function respond(messages: Message[]): ToolCall | string {
 export default function (pi: ExtensionAPI) {
 	pi.on("session_start", (event, ctx) => trace(`${event.reason} ${ctx.sessionManager.getSessionId()} ${process.pid}`));
 	pi.on("ui_prompt_start", event => trace(event.kind));
+	if (worker) pi.on("tool_execution_update", () => trace("streaming"));
+	pi.on("tool_execution_start", event => {
+		if (event.toolName === "subagent_wait") trace("waiting-in-tool");
+	});
 	pi.on("agent_settled", (_event, ctx) => trace(ctx.isIdle() ? "settled" : "busy"));
 	pi.registerProvider("threads-test", {
 		api: "threads-test-api", apiKey: "fixture", baseUrl: "https://unused.invalid",
@@ -331,6 +486,7 @@ export default function (pi: ExtensionAPI) {
 					}
 				}
 				const answer = respond(messages);
+				if (worker) Object.assign(output.usage, { input: 10, output: 2, totalTokens: 12 });
 				trace(typeof answer === "string" ? `reply ${answer}` : `call ${answer.name}`);
 				await options?.onProviderStreamEvent?.(answer, model);
 				options?.signal?.throwIfAborted();

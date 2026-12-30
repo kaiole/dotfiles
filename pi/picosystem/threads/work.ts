@@ -15,11 +15,11 @@ export interface Brief extends Location {
 }
 export interface Outcome { summary: string; changes: string; verification: string; issues: string; failed?: boolean }
 
-export function root(db: Store, thread: string, directive: string, source: string, capacity: number) {
+export function root(db: Store, thread: string, directive: string, source: string, capacity: number, workerLimit = 32) {
   check(directive.trim(), "No interactive directive captured. Use /threads scope to set one first.");
   const id = short();
-  db.run(`INSERT INTO assignments(id,thread,root,brief,constraintsText,source,state,capacity,admitted)
-    VALUES(?,?,?,'Coordinator',?,?,'waiting',?,1)`, id, thread, id, directive, source, capacity);
+  db.run(`INSERT INTO assignments(id,thread,root,brief,constraintsText,source,state,capacity,admitted,workerLimit)
+    VALUES(?,?,?,'Coordinator',?,?,'waiting',?,1,?)`, id, thread, id, directive, source, capacity, workerLimit);
   return db.job(id);
 }
 
@@ -40,7 +40,7 @@ export function create(db: Store, parent: Assignment, spec: Brief) {
       "Reuse needs an idle, saved thread in this cwd with a reconciled branch");
     check(db.get("SELECT 1 FROM assignments WHERE thread=? AND root=?", thread, parent.root),
       "Reuse only within this coordination tree; send a fresh brief instead");
-    check(!db.runtime(thread)?.busy, "Thread is busy");
+    check(!db.runtime(thread)?.busy && !db.occupied(thread), "Thread or its workers are busy");
   } else {
     db.run("INSERT INTO threads(id,origin,name,cwd,checkout) VALUES(?,?,?,?,?)", thread, parent.thread, spec.name, spec.cwd, spec.checkout);
   }
@@ -122,24 +122,45 @@ export function canDispatch(db: Store, parent: Assignment) {
     !held(db, parent) && !draining(db, parent);
 }
 
+// One assignment may deliberately split files among its own workers. A
+// different writer still has to respect their actual checkout, even while
+// their owner is idle or has gone offline.
+function workerCheckoutBusy(db: Store, checkout: string, assignment: string) {
+  return !!db.get(`SELECT 1 FROM workers WHERE state IN ('starting','running')
+    AND writable=1 AND parallel=0 AND checkout=? AND assignment<>?`, checkout, assignment);
+}
+
+export function checkoutBusy(db: Store, checkout: string, assignment: string, worker = false) {
+  // A human dialog releases thread capacity, but its answer can resume the
+  // caller immediately. Do not lend that checkout to a headless writer.
+  return workerCheckoutBusy(db, checkout, assignment) || !!db.get(`SELECT 1 FROM assignments a JOIN threads t ON a.thread=t.id
+    WHERE (a.slot=1 OR (? AND a.wait='user')) AND a.parallel=0 AND t.checkout=? AND a.id<>?`,
+  Number(worker), checkout, assignment);
+}
+
 // Occupancy counts reservations and executing children, not idle Pi processes.
 // The root needs no slot. A human can always answer a prompt, even at the cap.
 export function room(db: Store, job: Assignment, globalLimit: number) {
   if (job.slot) return true;
-  const all = db.all<{ root: string; parent: string | null; checkout: string; parallel: number }>(
-    "SELECT a.root,a.parent,t.checkout,a.parallel FROM assignments a JOIN threads t ON a.thread=t.id WHERE a.slot=1");
   if (job.parent) {
-    const children = all.filter(a => a.parent);
+    const children = db.all<{ root: string }>("SELECT root FROM assignments WHERE slot=1 AND parent IS NOT NULL");
     if (globalLimit && children.length >= globalLimit) return false;
     if (children.filter(a => a.root === job.root).length >= job.capacity) return false;
   }
   const checkout = db.thread(job.thread)!.checkout;
-  return job.parallel || !all.some(a => a.checkout === checkout && !a.parallel);
+  return job.parallel || !checkoutBusy(db, checkout, job.id);
+}
+
+// Human input can override interactive capacity, never a worker reservation.
+export function tryBusy(db: Store, job: Assignment) {
+  if (!job.parallel && workerCheckoutBusy(db, db.thread(job.thread)!.checkout, job.id)) return false;
+  db.run("UPDATE assignments SET state='running',wait=NULL,slot=1 WHERE id=?", job.id);
+  db.run("UPDATE runtimes SET busy=1 WHERE thread=?", job.thread);
+  return true;
 }
 
 export function busy(db: Store, job: Assignment) {
-  db.run("UPDATE assignments SET state='running',wait=NULL,slot=1 WHERE id=?", job.id);
-  db.run("UPDATE runtimes SET busy=1 WHERE thread=?", job.thread);
+  check(tryBusy(db, job), "Checkout busy with another assignment's worker; wait for it to stop");
 }
 
 export function wait(db: Store, job: Assignment, reason: Assignment["wait"]) {
@@ -156,10 +177,20 @@ function revoke(db: Store, job: Assignment) {
   db.run("UPDATE permissions SET state='revoked' WHERE assignment=? AND state='allowed'", job.id);
 }
 
+// An interrupted generation's mail must not wake the next one. Preserve the
+// payload and distinguish discarded deliveries from successful processing.
+function retireResults(db: Store, id: string) {
+  db.run(`UPDATE workers SET discarded=1 WHERE assignment=? AND (
+    (background=0 AND foregroundSettled=0) OR message IN
+    (SELECT id FROM messages WHERE recipient=? AND handled=0))`, id, id);
+  db.run("UPDATE messages SET handled=1 WHERE recipient=? AND kind='worker' AND handled=0", id);
+}
+
 export function interrupt(db: Store, job: Assignment, reason: string) {
   if (!active(job) || job.state === "interrupted") return;
   db.run("UPDATE assignments SET state='interrupted',revision=revision+1,wait=NULL,slot=?,outcome=? WHERE id=?", outstanding(db, job), reason, job.id);
   revoke(db, job);
+  retireResults(db, job.id);
   yieldReservations(db, job, false);
   inform(db, job, `Interrupted: ${reason}. Inspect before continuing; don't replay edits.`);
 }
@@ -168,8 +199,30 @@ export function finish(db: Store, job: Assignment, state: "cancelled" | "failed"
   db.run("UPDATE assignments SET state=?,outcome=?,slot=?,wait=NULL WHERE id=?",
     state, outcome, state === "cancelled" ? outstanding(db, job) : 0, job.id);
   revoke(db, job);
+  if (state === "cancelled") retireResults(db, job.id);
   db.run("DELETE FROM pauses WHERE target=? OR issuer=?", job.id, job.id);
   if (notify) inform(db, job, `${state}: ${outcome}`);
+}
+
+// A cancellation report can arrive before the worker owner has even
+// observed the stop. Wake the first responsible ancestor on actual drain.
+export function workerDrained(db: Store, job: Assignment) {
+  if (job.state !== "cancelled") return;
+  while (coordinator(job)) {
+    const parent = db.job(job.parent!);
+    if (parent.state !== "cancelled") {
+      if (active(parent) && !db.working(job.id)) {
+        post(db, job, parent.id, "update", "Cancelled assignment's workers have stopped. Check for partial edits.");
+      }
+      return;
+    }
+    job = parent;
+  }
+}
+
+export function loseWorker(db: Store, id: string, token: string, job: Assignment) {
+  if (db.run(`UPDATE workers SET state='lost',discarded=1 WHERE id=? AND owner=?
+    AND state IN ('queued','starting','running')`, id, token)) workerDrained(db, job);
 }
 
 // Only a direct thread_cancel caller gets the decision as a tool result.
@@ -203,7 +256,7 @@ export function takeOver(db: Store, parent: Assignment, id: string, evidence: st
   check(coordinator(job) === parent.id && job.state === "interrupted", "Expected your direct interrupted child");
   check(evidence.trim(), "Describe the partial work and what you checked");
   const runtime = db.runtime(job.thread);
-  check(!job.slot && (!runtime || (runtime.pid && !runtime.busy && !runtime.closing)), "Wait for the child to stop");
+  check(!job.slot && !db.working(job.id) && (!runtime || (runtime.pid && !runtime.busy && !runtime.closing)), "Wait for the child and its workers to stop");
   check(!db.children(id).length, "Resolve the child's assignments first");
   check(!humanStop(db, job) && !held(db, parent) && !db.thread(parent.thread)!.diverged,
     "Human stop or scope change; inspect /threads before continuing");
@@ -325,7 +378,7 @@ export function control(db: Store, job: Assignment, action: Control, tree: boole
     db.run("DELETE FROM pauses WHERE target=?", job.id);
     if (job.state !== "interrupted") return;
     const runtime = db.runtime(job.thread);
-    check(!runtime?.busy, "Wait for the interrupted turn to stop first");
+    check(!runtime?.busy && !db.working(job.id), "Wait for the interrupted turn and workers to stop first");
     check(job.admitted || !job.detached, "Unadmitted detached assignment. Inspect and cancel instead of resuming.");
     bind(db, job.thread);
     const thread = db.thread(job.thread)!;

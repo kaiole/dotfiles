@@ -6,8 +6,10 @@
 import json
 import os
 from pathlib import Path
+import select
 import shutil
 import signal
+import socket
 import sqlite3
 import subprocess
 import sys
@@ -297,6 +299,298 @@ class ThreadsTUI(unittest.TestCase):
         self.assertEqual(db.execute("SELECT state FROM assignments").fetchall(), [("completed",)] * 2)
         self.assertEqual(db.execute("SELECT kind, handled FROM messages ORDER BY rowid").fetchall(),
                          [("brief", 1), ("report", 1)])
+
+    def listen_for_worker(self):
+        shutil.copyfile(THREADS / "test/worker-gate.mjs", self.root / "worker-gate.mjs")
+        listener = socket.socket(socket.AF_UNIX)
+        self.addCleanup(listener.close)
+        listener.bind(str(self.root / "worker.sock"))
+        listener.listen(1)
+        listener.settimeout(2)
+        return listener
+
+    def accept_worker(self, listener):
+        self.wait("worker in gated bash", lambda: select.select([listener], [], [], 0)[0])
+        self.gate, _ = listener.accept()
+        self.addCleanup(self.gate.close)  # EOF also releases the tool on test failure, without editing
+        listener.close()
+
+    def test_background_coordinator(self):
+        # Add the mock provider to copies of the bundled profiles. Only the
+        # web worker should reach the stdio MCP fixture (never the network).
+        delegate = THREADS.parent / "delegate"
+        profiles = self.agent / "agents"
+        profiles.mkdir()
+        provider = json.dumps(str(THREADS / "test/tui-provider.ts"))
+        for name in ("workspace", "readonly", "web"):
+            source = (delegate / "agents" / f"{name}.md").read_text()
+            source = source.replace("../src/git.ts", json.dumps(str(delegate / "src/git.ts")))
+            if "extensions: [" in source:
+                source = source.replace("extensions: [", f"extensions: [{provider}, ")
+            else:
+                source = source.replace("---\n", f"---\nextensions: [{provider}]\n", 1)
+            (profiles / f"{name}.md").write_text(source)
+        log = self.root / "mcp.log"
+        (self.agent / "mcp.json").write_text(json.dumps({"mcpServers": {"exa": {
+            "command": str(self.root / "node"), "args": [str(delegate / "test/fixtures/exa.mjs"), str(log)],
+            "exposure": "hidden", "toolExposure": {"web_search_exa": "direct", "web_fetch_exa": "direct"},
+        }}}))
+        listener = self.listen_for_worker()
+        parent, session = self.start_coordinator(
+            "PROFILE_ROOT", threads={"capacity": 1, "workers": 1},
+            packages=[str(delegate), str(THREADS), str(THREADS.parent / "notifi")])
+        self.accept_worker(listener)
+        db = sqlite3.connect(self.agent / "threads.db")
+        self.addCleanup(db.close)
+        self.assertEqual(db.execute("SELECT name,state,writable FROM workers ORDER BY rowid").fetchall(),
+                         [("workspace", "running", 1), ("readonly", "queued", 0), ("web", "queued", 0)])
+        self.assertEqual(db.execute("SELECT attempt FROM assignments WHERE parent IS NOT NULL").fetchone(), (0,))
+        self.assertEqual(self.panes(), {parent})
+        self.assertEqual(self.shows(), [])
+        self.gate.sendall(b"go")
+        self.gate.close()
+        self.wait("review of three workers and serial child", lambda: self.panes() == {parent}
+                  and (parent, "finished") in self.shows() and "Reviewed all profiles." in self.screen(parent))
+        self.assertEqual(self.shows(), [(parent, "finished")])
+        self.assertEqual(log.read_text(), "started\nweb_search_exa\n")
+        self.assertEqual(db.execute("SELECT a.thread,w.state,m.handled FROM workers w "
+                                    "JOIN assignments a ON w.assignment=a.id JOIN messages m ON w.message=m.id").fetchall(),
+                         [(session, "done", 1)] * 3)
+
+    def start_background(self, mode):
+        # The headless Pi starts with --no-extensions. Give it only the offline
+        # provider, not the interactive owner's extensions or tools.
+        profiles = self.agent / "agents"
+        profiles.mkdir()
+        extension = str(THREADS / "test/tui-provider.ts")
+        (profiles / "gated.md").write_text(
+            "---\nname: gated\ndescription: Offline worker.\ntools: read,bash\n"
+            f"extensions: {json.dumps([extension])}\n---\nGATED_PROFILE\n")
+        (self.parent / "owner.txt").write_text("END\n")
+        listener = self.listen_for_worker()
+        self.coordinator, _ = self.start_coordinator(
+            f"BACKGROUND_ROOT:{mode}", subagents={"concurrency": 1},
+            **({"defaultTools": ["+codemode"], "compaction": {"keepRecentTokens": 1}} if mode == "FORK" else {}),
+            packages=[str(THREADS), str(THREADS.parent / "notifi"), str(THREADS.parent / "delegate")])
+        self.owner, = self.wait("owner pane", lambda: self.panes() - {self.coordinator})
+        self.db = sqlite3.connect(self.agent / "threads.db")
+        self.addCleanup(self.db.close)
+        self.assignment, self.session = self.db.execute(
+            "SELECT id, thread FROM assignments WHERE parent IS NOT NULL").fetchone()
+        self.tasks = self.agent / "subagents" / self.session
+        self.accept_worker(listener)
+        boundary = "waiting-in-tool" if mode == "WAIT" else "settled"
+        self.wait("owner waiting", lambda: f"{self.owner} {boundary}" in self.events.read_text())
+        if mode != "WAIT":
+            self.wait("owner released its slot", lambda: self.db.execute(
+                "SELECT state, slot FROM assignments WHERE id=?", (self.assignment,)).fetchone() == ("waiting", 0))
+        self.assertEqual(self.worker_status("first"), "running")
+        self.assertFalse(select.select([self.gate], [], [], 0)[0], "Gated tool exited early")
+        self.assertEqual(self.shows(), [])
+        self.assertEqual(self.db.execute("SELECT count(*) FROM messages WHERE kind='report'").fetchone(), (0,))
+
+    def worker_status(self, name):
+        return json.loads((self.tasks / name / "meta.json").read_text())["status"]
+
+    def owner_entries(self):
+        transcript, = (self.agent / "sessions").rglob(f"*_{self.session}.jsonl")
+        return [json.loads(line) for line in transcript.read_text().splitlines()]
+
+    def finish_background(self, settlements):
+        self.gate.sendall(b"go")
+        self.gate.close()
+        self.wait("owner report and coordinator settlement", lambda:
+                  self.panes() == {self.coordinator} and (self.coordinator, "finished") in self.shows())
+        label = (self.parent / "worker.txt").read_text()
+        self.assertIn(f"{self.coordinator} reply Accepted:{label}\n", self.events.read_text())
+        self.assertEqual(self.worker_status("first"), "done")
+        self.assertEqual(self.shows(), [(self.coordinator, "finished")])
+        events = self.events.read_text()
+        self.assertEqual(events.count(f"{self.owner} settled"), settlements, events)
+        self.assertEqual(events.count(f"{self.coordinator} settled"), 2, events)
+        self.assertEqual(self.db.execute("SELECT state FROM assignments").fetchall(), [("completed",)] * 2)
+        entries = self.owner_entries()
+        self.assertFalse(any(e.get("customType") == "subagent-result" for e in entries))
+        mail, = [e for e in entries if e.get("customType") == "thread-mail" and "[subagent " in e["content"]]
+        self.assertIn("NOT human approval", mail["content"])
+        self.assertIn("[subagent first ", mail["content"])
+        self.assertIn(f"Worker answer:{label}", mail["content"])
+        receipts = self.db.execute("SELECT recipient, receipt, handled FROM messages WHERE kind='worker'").fetchall()
+        self.assertEqual(receipts, [(self.assignment, mail["id"], 1)])
+        self.assertEqual([(e["kind"], e["note"], e["provider"], e["model"], e["usage"]["totalTokens"])
+                          for e in entries if e["type"] == "usage"], [("subagent", "first", "threads-test", "mock", 12)] * 2)
+
+    def test_background_idle(self):
+        self.start_background("IDLE")
+        self.assertEqual((self.parent / "owner.txt").read_text(), "independent\nEND\n")
+        attempt, = [e["message"] for e in self.owner_entries() if e.get("message", {}).get("toolName") == "thread_complete"]
+        self.assertTrue(attempt["isError"], attempt)
+        self.finish_background(settlements=2)
+
+    def test_background_refused_input(self):
+        self.start_background("IDLE")
+        self.send(self.coordinator, "REJECTED_INPUT")
+        self.wait("rejected before model request", lambda: "Checkout busy" in self.screen(self.coordinator))
+        self.gate.sendall(b"go")
+        self.gate.close()
+        self.wait("mail woke coordinator", lambda: "reply Accepted:" in self.events.read_text())
+        session, = self.db.execute("SELECT thread FROM assignments WHERE parent IS NULL").fetchone()
+        transcript, = (self.agent / "sessions").rglob(f"*_{session}.jsonl")
+        self.assertNotIn("REJECTED_INPUT", transcript.read_text())
+
+    def test_background_fork_and_compact(self):
+        self.start_background("FORK")
+        self.gate.sendall(b"go")
+        self.gate.close()
+        self.wait("both workers discarded", lambda: self.db.execute(
+            "SELECT background,discarded FROM workers ORDER BY rowid").fetchall() == [(1, 1), (0, 1)])
+        transcript, = (self.agent / "sessions").rglob(f"*_{self.session}.jsonl")
+        for answer in ("Worker answer:", "Second answer."):
+            self.assertIn(answer, transcript.read_text())
+        fork = self.open("--fork", transcript)
+        self.wait("fork ready", lambda: "Fork has no thread authority" in self.screen(fork))
+        self.send(fork, "MASKED_FORK")
+        self.wait("fork filtered", lambda: f"{fork} reply Fork masked." in self.events.read_text())
+        self.wait("fork idle", lambda: f"{fork} settled" in self.events.read_text())
+        self.send(fork, "/threads scope")
+        self.wait("new directive", lambda: "User directive for this coordination tree" in self.screen(fork))
+        self.send(fork, "INDEPENDENT_FORK_SCOPE")
+        self.wait("fork assigned", lambda: self.db.execute(
+            "SELECT 1 FROM assignments WHERE parent IS NULL AND constraintsText='INDEPENDENT_FORK_SCOPE'").fetchone())
+        self.send(fork, "MASKED_FORK_SCOPED")
+        self.wait("scoped fork filtered", lambda: f"{fork} reply Scoped fork masked." in self.events.read_text())
+        self.send(fork, "/compact MASKED_COMPACTION")
+        self.wait("summary filtered", lambda: self.events.read_text().count(f"{fork} reply Summary masked.") == 2)
+
+    def test_background_wait(self):
+        self.start_background("WAIT")
+        self.assertNotIn(f"{self.owner} settled", self.events.read_text())
+        self.finish_background(settlements=1)
+        result, = [e["message"] for e in self.owner_entries() if e.get("message", {}).get("toolName") == "subagent_wait"]
+        self.assertNotIn("Worker answer:", json.dumps(result["content"]))
+
+    def check_background_stopped(self):
+        self.wait("gated bash stopped", lambda: select.select([self.gate], [], [], 0)[0])
+        self.assertEqual(self.gate.recv(1), b"")
+        self.wait("interruption reported", lambda: (self.coordinator, "error") in self.shows()
+                  and "Inspect interrupted owner." in self.screen(self.coordinator))
+        self.assertEqual(self.db.execute("SELECT state FROM assignments WHERE id=?", (self.assignment,)).fetchone(),
+                         ("interrupted",))
+        self.assertNotIn((self.coordinator, "finished"), self.shows())
+        self.assertFalse((self.parent / "worker.txt").exists())
+        self.assertEqual(self.events.read_text().count(f"{self.owner} settled"), 1)
+        self.assertFalse(any(e.get("customType") == "subagent-result" or "[subagent " in e.get("content", "")
+                             for e in self.owner_entries()))
+        self.assertEqual(self.db.execute("SELECT id FROM messages WHERE kind='worker' AND "
+                                         "(receipt IS NOT NULL OR handled=0)").fetchall(), [])
+
+    def test_background_pause(self):
+        self.start_background("PAUSE")
+        self.send(self.coordinator, f"/threads pause {self.assignment}")
+        self.wait("paused", lambda: self.db.execute(
+            "SELECT paused FROM assignments WHERE id=?", (self.assignment,)).fetchone() == (1,))
+        self.gate.sendall(b"go")
+        self.gate.close()
+        self.wait("first done with second parked", lambda: self.worker_status("first") == "done")
+        self.assertEqual(self.worker_status("second"), "queued")
+        self.assertEqual(self.events.read_text().count(f"{self.owner} settled"), 1)
+        self.send(self.coordinator, f"/threads show {self.assignment}")
+        self.wait("worker detail", lambda: "done · unread" in self.screen(self.coordinator)
+                  and "background · queued" in self.screen(self.coordinator))
+        self.send(self.coordinator, f"/threads resume {self.assignment}")
+        self.wait("resume question", lambda: f"resume {self.assignment}?" in self.screen(self.coordinator))
+        self.tmux("send-keys", "-t", self.coordinator, "Enter")
+        self.wait("resumed, continued and reviewed", lambda:
+                  self.panes() == {self.coordinator} and (self.coordinator, "finished") in self.shows())
+        self.assertIn("Continuation verified.", self.events.read_text())
+        self.assertEqual(self.db.execute("SELECT name,background,state FROM workers ORDER BY rowid").fetchall(),
+                         [("first", 1, "done"), ("second", 1, "done"), ("second", 0, "done")])
+        self.assertEqual(self.db.execute("SELECT count(*) FROM messages WHERE kind='worker' AND handled=1").fetchone(), (2,))
+        result, = [e["message"] for e in self.owner_entries() if e.get("message", {}).get("toolName") == "subagent_continue"]
+        self.assertEqual(self.db.execute("SELECT id,foregroundSettled FROM workers WHERE background=0").fetchone(),
+                         (result["details"]["threadWorker"], 1))
+
+    def test_background_cancel_one(self):
+        self.start_background("CANCEL")
+        # An unresponsive Pi cannot run its JS handler to kill a detached Bash.
+        pid, session = self.db.execute("SELECT pid, session FROM workers").fetchone()
+        self.assertIn(f"worker startup {session} {pid}\n", self.events.read_text())
+        def unstick():
+            # On an early test failure, don't strand a stopped Pi that can't
+            # react to EOF from its owner. Verify this exact fixture first.
+            ps = subprocess.run(["ps", "-p", str(pid), "-o", "args="], capture_output=True, text=True)
+            if session in ps.stdout and str(self.tasks) in ps.stdout:
+                try:
+                    os.kill(pid, signal.SIGCONT)
+                except ProcessLookupError:
+                    pass
+
+        self.addCleanup(unstick)
+        os.kill(pid, signal.SIGSTOP)
+        self.send(self.owner, "STOP_ONE")
+        self.wait("one worker stopped", lambda: select.select([self.gate], [], [], 0)[0])
+        self.assertEqual(self.gate.recv(1), b"")
+        self.wait("cancellation reviewed", lambda: "Reviewed cancellation." in self.screen(self.coordinator)
+                  and (self.coordinator, "finished") in self.shows())
+        self.assertEqual(self.worker_status("first"), "cancelled")
+        self.assertEqual(self.events.read_text().count(" call subagent_cancel"), 1)
+        self.assertFalse((self.parent / "worker.txt").exists())
+        self.assertEqual(self.db.execute("SELECT state FROM assignments WHERE id=?", (self.assignment,)).fetchone(),
+                         ("completed",))
+        self.assertEqual(self.db.execute("SELECT kind,handled FROM messages WHERE kind='worker'").fetchall(),
+                         [("worker", 1)])
+
+    def test_background_escape(self):
+        self.start_background("WAIT")
+        self.tmux("send-keys", "-t", self.owner, "Escape")
+        self.check_background_stopped()
+        self.assertEqual(self.worker_status("first"), "cancelled")
+
+    def test_background_interrupt(self):
+        self.start_background("INTERRUPT")
+        self.assertEqual(self.worker_status("second"), "queued")
+        self.send(self.coordinator, f"/threads interrupt {self.assignment}")
+        self.wait("both cancellations", lambda: all(self.worker_status(name) == "cancelled" for name in ("first", "second")))
+        self.check_background_stopped()
+        self.assertEqual(self.db.execute("SELECT name, state, discarded FROM workers ORDER BY name").fetchall(),
+                         [("first", "cancelled", 1), ("second", "cancelled", 1)])
+        self.assertEqual(self.events.read_text().count("worker startup "), 1)
+        self.assertEqual(self.panes(), {self.coordinator, self.owner})
+
+    def test_background_reload(self):
+        self.start_background("RELOAD")
+        self.send(self.owner, "/reload")
+        self.wait("reconnected", lambda: f"{self.owner} reload {self.session}" in self.events.read_text())
+        self.check_background_stopped()
+        self.assertEqual(self.worker_status("first"), "cancelled")
+        self.assertEqual(self.db.execute("SELECT state, discarded FROM workers").fetchall(), [("cancelled", 1)])
+
+    def test_background_kill(self):
+        self.start_background("KILL")
+        self.wait("streaming tool output", lambda: "worker streaming" in self.events.read_text())
+        pid = int(self.tmux("display-message", "-pt", self.owner, "#{pane_pid}"))
+        self.assertIn(f"{self.owner} startup {self.session} {pid}\n", self.events.read_text())
+        os.kill(pid, signal.SIGKILL)  # Only this temporary thread's Pi, never the worker or bash.
+        self.wait("owner pane gone", lambda: self.panes() == {self.coordinator})
+        self.send(self.coordinator, f"/threads show {self.assignment}")  # reconcile now, not on the next sweep
+        self.check_background_stopped()
+        self.wait("orphan reconciled", lambda: self.db.execute(
+            "SELECT state, discarded FROM workers").fetchall() == [("lost", 1)])
+
+    def test_background_double_loss(self):
+        self.start_background("INTERRUPT")
+        worker, session = self.db.execute("SELECT pid, session FROM workers WHERE state='running'").fetchone()
+        self.assertIn(f"worker startup {session} {worker}\n", self.events.read_text())
+        owner = int(self.tmux("display-message", "-pt", self.owner, "#{pane_pid}"))
+        self.assertIn(f"{self.owner} startup {self.session} {owner}\n", self.events.read_text())
+        os.kill(worker, signal.SIGSTOP)
+        try:
+            os.kill(owner, signal.SIGKILL)
+            self.wait("owner gone", lambda: self.panes() == {self.coordinator})
+        finally:
+            os.kill(worker, signal.SIGKILL)
+        self.send(self.coordinator, f"/threads show {self.assignment}")
+        self.check_background_stopped()
 
     def test_busy_dispatch(self):
         parent, _ = self.start_coordinator("DISPATCH_ROOT", threads={"capacity": 1}, wait_idle=False)

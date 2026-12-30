@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -40,6 +40,14 @@ export interface Loadout extends Selection {
   skills: PreloadedSkill[];
   cwd: string;
   approveProject: boolean;
+}
+
+// Decide checkout participation from resolved tools, not a profile name
+// that a project can override. Treat unknown capabilities as writable.
+const readers = new Set(["read", "grep", "find", "ls", "git_status", "git_diff", "git_log", "git_show",
+  "mcp__exa__web_search_exa", "mcp__exa__web_fetch_exa"]);
+export function writable(loadout: Loadout) {
+  return loadout.tools.some(tool => !readers.has(tool));
 }
 
 export const NAME = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$/;
@@ -144,7 +152,7 @@ export function resolveLoadout(agent: Agent, pi: ExtensionAPI, ctx: ExtensionCon
     systemPrompt: agent.systemPrompt,
     skills: resolvePreloadedSkills(agent.skills, pi, ctx),
     ...select(ctx, params),
-    cwd,
+    cwd: realpathSync(cwd),
     // A project's mcp.json can replace the global Exa server, even under the same name.
     approveProject: !extensions.has("builtin:mcp") && cwd === resolve(ctx.cwd) && ctx.isProjectTrusted(),
   };

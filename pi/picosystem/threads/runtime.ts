@@ -1,9 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, realpathSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { bind, check, ledgerBusy, paneOf, verifyFile, type Assignment, type Runtime, type Store, type Thread } from "./store.ts";
+import { bind, check, ledgerBusy, paneOf, verifyFile, type Assignment, type Runtime, type Store, type Thread, type Worker } from "./store.ts";
 import { alive, processIdentity, type Pane } from "./tmux.ts";
-import { canDispatch, held, interrupt, post, room, yieldReservations, type Location } from "./work.ts";
+import { canDispatch, held, interrupt, loseWorker, post, room, yieldReservations, type Location } from "./work.ts";
 
 export function location(path: string): Location {
   const cwd = realpathSync(path);
@@ -59,7 +59,7 @@ export function release(db: Store, runtime: Runtime, reason: string) {
   }
   const job = db.current(runtime.thread);
   if (job) yieldReservations(db, job, false);
-  if (job && (runtime.busy || job.state === "running" || (job.state === "queued" && job.attempt))) {
+  if (job && (runtime.busy || job.state === "running" || db.working(job.id) || (job.state === "queued" && job.attempt))) {
     interrupt(db, job, reason);
   }
 }
@@ -82,6 +82,17 @@ export function reconcile(db: Store, only?: string, now = Date.now()) {
       db.run("UPDATE assignments SET slot=0 WHERE thread=? AND state='queued'", r.thread);
     });
   }
+  // Losing a Pi writer doesn't prove its detached workers have exited. The
+  // parent pipe stops them; keep their checkout reservations until we can
+  // verify death. A pre-registration child cannot pass the start gate.
+  const orphans = db.all<Worker>(`SELECT w.* FROM workers w LEFT JOIN runtimes r ON r.token=w.owner
+    WHERE r.token IS NULL AND w.state IN ('queued','starting','running')`);
+  for (const w of orphans) {
+    if (w.pid && processIdentity(w.pid) === w.birth) continue;
+    db.write(() => {
+      if (!db.get("SELECT 1 FROM runtimes WHERE token=?", w.owner)) loseWorker(db, w.id, w.owner, db.job(w.assignment));
+    });
+  }
 }
 
 export function reserve(db: Store, thread: Thread, auto: boolean): Launch {
@@ -98,7 +109,7 @@ export function reserve(db: Store, thread: Thread, auto: boolean): Launch {
 // Preflight without a writer on each timer tick, then repeat under the
 // reservation transaction. Busy coordinators still occupy their checkout.
 export function ready(db: Store, job: Assignment, limit: number) {
-  if (job.state !== "queued" || job.attempt || held(db, job) || !room(db, job, limit)) return false;
+  if (job.state !== "queued" || job.attempt || held(db, job) || db.occupied(job.thread) || !room(db, job, limit)) return false;
   const runtime = db.runtime(job.thread);
   return (!runtime || (runtime.pid && !runtime.busy && !runtime.closing)) && !db.thread(job.thread)!.diverged;
 }

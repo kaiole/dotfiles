@@ -41,7 +41,9 @@ with `"pi": { "extensions": ["./index.ts"] }` and Pi peer dependencies
 [settings](../../config/settings.json) and the [pi-check inventory](../../../scripts/pi-check/pi-check.mjs).
 The check also asserts the exact set of skill commands.
 [Interactive threads](../../picosystem/threads/README.md#enable-and-start)
-are enabled with three executing children per tree. Start a fresh Pi in tmux.
+are enabled with three executing children and a separate
+[headless worker limit](../../picosystem/threads/README.md#headless-workers)
+of 32 per tree. Start a fresh Pi in tmux.
 Leave the reserved `_pi_threads` session to Pi; use `/threads pick` to visit.
 
 [Install](../../../scripts/install) links configuration and resources under
