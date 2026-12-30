@@ -4,7 +4,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { getAgentDir, getPackageDir, stripFrontmatter, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Conversation } from "./conversation.ts";
 import { database, Member } from "./member.ts";
-import { check, Store } from "./store.ts";
+import { check, retryBusy, Store } from "./store.ts";
 import { registerTools } from "./tools.ts";
 import { registerCommand } from "./ui.ts";
 import { interrupt } from "./work.ts";
@@ -51,18 +51,18 @@ export default function threads(pi: ExtensionAPI) {
     let db: Store | undefined;
     let coordinated = !!token;
     try {
-      db = new Store(path);
+      const ledger = db = await retryBusy(() => new Store(path));
       const id = ctx.sessionManager.getSessionId();
-      coordinated ||= !!db.thread(id);
+      coordinated ||= !!await retryBusy(() => ledger.thread(id));
       if (!coordinated) return;
       check(ctx.mode === "tui", "Registered thread sessions require interactive Pi; use /threads open.");
-      // The child can reach session_start between new-window and recordPane.
-      if (token) for (let tries = 0; tries < 20; tries++) {
-        const r = db.runtime(id);
+      // A pane can start while its owner is retrying the registration write.
+      if (token) for (let tries = 0; tries < 180; tries++) {
+        const r = await retryBusy(() => ledger.runtime(id));
         if (!r || r.token !== token || r.pane) break;
         await delay(100);
       }
-      current = new Member(pi, ctx, db, dir, token);
+      current = await retryBusy(() => new Member(pi, ctx, ledger, dir, token));
       current.workers = workers;
       const job = current.current();
       if (job?.state === "interrupted") current.warn(`${job.outcome}; inspect /threads show .`);
@@ -109,7 +109,8 @@ export default function threads(pi: ExtensionAPI) {
       conversation.input(ctx.mode === "tui" && event.source === "interactive" && !current?.current() && !inherited
         ? event.text : undefined);
     }
-    if (event.source === "interactive") current?.human(event.streamingBehavior ? "queued" : "prompt");
+    const m = current;
+    if (event.source === "interactive" && m) await m.guard(() => m.human(event.streamingBehavior ? "queued" : "prompt"));
   });
   pi.on("before_agent_start", event => {
     conversation.start(event.messageType === "user" ? event.prompt : undefined,
@@ -118,12 +119,14 @@ export default function threads(pi: ExtensionAPI) {
   pi.on("user_bash", async (_event, ctx) => {
     await attach(ctx);
     if (disabled) return { result: { output: "No session ownership", exitCode: 1, cancelled: true, truncated: false } };
-    current?.human("shell");
+    const m = current;
+    if (m) await m.guard(() => m.human("shell"));
   });
   pi.on("agent_start", async (_event, ctx) => {
     if (!current) await attach(ctx);
     if (disabled) return ctx.abort();
-    try { current?.begin(); }
+    const m = current;
+    try { if (m) await m.guard(() => m.begin(), ctx.signal); }
     catch (error) {
       ctx.abort();
       current?.warn(`Cannot register this turn: ${error}`);
@@ -139,7 +142,7 @@ export default function threads(pi: ExtensionAPI) {
   });
   pi.on("agent_settled", ({ aborted }) => {
     conversation.reset();
-    current?.settled(aborted);
+    return current?.finish(aborted);
   });
   pi.on("ui_prompt_start", () => { if (current) current.dialog = true; });
   pi.on("ui_prompt_end", () => { if (current) current.dialog = false; });
@@ -166,12 +169,12 @@ export default function threads(pi: ExtensionAPI) {
     });
     if (current.current()) current.warn("Branch changed. Return to the coordinated branch and use /threads resume .");
   });
-  pi.on("tool_call", event => {
+  pi.on("tool_call", async (event, ctx) => {
     if (disabled) return { block: true, reason: "No session ownership", terminate: true };
     const m = current;
     if (!m) return;
     try {
-      const denial = m.beforeTool(event.toolName, event.input);
+      const denial = await m.guard(() => m.beforeTool(event.toolName, event.input), ctx.signal);
       if (denial) return { block: true, reason: denial };
     } catch (error) {
       m.warn(String(error));

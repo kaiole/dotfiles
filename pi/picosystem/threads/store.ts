@@ -1,5 +1,6 @@
 import { closeSync, constants, existsSync, fstatSync, openSync, readSync, realpathSync } from "node:fs";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
+import { setTimeout as delay } from "node:timers/promises";
 import type { Pane } from "./tmux.ts";
 
 // One local ledger per agent directory. The session JSONL is still the only
@@ -112,6 +113,26 @@ export function bind(db: Store, id: string) {
   }
 }
 
+// Node reports both SQLITE_BUSY and extended codes (e.g. BUSY_TIMEOUT).
+export function ledgerBusy(error: unknown) {
+  return (Number((error as { errcode?: number } | null)?.errcode) & 255) === 5;
+}
+
+// Retry only a synchronous ledger decision: BEGIN didn't run the callback or
+// the entire transaction rolled back. No tools, launches, input mutations or
+// notifications in fn. Yield between attempts; re-read owner and controls each
+// time. SQLite handles short waits (including COMMIT) within an attempt.
+export async function retryBusy<T>(fn: () => T, signal?: AbortSignal) {
+  const deadline = performance.now() + 15_000;
+  for (let backoff = 40; ; backoff = Math.min(400, backoff * 2)) {
+    signal?.throwIfAborted();
+    try { return fn(); } catch (error) {
+      if (!ledgerBusy(error) || performance.now() >= deadline) throw error;
+      await delay(backoff + Math.random() * 80, undefined, { signal });
+    }
+  }
+}
+
 export class Store {
   private db: DatabaseSync;
 
@@ -124,7 +145,7 @@ export class Store {
     } finally { closeSync(fd); }
     this.db = new DatabaseSync(path);
     try {
-      this.db.exec("PRAGMA busy_timeout=500; PRAGMA foreign_keys=ON");
+      this.db.exec("PRAGMA busy_timeout=250; PRAGMA foreign_keys=ON");
       const version = () => this.get<{ user_version: number }>("PRAGMA user_version")!.user_version;
       if (version() < 3) this.write(() => {
         if (!version()) this.db.exec(schema);
@@ -160,6 +181,9 @@ export class Store {
     const job = this.get<Assignment>("SELECT * FROM assignments WHERE id=?", id);
     check(job, `No assignment ${id}`);
     return job;
+  }
+  anchor(thread: string, leaf: string | null) {
+    this.run("UPDATE threads SET anchor=? WHERE id=? AND anchor IS NOT ?", leaf, thread, leaf);
   }
   current(thread: string) {
     return this.get<Assignment>("SELECT * FROM assignments WHERE thread=? AND state NOT IN ('completed','failed','cancelled')", thread);

@@ -32,18 +32,26 @@ export function delivery(db: Store, job: Assignment, pending = db.pending(job.id
   if (job.wait === "paused" && !draining(db, job) && !pausedPlan(db, job)) return "resume";
 }
 
-function liveCoordinator(db: Store, job: Assignment) {
-  const parent = db.job(job.parent!);
-  const owner = db.runtime(parent.thread);
-  return canDispatch(db, parent) && !!owner?.pid && processIdentity(owner.pid) === owner.birth;
+// On macOS processIdentity starts ps. Do this *before* taking the writer,
+// then require the same live generation and recheck every dispatch gate.
+export function probeParent(db: Store, job: Assignment) {
+  if (!job.parent) return null;
+  const owner = db.runtime(db.job(job.parent).thread);
+  return owner?.pid && processIdentity(owner.pid) === owner.birth ? owner.token : null;
 }
 
-export function nextBatch(db: Store, job: Assignment, limit: number) {
+function liveCoordinator(db: Store, job: Assignment, token: string | null) {
+  const parent = db.job(job.parent!);
+  return token !== null && db.runtime(parent.thread)?.token === token && canDispatch(db, parent);
+}
+
+export function nextBatch(db: Store, job: Assignment, limit: number,
+  parentToken = job.state === "queued" ? probeParent(db, job) : null) {
   if (held(db, job) || job.state === "planned" || job.state === "running" || job.wait === "user") return;
   const pending = db.pending(job.id);
   let ready = delivery(db, job, pending);
   if (!ready || !room(db, job, limit)) return;
-  if (job.state === "queued" && !liveCoordinator(db, job)) return;
+  if (job.state === "queued" && !liveCoordinator(db, job, parentToken)) return;
   // A live reused window doesn't pass through reserve() again.
   const thread = db.thread(job.thread)!;
   try { if (thread.saved) verifyFile(thread); }
@@ -125,8 +133,8 @@ function branchReceipts(job: Assignment, branch: SessionEntry[]) {
 // Pi accepts the first custom message into the branch before requesting
 // context. A new session may not flush it until the first assistant reply.
 // Enqueue alone reserves the slot but must never authorize recovery.
-export function admit(db: Store, job: Assignment, branch: SessionEntry[]) {
-  check(job.state === "running" && !held(db, job) && !draining(db, job) && liveCoordinator(db, job),
+export function admit(db: Store, job: Assignment, branch: SessionEntry[], parentToken = probeParent(db, job)) {
+  check(job.state === "running" && !held(db, job) && !draining(db, job) && liveCoordinator(db, job, parentToken),
     "First delivery stopped; inspect the assignment and coordinator");
   const thread = db.thread(job.thread)!;
   if (thread.saved) verifyFile(thread);

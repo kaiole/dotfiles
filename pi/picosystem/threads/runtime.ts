@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, realpathSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { bind, check, paneOf, verifyFile, type Assignment, type Runtime, type Store, type Thread } from "./store.ts";
+import { bind, check, ledgerBusy, paneOf, verifyFile, type Assignment, type Runtime, type Store, type Thread } from "./store.ts";
 import { alive, processIdentity, type Pane } from "./tmux.ts";
 import { canDispatch, held, interrupt, post, room, yieldReservations, type Location } from "./work.ts";
 
@@ -53,7 +53,10 @@ export function release(db: Store, runtime: Runtime, reason: string) {
   db.run("UPDATE assignments SET slot=0 WHERE thread=? AND slot=1", runtime.thread);
   // Pi may have flushed the first transcript after our last observation.
   // Even a damaged file must not prevent releasing a dead generation.
-  try { bind(db, runtime.thread); } catch (error) { reason += `: ${error}`; }
+  try { bind(db, runtime.thread); } catch (error) {
+    if (ledgerBusy(error)) throw error;
+    reason += `: ${error}`;
+  }
   const job = db.current(runtime.thread);
   if (job) yieldReservations(db, job, false);
   if (job && (runtime.busy || job.state === "running" || (job.state === "queued" && job.attempt))) {
@@ -103,7 +106,11 @@ export function dispatch(db: Store, parent: Assignment, limit: number): Launch |
     let spec: Launch | undefined;
     if (!runtime) {
       try { spec = reserve(db, thread, true); }
-      catch (error) { interrupt(db, job, String(error)); continue; }
+      catch (error) {
+        if (ledgerBusy(error)) throw error;
+        interrupt(db, job, String(error));
+        continue;
+      }
     }
     db.run("UPDATE assignments SET slot=1,attempt=attempt+1 WHERE id=?", job.id);
     post(db, parent, job.id, "brief", `New assignment ${job.id} (${thread.name}) in ${thread.cwd}.\n${job.brief}\n` +

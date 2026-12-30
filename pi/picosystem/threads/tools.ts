@@ -51,7 +51,7 @@ export function registerTools(pi: ExtensionAPI, member: (ctx: ExtensionContext) 
       const m = member(ctx);
       check(m.pane, "Start the coordinator in tmux");
       const dest = location(resolve(ctx.cwd, p.cwd));
-      const job = m.action((db, parent) => create(db, parent, { ...p, ...dest }), directive(m, p.review));
+      const job = await m.decide((db, parent) => create(db, parent, { ...p, ...dest }), directive(m, p.review));
       const details = { id: job.id, thread: job.thread, state: job.state };
       const next = job.state === "planned" ? "Prepare with thread_start or cancel; tentative work cannot wake you."
         : "End your turn to wait. Check constraints and report in thread_status.";
@@ -63,7 +63,7 @@ export function registerTools(pi: ExtensionAPI, member: (ctx: ExtensionContext) 
     description: "Supply a current complete brief for your planned assignment and queue it for dispatch.",
     parameters: Type.Object({ id, brief: required("Current self-contained assignment", 16000) }),
     async execute(_id, p, _signal, _update, ctx) {
-      member(ctx).action((db, parent) => start(db, parent, p.id, p.brief));
+      await member(ctx).decide((db, parent) => start(db, parent, p.id, p.brief));
       return result(`Queued ${p.id}`, {});
     },
   });
@@ -84,7 +84,7 @@ export function registerTools(pi: ExtensionAPI, member: (ctx: ExtensionContext) 
     description: "Send to a direct parent or child assignment. You must include replyTo to answer a blocker. Progress is passive. Report material changes without copying private conversation. Never grants permission.",
     parameters: Type.Object({ id, text: required("Message"), replyTo: Type.Optional(required("Question ID")), progress: Type.Optional(Type.Boolean()) }),
     async execute(_id, p, _signal, _update, ctx) {
-      const sent = member(ctx).action((db, from) => {
+      const sent = await member(ctx).decide((db, from) => {
         const to = db.job(p.id);
         check((coordinator(from) === to.id || coordinator(to) === from.id) && db.current(to.thread)?.id === to.id,
           "Not your active parent or child");
@@ -102,7 +102,7 @@ export function registerTools(pi: ExtensionAPI, member: (ctx: ExtensionContext) 
       const m = member(ctx);
       if (p.on === "parent") {
         check(!p.approval, "Only the user can approve");
-        const question = m.action((db, job) => {
+        const question = await m.decide((db, job) => {
           check(coordinator(job), "No parent");
           // Don't release capacity until settlement; a mixed tool batch
           // may still have work even though this result is terminating.
@@ -114,11 +114,11 @@ export function registerTools(pi: ExtensionAPI, member: (ctx: ExtensionContext) 
       const approval = p.approval;
       check(!approval || !/^(?:thread_|subagent|codemode)/.test(approval.tool), "Request the direct action, not delegation");
       const key = approval && actionKey(approval.tool, JSON.parse(approval.args));
-      m.action((db, job) => wait(db, job, "user"));
+      await m.decide((db, job) => wait(db, job, "user"));
       const answer = key ? await ctx.ui.confirm("Allow once for this assignment?", `${p.question}\n${key}`, { signal })
         : await ctx.ui.input(p.question, "Reply locally", { signal });
       signal?.throwIfAborted();
-      m.action((db, job) => {
+      await m.decide((db, job) => {
         touch(db, job, "Human addressed a blocker directly. No transferable approval.");
         if (key) permit(db, job, key, p.question, answer === true);
         busy(db, job);
@@ -134,7 +134,7 @@ export function registerTools(pi: ExtensionAPI, member: (ctx: ExtensionContext) 
       issues: required("Unresolved issues, or none"), failed: Type.Optional(Type.Boolean({ description: "Report failure rather than success" })) }),
     async execute(_id, p, _signal, _update, ctx) {
       const m = member(ctx);
-      m.action((db, job) => {
+      await m.decide((db, job) => {
         check(!parked(db, job), "Your coordination is paused; leave the assignment open until resumed");
         check(job.parent && !pendingWork(db, job) && !m.workers && !ctx.hasPendingMessages() && !job.wait,
           "Only for child assignments after resolving pending work and reports");
@@ -148,7 +148,7 @@ export function registerTools(pi: ExtensionAPI, member: (ctx: ExtensionContext) 
     description: "Stop new starts throughout your subtree (or one direct child's subtree) until resumed. Let admitted assignments finish. Your own pause parks ordinary reports; answer outstanding blockers and end your turn. Use when the user wants no further starts.",
     parameters: Type.Object({ id: Type.Optional(id) }),
     async execute(_id, p, _signal, _update, ctx) {
-      const target = member(ctx).action((db, issuer) => pause(db, issuer, p.id));
+      const target = await member(ctx).decide((db, issuer) => pause(db, issuer, p.id));
       return result(`New starts paused under ${target}. In-flight work may finish. Wait for the user to request resumption.`, { target });
     },
   });
@@ -158,7 +158,7 @@ export function registerTools(pi: ExtensionAPI, member: (ctx: ExtensionContext) 
     parameters: Type.Object({ id: Type.Optional(id) }),
     async execute(_id, p, signal, _update, ctx) {
       const m = member(ctx);
-      const ticket = m.action((db, issuer) => {
+      const ticket = await m.decide((db, issuer) => {
         const current = pauseTicket(db, issuer, p.id);
         wait(db, issuer, "user");
         return current;
@@ -166,12 +166,12 @@ export function registerTools(pi: ExtensionAPI, member: (ctx: ExtensionContext) 
       const ok = await ctx.ui.confirm(`Allow new starts under ${ticket.target} again?`,
         describe(m.db, m.db.job(ticket.target), true), { signal });
       signal?.throwIfAborted();
-      m.action((db, issuer) => {
+      await m.decide((db, issuer) => {
         touch(db, issuer, "Human addressed a pause directly. No transferable approval.");
         busy(db, issuer);
       });
       if (!ok) return result("Not resumed. Leave paused until asked again.", {});
-      const remaining = m.action((db, issuer) => resumePause(db, issuer, ticket));
+      const remaining = await m.decide((db, issuer) => resumePause(db, issuer, ticket));
       return result(`Lifted your pause on ${ticket.target}.` + (remaining ? " Other stops still apply." : " Inspect remaining work."), {});
     },
   });
@@ -180,7 +180,7 @@ export function registerTools(pi: ExtensionAPI, member: (ctx: ExtensionContext) 
     description: "Cancel your direct child assignment without deleting the conversation. If it started, check for in-flight changes.",
     parameters: Type.Object({ id, subtree: Type.Optional(Type.Boolean()) }),
     async execute(_id, p, _signal, _update, ctx) {
-      const outcome = member(ctx).action((db, parent) => cancel(db, db.job(p.id), !!p.subtree, parent));
+      const outcome = await member(ctx).decide((db, parent) => cancel(db, db.job(p.id), !!p.subtree, parent));
       return result(`Cancelled ${p.id}: ${outcome}`, {});
     },
   });
@@ -190,7 +190,7 @@ export function registerTools(pi: ExtensionAPI, member: (ctx: ExtensionContext) 
     parameters: Type.Object({ review, summary: required("Self-contained handoff", 24000), next: required("Next step") }),
     async execute(_id, p, _signal, _update, ctx) {
       const m = member(ctx);
-      m.action((db, job) => {
+      await m.decide((db, job) => {
         check(!draining(db, job), "Starts paused; defer handoff until resumed");
         check(!m.workers && !ctx.hasPendingMessages(), "Resolve pending input and local workers first");
       }, directive(m, p.review));

@@ -178,6 +178,11 @@ A window closing is **not** a completion signal.
   New mail invalidates a staged child report; review it before calling
   `thread_complete` again. Pauses, pending input and drafts can defer
   delivery. Progress alone never starts a turn.
+- A busy SQLite writer delays ledger decisions, not the tool's external
+  effects. Lifecycle hooks retry a contended preflight or rolled-back decision
+  for up to 15 seconds, rechecking ownership and scope. Pi does not rerun a
+  tool or launch a second pane to recover a write. A failed final write
+  cannot publish success; inspect the reported failure before recovery.
 - Delivery is at least once. Enqueue, active-branch receipt and
   a processed decision are distinct. SQLite can commit a report and its
   outbox together, not a tool's external effects. Recovery never blindly

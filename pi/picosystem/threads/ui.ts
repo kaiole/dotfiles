@@ -93,22 +93,23 @@ export function registerCommand(pi: ExtensionAPI, member: (ctx: ExtensionContext
         }
         check(job, help);
         if (verb === "show") return ctx.ui.notify(describe(db, job, true), "info");
-        if (verb === "open") return m.open(job.thread);
+        if (verb === "open") return await m.open(job.thread);
         check(actions.includes(action) && (!suffix || suffix === "tree"), help);
         const text = action === "scope" ? await ctx.ui.editor(suffix ? "Replace inherited scope and interrupt subtree" : "Local human override (interrupts only here)", suffix ? job.constraintsText : job.localScope ?? "") : undefined;
         if (action === "scope" && !text?.trim()) return;
         const stops = action === "resume" ? resumeSnapshot(db, job, suffix === "tree") : undefined;
         if (["cancel", "detach", "resume", "revoke"].includes(action) &&
             !await ctx.ui.confirm(`${action} ${job.id}${suffix ? " and descendants" : ""}?`, describe(db, job, true))) return;
+        const branch = action === "resume" && job.thread === m.id ? ctx.sessionManager.getBranch() : undefined;
         m.write(db => {
           const live = db.job(job.id);
           check(live.revision === job.revision, "Assignment changed; inspect it again");
           if (stops) check(stops === resumeSnapshot(db, live, suffix === "tree"), "Stops changed; inspect them again");
-          if (action === "resume" && job.thread === m.id) {
+          if (branch) {
             const anchor = db.thread(m.id)?.anchor;
-            check(!anchor || ctx.sessionManager.getBranch().some(e => e.id === anchor), "Return to the coordinated branch first");
+            check(!anchor || branch.some(e => e.id === anchor), "Return to the coordinated branch first");
             db.run("UPDATE threads SET diverged=0 WHERE id=?", m.id);
-            observe(db, live, ctx.sessionManager.getBranch());
+            observe(db, live, branch);
           }
           control(db, live, action, suffix === "tree", text);
         });
