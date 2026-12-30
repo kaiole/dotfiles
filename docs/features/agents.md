@@ -17,7 +17,7 @@ and compare against the incumbent in [global instructions](../../evals/suites/gl
 [Skill catalog](../../skills/README.md) → each skill's instructions and
 templates. Don't expose the whole submodule. In Pi, list individual paths in
 [settings](../../pi/config/settings.json) and update [pi-check](../../scripts/pi-check/pi-check.mjs)
-discovery expectations. `brainstorm`, `dev-memory` and `save-idea` can be
+discovery expectations. `dev-memory` and `save-idea` can be
 selected automatically; others require `/skill:name`. Keep `socratic-tutor`
 Claude-only. Both harnesses append arguments when there's no placeholder.
 
