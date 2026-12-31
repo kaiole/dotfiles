@@ -6,9 +6,10 @@ import { join } from "node:path";
 import { after, afterEach, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { RpcClient, type UsageRecord } from "@earendil-works/pi-coding-agent";
+import { createAgentSession, DefaultResourceLoader, RpcClient, SessionManager, SettingsManager, type UsageRecord } from "@earendil-works/pi-coding-agent";
 import type { WorkerLink } from "../../workers.ts";
 import delegate from "../index.ts";
+import mockProvider from "./fixtures/mock-provider.ts";
 import { discoverAgents, parseAgent } from "../src/agents.ts";
 
 // Real pi workers with the offline mock provider, in a throwaway agent dir (read lazily by getAgentDir).
@@ -46,8 +47,10 @@ afterEach(async () => { for (const shutdown of open.splice(0)) await shutdown();
 
 function setup(settings: Record<string, unknown> = {}, sessionId = `parent-${++sessions}`, trusted = true) {
   const tools = new Map<string, any>();
-  const handlers = new Map<string, (event: unknown, ctx: unknown) => unknown>();
+  const handlers = new Map<string, Set<(event: unknown, ctx: unknown) => unknown>>();
   const sent: { message: any; options: any }[] = [];
+  const receipts: { type: string; customType: string; details: unknown }[] = [];
+  const persist = (index: number) => receipts.push({ type: "custom_message", ...sent[index]!.message });
   const notifications: string[] = [];
   const commands = new Map<string, any>();
   const statuses: (string | undefined)[] = [];
@@ -66,8 +69,9 @@ function setup(settings: Record<string, unknown> = {}, sessionId = `parent-${++s
     registerTool: (tool: any) => tools.set(tool.name, tool),
     registerCommand: (name: string, command: any) => commands.set(name, command),
     on: (event: string, handler: any) => {
-      handlers.set(event, handler);
-      return () => handlers.delete(event);
+      if (!handlers.has(event)) handlers.set(event, new Set());
+      handlers.get(event)!.add(handler);
+      return () => handlers.get(event)!.delete(handler);
     },
     sendMessage: (message: any, options: any) => sent.push({ message, options }),
     getAllTools: () => [],
@@ -76,23 +80,24 @@ function setup(settings: Record<string, unknown> = {}, sessionId = `parent-${++s
   };
   delegate(pi as any);
   const ctx = {
-    cwd: workdir, hasUI: false, isProjectTrusted: () => trusted, hasPendingMessages: () => false,
+    cwd: workdir, hasUI: false, isIdle: () => true, isProjectTrusted: () => trusted, hasPendingMessages: () => false,
     modelRegistry: { find: (provider: string, id: string) =>
       provider === "subagent-test" && ["mock", "second", "nested/id", "gone"].includes(id) ? { provider, id, reasoning: true } : undefined },
     ui: { setStatus: (_key: string, text?: string) => statuses.push(text), notify: (message: string) => notifications.push(message) },
-    sessionManager: { getSessionId: () => sessionId, getSessionFile: () => undefined, getEntries: () => [] },
+    sessionManager: { getSessionId: () => sessionId, getSessionFile: () => undefined, getEntries: () => receipts },
   };
-  handlers.get("session_start")?.({ type: "session_start" }, ctx);
+  const emit = (type: string, event: object = {}) => [...(handlers.get(type) ?? [])]
+    .map(handler => handler({ type, ...event }, ctx)).filter(value => value !== undefined);
+  emit("session_start");
   const list = async () => {
     await commands.get("subagents").handler("", ctx);
     return notifications.at(-1)!;
   };
   const call = (name: string, params: Record<string, unknown>, opts: { signal?: AbortSignal; onUpdate?: (text: string) => void } = {}) =>
     tools.get(name).execute("call-id", name === "subagent" ? { model: "subagent-test/mock", thinking: "off", ...params } : params, opts.signal, (update: any) => opts.onUpdate?.(update.content[0].text), ctx);
-  const shutdown = async () => { await handlers.get("session_shutdown")?.({ type: "session_shutdown", reason: "quit" }, ctx); };
+  const shutdown = async () => { await Promise.all(emit("session_shutdown", { reason: "quit" })); };
   open.push(shutdown);
-  const emit = (type: string, event: object = {}) => handlers.get(type)?.({ type, ...event }, ctx);
-  return { tools, list, sent, statuses, activities, delivered, usage, call, sessionId, shutdown, emit, ctx, link };
+  return { tools, list, sent, statuses, activities, delivered, usage, call, sessionId, shutdown, emit, ctx, link, persist };
 }
 
 async function until(check: () => boolean, ms: number) {
@@ -250,8 +255,8 @@ test("abort kills the worker and the sleep its bash runs", async () => {
   await until(() => !pgrep("sleep 47.31") && !pgrep(result.details.sessionId), 6000);
 });
 
-test("a background result is steered into the parent", async () => {
-  const { call, sent, usage, delivered } = setup();
+test("an idle background result starts a run but isn't received until persisted", async () => {
+  const { call, sent, usage, delivered, emit, link, persist } = setup();
   const started = await call("subagent", { agent: "mock", task: "bg", background: true });
   assert.match(started.content[0].text, /^Started mock-1 · mock · subagent-test\/mock off in the background \(running\)/);
   await until(() => sent.length === 1, 15_000);
@@ -260,7 +265,11 @@ test("a background result is steered into the parent", async () => {
   assert.deepEqual(usage, [{ kind: "subagent", note: "mock-1", provider: "subagent-test", model: "mock", usage: sent[0]!.message.details.usage }]);
   assert.equal(sent[0]!.message.customType, "subagent-result");
   assert.match(sent[0]!.message.content, /subagent-test\/mock off · done .*\]\nEcho: bg/);
-  assert.deepEqual(sent[0]!.options, { deliverAs: "steer", triggerTurn: true });
+  assert.deepEqual(sent[0]!.options, { triggerTurn: true });
+  emit("message_start", { message: { role: "custom", ...sent[0]!.message } });
+  assert.equal(link.pending(), true);
+  persist(0);
+  assert.equal(link.pending(), false);
 });
 
 test("wait ignores foreground work and wakes on a queued background failure", async () => {
@@ -276,7 +285,7 @@ test("wait ignores foreground work and wakes on a queued background failure", as
 });
 
 test("a deferred cancellation wakes the parent until turn end; a follow-up does not", async () => {
-  const { call, emit, sent } = setup({ concurrency: 1 });
+  const { call, emit, sent, persist } = setup({ concurrency: 1 });
   await call("subagent", { agent: "mock", task: "HANG", background: true });
   const wait = () => call("subagent_wait", {}, { signal: AbortSignal.timeout(2000) });
   const cancel = async () => {
@@ -289,10 +298,13 @@ test("a deferred cancellation wakes the parent until turn end; a follow-up does 
   emit("turn_start");
   assert.match((await wait()).content[0].text, /result is queued/);
   emit("turn_end", { context: { pendingMessages: [sent[0]!.message] } });
+  assert.match((await wait()).content[0].text, /result is queued/);
+  persist(0);
   const waiting = wait();
   emit("input", { streamingBehavior: "followUp" });
   await cancel();
   assert.match((await waiting).content[0].text, /cancelled/);
+  persist(1);
   emit("agent_settled", { aborted: true });
   const next = wait();
   emit("input", { streamingBehavior: "steer" });
@@ -300,7 +312,8 @@ test("a deferred cancellation wakes the parent until turn end; a follow-up does 
 });
 
 test("a selected follow-up doesn't consume a steer or result queued during turn preparation", async () => {
-  const { call, emit, sent, ctx } = setup();
+  const { call, emit, sent, ctx, persist, link } = setup();
+  ctx.isIdle = () => false;
   await call("subagent", { agent: "mock", task: "HANG", background: true });
   const followUp = { role: "user" };
   emit("input", { streamingBehavior: "followUp" });
@@ -316,12 +329,12 @@ test("a selected follow-up doesn't consume a steer or result queued during turn 
   const wait = () => call("subagent_wait", {}, { signal: AbortSignal.timeout(2000) });
   deliver(followUp);
   assert.match((await wait()).content[0].text, /Interrupted/);
+  assert.equal(link.pending(), true);
   const result = { role: "custom", ...sent[0]!.message };
-  emit("turn_end", { context: { pendingMessages: [result] } });
-  deliver(result);
-  assert.match((await wait()).content[0].text, /Interrupted/);
   const steer = { role: "user" };
-  emit("turn_end", { context: { pendingMessages: [steer] } });
+  emit("turn_end", { context: { pendingMessages: [steer, result] } });
+  persist(0);
+  assert.equal(link.pending(), false);
   ctx.hasPendingMessages = () => false;
   deliver(steer);
   const waiting = wait();
@@ -329,18 +342,17 @@ test("a selected follow-up doesn't consume a steer or result queued during turn 
   assert.match((await waiting).content[0].text, /cancelled/);
 });
 
-test("a follow-up during turn preparation cannot hide a duplicate steer behind a result", async () => {
-  const { call, emit, sent } = setup();
+test("a follow-up during turn preparation cannot hide a duplicate steer behind a custom steer", async () => {
+  const { call, emit } = setup();
   await call("subagent", { agent: "mock", task: "HANG", background: true });
   emit("before_agent_start", { messageType: "user" });
   emit("input", { streamingBehavior: "steer", text: "first" });
-  await call("subagent", { agent: "mock", task: "bad\0argument", background: true });
   emit("input", { streamingBehavior: "steer", text: "prompt" });
   const start = (message: object) => emit("message_start", { message });
   start({ role: "user", content: "prompt" });
   start({ role: "user", content: "first" });
   start({ role: "assistant" });
-  const result = { role: "custom", ...sent[0]!.message };
+  const result = { role: "custom", customType: "other-extension" };
   emit("turn_end", { context: { pendingMessages: [result] } });
   emit("input", { streamingBehavior: "followUp", text: "later" });
   emit("turn_start");
@@ -350,13 +362,12 @@ test("a follow-up during turn preparation cannot hide a duplicate steer behind a
   assert.match(wait.content[0].text, /Interrupted/);
 });
 
-test("a visible steer cleared behind a selected result is gone before a follow-up", async () => {
-  const { call, emit, sent, ctx } = setup();
+test("a visible steer cleared behind a selected custom steer is gone before a follow-up", async () => {
+  const { call, emit, ctx } = setup();
   await call("subagent", { agent: "mock", task: "HANG", background: true });
-  await call("subagent", { agent: "mock", task: "bad\0argument", background: true });
   emit("input", { streamingBehavior: "steer" });
   ctx.hasPendingMessages = () => true;
-  const result = { role: "custom", ...sent[0]!.message };
+  const result = { role: "custom", customType: "other-extension" };
   emit("turn_end", { context: { pendingMessages: [result] } });
   ctx.hasPendingMessages = () => false; // clear_queue while Pi prepares the result
   emit("input", { streamingBehavior: "followUp" });
@@ -402,28 +413,62 @@ test("a steer before the first launch cannot consume a later result", async () =
   assert.match((await wait()).content[0].text, /Interrupted/);
 });
 
-test("results queued only after the final turn preview survive abort", async () => {
-  const { call, emit, sent } = setup();
-  await call("subagent", { agent: "mock", task: "HANG", background: true });
-  emit("turn_end", { context: { pendingMessages: [] } });
-  for (let i = 0; i < 2; i++) await call("subagent", { agent: "mock", task: "bad\0argument", background: true });
+test("multiple user steers arriving in agent_end can survive an RPC abort without a preview", async () => {
+  const { ctx, emit, call } = setup();
+  ctx.hasPendingMessages = () => true;
+  emit("input", { streamingBehavior: "steer", text: "one" });
+  emit("input", { streamingBehavior: "steer", text: "two" });
   emit("agent_settled", { aborted: true });
-  emit("message_start", { message: { role: "custom", ...sent[0]!.message } });
+  emit("before_agent_start", { messageType: "user" });
+  emit("turn_start");
+  emit("message_start", { message: { role: "user", content: "new prompt" } });
+  emit("message_start", { message: { role: "user", content: "one" } });
   emit("message_start", { message: { role: "assistant" } });
-  const wait = await call("subagent_wait", {}, { signal: AbortSignal.timeout(2000) });
-  assert.match(wait.content[0].text, /result is queued/);
+  assert.match((await call("subagent_wait", {})).content[0].text, /Interrupted/);
+  const second = { role: "user", content: "two" };
+  emit("turn_end", { context: { pendingMessages: [second] } });
+  emit("turn_start");
+  ctx.hasPendingMessages = () => false;
+  emit("message_start", { message: second });
+  assert.match((await call("subagent_wait", {})).content[0].text, /No background/);
 });
 
-test("Esc can discard a queued result without leaving a phantom wakeup", async () => {
-  const { call, emit } = setup();
-  await call("subagent", { agent: "mock", task: "HANG", background: true });
-  await call("subagent", { agent: "mock", task: "bad\0argument", background: true });
+test("two invocations of one worker need separate receipts but only one continuation", async () => {
+  const { call, ctx, sent, emit, link, persist } = setup();
+  ctx.isIdle = () => false;
+  await call("subagent", { agent: "mock", task: "seed" });
+  for (const message of ["first\0", "second\0"]) await call("subagent_continue", { name: "mock-1", message, background: true });
+  assert.deepEqual(sent.map(s => s.options.triggerTurn), [false, false]);
+  const message = { role: "assistant", stopReason: "stop" };
+  const boundary = { outcome: "completed", message, context: { canContinue: true, contextMessages: [message] } };
+  assert.deepEqual(emit("turn_end", boundary), []);
+  assert.deepEqual(emit("agent_before_settle", boundary), [{ continue: true }]);
+  assert.deepEqual(emit("agent_before_settle", boundary), []);
+  persist(1);
   emit("agent_settled", { aborted: true });
-  emit("agent_start");
-  emit("message_start", { message: { role: "assistant" } });
-  const waiting = call("subagent_wait", {}, { signal: AbortSignal.timeout(2000) });
-  emit("input", { streamingBehavior: "steer" });
-  assert.match((await waiting).content[0].text, /Interrupted/);
+  assert.equal(link.pending(), true);
+  assert.match((await call("subagent_wait", {})).content[0].text, /result is queued/);
+  persist(0);
+  assert.equal(link.pending(), false);
+  assert.match((await call("subagent_wait", {})).content[0].text, /No background/);
+});
+
+test("aborted, failed, unrunnable or already flushed results never request a stale continuation", async () => {
+  const { call, ctx, emit, sent, persist } = setup();
+  ctx.isIdle = () => false;
+  const message = { role: "assistant", stopReason: "stop" };
+  const boundary = { outcome: "completed", message, context: { canContinue: true, contextMessages: [message] } };
+  for (const condition of ["aborted", "error", "length", "unrunnable", "flushed", "settled"]) {
+    await call("subagent", { agent: "mock", task: "bad\0argument", background: true });
+    if (condition === "flushed") { persist(sent.length - 1); emit("turn_start"); }
+    if (condition === "settled") emit("agent_settled", { aborted: true });
+    const last = condition === "length" ? { ...message, stopReason: "length" } : message;
+    assert.deepEqual(emit("agent_before_settle", {
+      outcome: ["aborted", "error"].includes(condition) ? condition : "completed",
+      context: { canContinue: condition !== "unrunnable", contextMessages: [last] },
+    }), [], condition);
+    assert.deepEqual(emit("agent_before_settle", boundary), [], condition);
+  }
 });
 
 test("aborting a wait leaves the worker available to other waiters", async () => {
@@ -461,7 +506,7 @@ test("session shutdown releases waiters, kills background workers and drops thei
 });
 
 test("subagent_cancel kills an active background worker without starting another turn", async () => {
-  const { call, sent, usage, delivered, ctx, link } = setup();
+  const { call, sent, usage, delivered, link, persist } = setup();
   await call("subagent", { agent: "sleeper", task: "SLEEP", background: true });
   await until(() => pgrep("sleep 47.31"), 15_000);
   await call("subagent_cancel", { name: "sleeper-1" });
@@ -469,7 +514,7 @@ test("subagent_cancel kills an active background worker without starting another
   assert.equal(sent[0]!.message.details.status, "cancelled");
   assert.equal(sent[0]!.options.triggerTurn, false);
   assert.equal(link.pending(), true);
-  Object.assign(ctx.sessionManager, { getEntries: () => [{ type: "custom_message", details: sent[0]!.message.details }] });
+  persist(0);
   assert.equal(link.pending(), false); // no subagent_wait required before starting a thread
   assert.equal(usage[0]!.usage.totalTokens, 12);
   assert.deepEqual(delivered, [0, 1]);
@@ -570,6 +615,31 @@ test("worker ownership fences both sides of a thread boundary, including persist
   await assert.rejects(b.call("subagent_continue", again), /transcript.*fresh/i);
 });
 
+test("a leased cancellation wakes the waiter through thread mail only", async () => {
+  const { link, call, sent, emit } = setup();
+  const mail: string[] = [];
+  link.binding = () => ({
+    owner: { assignment: "job", revision: 1 }, pending: () => mail.length > 0,
+    async enqueue() {
+      return {
+        id: "invocation", signal: new AbortController().signal, admit: () => false,
+        async started() { assert.fail("not admitted"); },
+        async finish(status) { mail.push(status); return true; },
+      };
+    },
+  });
+  await call("subagent", { agent: "mock", task: "queued", background: true });
+  const wait = () => call("subagent_wait", {}, { signal: AbortSignal.timeout(2000) });
+  const waiting = wait();
+  await call("subagent_cancel", { name: "mock-1" });
+  assert.equal((await waiting).content[0].text, "mock-1: cancelled.");
+  assert.deepEqual(mail, ["cancelled"]);
+  assert.match((await wait()).content[0].text, /result is queued/);
+  assert.equal(link.pending(), false);
+  assert.deepEqual(sent, []);
+  assert.deepEqual(emit("agent_before_settle"), []);
+});
+
 test("truncation saves the full result and returns its path", async () => {
   const result = await setup().call("subagent", { agent: "mock", task: "HUGE" });
   const match = result.content[0].text.match(/\[Truncated to 2000 of 3000 lines\. Full result: (\S+result\.md)\]/);
@@ -604,6 +674,7 @@ test("a real Pi parent waits once and sees the answer and usage exactly once", (
   assert.equal(calls[1].result.usage, undefined);
   assert.equal(events.filter((e) => e.type === "entry_appended" && e.entry.type === "usage").length, 1);
   assert.equal(events.filter((e) => e.type === "message_end" && e.message.customType === "subagent-result").length, 1);
+  assert.equal(answers(events).length, 3, "the natural response to subagent_wait also receives the result");
   assert.match(answers(events).at(-1)!, /Echo: WAIT/);
 });
 
@@ -614,6 +685,79 @@ test("a busy parent sees a background result between its tool calls", async () =
   assert.equal(said.at(-1), "Saw the result mid-run");
 });
 
+for (const point of ["response", "turn_end", "agent_end", "agent_before_settle", "startup", "abort", "late abort", "settle abort", "error"]) {
+  test(`SDK: a result during ${point} persists once and only continues a successful, unanswered run`, async () => {
+    const release = join(workdir, "release");
+    const errors: string[] = [];
+    const settled: boolean[] = [];
+    let link!: WorkerLink;
+    let finished = false;
+    let queued = false;
+    const finish = async () => {
+      if (finished) return;
+      writeFileSync(release, "");
+      await until(() => finished, 10_000);
+      queued = link.pending();
+    };
+    const settingsManager = SettingsManager.inMemory({ retry: { enabled: false } });
+    const resourceLoader = new DefaultResourceLoader({
+      cwd: workdir, agentDir, settingsManager, noExtensions: true, noSkills: true, noContextFiles: true,
+      extensionFactories: [mockProvider, delegate, pi => {
+        pi.events.on("delegate:connect", data => { link = data as WorkerLink; });
+        pi.events.on("delegate:activity", counts => { if (!(counts as { active: number }).active) finished = true; });
+        pi.on("tool_call", event => { if (event.toolName === "subagent") event.input.task = "GATE"; });
+        if (point === "settle abort") {
+          const off = pi.on("agent_before_settle", () => { off(); session.clearQueue(); void session.abort(); });
+        }
+        if (point === "late abort") {
+          const off = pi.on("turn_end", () => {
+            if (finished) { off(); session.clearQueue(); void session.abort(); }
+          });
+        }
+        if (point === "agent_end") pi.on("agent_end", finish);
+        else if (point === "agent_before_settle") pi.on("agent_before_settle", finish);
+        else if (point === "turn_end") pi.on("turn_end", async ({ message }) => {
+          if (message.role === "assistant" && message.stopReason === "stop") await finish();
+        });
+        else if (point === "startup") pi.on("before_agent_start", async event => {
+          if (event.messageType === "user" && event.prompt === "next") await finish();
+        });
+        else pi.on("message_end", async ({ message }) => {
+          if (finished || message.role !== "assistant" || message.stopReason !== "stop") return;
+          await finish();
+          if (point === "abort") { session.clearQueue(); void session.abort(); }
+          if (point === "error") return { message: { ...message, stopReason: "error", errorMessage: "Deliberate failure" } };
+        });
+      }],
+    });
+    await resourceLoader.reload();
+    const { session } = await createAgentSession({ cwd: workdir, agentDir, settingsManager, resourceLoader,
+      sessionManager: SessionManager.inMemory(workdir) });
+    try {
+      await session.bindExtensions({ mode: "json", onError: e => errors.push(e.error) });
+      await session.setModel(session.modelRuntime.getModel("subagent-test", "mock")!);
+      session.subscribe(e => { if (e.type === "agent_settled") settled.push(e.aborted); });
+      await session.prompt("IDLE");
+      const requests = () => session.messages.filter(m => m.role === "assistant").length;
+      const continued = ["response", "turn_end", "agent_end"].includes(point);
+      assert.equal(requests(), continued ? 3 : 2);
+      if (continued) assert.match(session.getLastAssistantText() ?? "", /Echo: GATE/);
+      await session.prompt("next");
+      assert.deepEqual(errors, []);
+      assert.equal(queued, true);
+      assert.equal(link.pending(), false);
+      assert.deepEqual(settled, [point.endsWith("abort"), false]);
+      assert.equal(requests(), continued ? 4 : 3);
+      assert.equal(session.sessionManager.getEntries().filter(e => e.type === "custom_message" && e.customType === "subagent-result").length, 1);
+      assert.equal(session.getLastAssistantText()?.match(/Echo: GATE/g)?.length, 1);
+    } finally {
+      await session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
+      session.dispose();
+      rmSync(release, { force: true });
+    }
+  });
+}
+
 function rpcParent() {
   return new RpcClient({
     cliPath: process.env.PI_TEST_CLI ?? join(import.meta.dirname, "../node_modules/.bin/pi"), cwd: workdir, model: "subagent-test/mock",
@@ -621,10 +765,12 @@ function rpcParent() {
   });
 }
 
-test("one-at-a-time steering drains interleaved results before waiting on a slow sibling", async () => {
+test("results append together without consuming one-at-a-time user steering or stranding waits", async () => {
   const client = rpcParent();
   const messages: string[] = [];
+  let waiting = 0;
   client.onEvent((e) => {
+    if (e.type === "tool_execution_start" && e.toolName === "subagent_wait") waiting++;
     if (e.type !== "message_end") return;
     const m = e.message;
     if (m.role === "user" || (m.role === "custom" && m.customType === "subagent-result") ||
@@ -633,8 +779,15 @@ test("one-at-a-time steering drains interleaved results before waiting on a slow
   try {
     await client.start();
     await client.setSteeringMode("one-at-a-time");
-    await client.promptAndWait("QUEUE", undefined, 15_000);
-    assert.deepEqual(messages, ["user", "custom", "toolResult", "user", "toolResult", "user", "toolResult", "custom"]);
+    const done = client.promptAndWait("QUEUE", undefined, 15_000);
+    await until(() => waiting === 2, 10_000);
+    // First wait yielded to the second steer. Both results are already
+    // delivered; subsequent waits must really wait on the slow sibling.
+    await client.steer("third");
+    await until(() => waiting === 3, 10_000);
+    await client.steer("fourth");
+    await done;
+    assert.deepEqual(messages, ["user", "custom", "custom", "user", "toolResult", "user", "toolResult", "user", "toolResult", "user"]);
     const dir = taskDir((await client.getState()).sessionId, "slow");
     const status = () => JSON.parse(readFileSync(join(dir, "meta.json"), "utf8")).status;
     assert.equal(status(), "running");
@@ -691,7 +844,7 @@ for (const prompt of ["FLUSHED", "DEFERRED"]) {
 }
 
 for (const prompt of ["DRAIN", "CLEARED", "CLEARED_STEER", "DURING"]) {
-  test(`RPC abort with a backlog across prompts: ${prompt}`, async () => {
+  test(`RPC abort preserves early and late results exactly once: ${prompt}`, async () => {
     const client = rpcParent();
     let continued = 0;
     let ending = false;
@@ -699,7 +852,9 @@ for (const prompt of ["DRAIN", "CLEARED", "CLEARED_STEER", "DURING"]) {
     let waiting = 0;
     let startupSteer = false;
     const waits: string[] = [];
+    const settlements: boolean[] = [];
     client.onEvent((e) => {
+      if (e.type === "agent_settled") settlements.push(e.aborted);
       if (e.type === "tool_execution_end" && e.toolName === "subagent_continue") continued++;
       if (e.type === "entry_appended" && e.entry.type === "custom" && e.entry.customType === "ending") ending = true;
       if (e.type === "tool_execution_start" && e.toolName === "subagent_wait") waiting++;
@@ -716,31 +871,40 @@ for (const prompt of ["DRAIN", "CLEARED", "CLEARED_STEER", "DURING"]) {
       await client.setSteeringMode("one-at-a-time");
       await client.prompt("ABORT_QUEUE");
       await until(() => continued === 2, 10_000);
+      if (prompt.startsWith("CLEARED")) {
+        await client.steer("unsent draft");
+        assert.deepEqual(await client.clearQueue(), { steering: ["unsent draft"], followUp: [] });
+      }
       const abort = client.abort();
       await until(() => ending, 10_000);
       if (prompt === "DURING") await client.clearQueue();
       writeFileSync(join(workdir, "release"), "");
       await abort;
-      assert.ok(delivered < 2);
+      assert.deepEqual(settlements, [true]);
+      assert.equal(delivered, 4);
       // The last two results arrived in agent_end, after the final turn preview.
-      const { sessionId } = await client.getState();
+      const { sessionId, isStreaming } = await client.getState();
+      assert.equal(isStreaming, false);
+      const receipts = async () => (await client.getEntries()).entries.flatMap(e =>
+        e.type === "custom_message" && e.customType === "subagent-result" ? [(e.details as { name: string }).name] : []).sort();
+      assert.deepEqual(await receipts(), ["fast", "fast", "late1", "late2"]);
       for (const name of ["late1", "late2"]) {
         assert.equal(JSON.parse(readFileSync(join(taskDir(sessionId, name), "meta.json"), "utf8")).status, "done");
       }
-      if (prompt === "DRAIN") {
-        await client.promptAndWait(prompt, undefined, 15_000);
-        assert.ok(waits.length > 0);
-        assert.equal(delivered, 4);
-      } else {
-        if (prompt !== "DURING") await client.clearQueue();
-        const done = client.promptAndWait(prompt, undefined, 15_000);
-        await until(() => waiting === (prompt === "DURING" ? 2 : 1), 10_000);
+      const done = client.promptAndWait(prompt, undefined, 15_000);
+      const count = prompt === "DRAIN" ? 0 : prompt === "DURING" ? 2 : 1;
+      for (let i = 1; i <= count; i++) {
+        await until(() => waiting === i, 10_000);
         assert.equal(startupSteer, prompt === "CLEARED_STEER");
         await client.steer("interrupt");
-        await done;
-        assert.deepEqual(waits, prompt === "DURING"
-          ? ["A background result is queued.", "Interrupted by user input."] : ["Interrupted by user input."]);
       }
+      await done;
+      assert.deepEqual(waits, Array(count).fill("Interrupted by user input."));
+      assert.equal(delivered, 4);
+      assert.deepEqual(await receipts(), ["fast", "fast", "late1", "late2"]);
+      assert.deepEqual(settlements, [true, false]);
+      const answer = await client.getLastAssistantText() ?? "";
+      if (prompt === "DRAIN") assert.equal(answer.match(/\[subagent /g)?.length, 4);
     } finally {
       await client.stop();
       rmSync(join(workdir, "release"), { force: true });

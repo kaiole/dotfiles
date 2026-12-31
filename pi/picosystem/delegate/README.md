@@ -67,9 +67,12 @@ would serialize the whole turn, even with free worker slots.
 - **Foreground** calls return the answer and usage together as a tool result.
   Aborting the call cancels the task.
 - **Background** calls return immediately. Usage is recorded as it arrives.
-  In ordinary Pi, completion sends a `subagent-result` steer so a busy parent
-  sees the answer before finishing its run. Success and failure also wake
-  an idle parent; cancellation does not start another turn.
+  In ordinary Pi, each completion adds a `subagent-result` message. While
+  busy, Pi appends results together after the current tool batch, outside
+  the steering queue. Esc (RPC `clear_queue` then `abort`) keeps those
+  answers in the transcript without restarting the run. A worker that
+  finishes later, once Pi is idle, still wakes the parent on success or
+  failure. Cancellation records a notice but never asks for a reply.
 - **During a thread assignment**, background results instead go through
   [thread mail](../threads/mail.ts). End the turn to wait without holding a
   thread slot. Even an idle coordinator can receive an answer while other
@@ -93,10 +96,15 @@ guarantees when changing delivery:
 
 1. Enqueue the answer before waking waiters or reporting zero activity.
    Otherwise the parent can go back to sleep or notify completion too early.
-2. Track pending deliveries separately from running tasks. Pi can deliver
-   one steer per turn, interleave user input, or discard queued messages.
-   A task name alone cannot identify a delivery: a continued worker can
-   finish again before its previous answer arrives.
+2. [Track standalone receipts](src/delivery.ts) separately from user steers
+   and running tasks. Only the matching `custom_message` entry confirms
+   delivery. A continued worker can finish twice before either answer is
+   appended, and a deferred append bypasses extension message hooks.
+3. A natural next turn sees the whole appended batch. Otherwise request
+   one continuation at `agent_before_settle` after a successful response,
+   not at `turn_end` where a later handler can still see Esc. An answer
+   arriving too late for the last boundary stays available on the next
+   prompt. Never replay it or carry a continuation across settlement.
 
 ## Diagnosing a worker
 
@@ -147,7 +155,7 @@ worker or open its full-result files. See [retention tests](test/retention.test.
 ## Verify
 
 Run [`pi-check`](../../AGENTS.md#verify) offline. The [delegate tests](test/delegate.test.ts)
-exercise real Pi processes with a mock provider, including queue order,
-cancellation, interleaved steering and usage accounting. The [runner tests](test/runner.test.ts)
+exercise the SDK and real Pi processes with a mock provider, including
+queue order, Esc during delivery, interleaved steering and usage accounting. The [runner tests](test/runner.test.ts)
 cover launch gating and teardown. The [combined TUI suite](../threads/README.md#verify)
 checks delivery through an interactive owner and cleanup after its death.
