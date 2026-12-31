@@ -78,7 +78,7 @@ function setup(settings: Record<string, unknown> = {}, sessionId = `parent-${++s
   const ctx = {
     cwd: workdir, hasUI: false, isProjectTrusted: () => trusted, hasPendingMessages: () => false,
     modelRegistry: { find: (provider: string, id: string) =>
-      provider === "subagent-test" && ["mock", "second"].includes(id) ? { reasoning: true } : undefined },
+      provider === "subagent-test" && ["mock", "second", "nested/id", "gone"].includes(id) ? { provider, id, reasoning: true } : undefined },
     ui: { setStatus: (_key: string, text?: string) => statuses.push(text), notify: (message: string) => notifications.push(message) },
     sessionManager: { getSessionId: () => sessionId, getSessionFile: () => undefined, getEntries: () => [] },
   };
@@ -182,6 +182,17 @@ test("the worker's final answer is the result, with its usage and files", async 
   assert.equal(meta.loadout.model, "subagent-test/mock");
   assert.ok(readdirSync(join(dir, "session")).some((file) => file.includes(meta.sessionId)));
   assert.equal(readFileSync(join(dir, "result.md"), "utf8"), "Echo: PROMPT_CHECK\n");
+});
+
+test("the worker constrains provider collisions and refuses a fuzzy substitute", async () => {
+  const { call } = setup();
+  const exact = await call("subagent", { agent: "mock", task: "PROBE", model: "subagent-test/nested/id" });
+  assert.equal(exact.isError, false, exact.content[0].text);
+  assert.match(exact.content[0].text, /\nsubagent-test\/nested\/id:undefined/);
+  const gone = await call("subagent", { agent: "mock", task: "PROBE", model: "subagent-test/gone" });
+  assert.ok(gone.isError, gone.content[0].text);
+  assert.match(gone.content[0].text, /selection mismatch/);
+  assert.equal(gone.usage.totalTokens, 0);
 });
 
 test("a task starting with @ reaches the worker as text", async () => {

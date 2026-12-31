@@ -21,7 +21,9 @@ export interface Selection { model: string; thinking: string }
 export function exactModel(ctx: ExtensionContext, model: string) {
   const slash = model?.indexOf("/");
   const found = slash > 0 && ctx.modelRegistry.find(model.slice(0, slash), model.slice(slash + 1));
-  if (!found) throw new Error(`Expected an exact provider/model, got '${model}'.`);
+  if (!found || found.provider !== model.slice(0, slash) || found.id !== model.slice(slash + 1)) {
+    throw new Error(`Expected an exact provider/model, got '${model}'.`);
+  }
   return found;
 }
 

@@ -110,7 +110,8 @@ function types(dir) {
   writeFileSync(join(scratch, 'tsconfig.json'), JSON.stringify({
     compilerOptions: { target: 'ES2023', module: 'ESNext', moduleResolution: 'Bundler', strict: true,
       noEmit: true, skipLibCheck: true, allowImportingTsExtensions: true, types: ['node'], typeRoots: [join(dev, '@types')], paths },
-    files: [probe, join(extensions, 'delegate/src/git.ts'), join(extensions, 'threads/side-run.ts'), ...[...packages, ...bare].map(name => join(extensions, name, 'index.ts'))],
+    files: [probe, join(extensions, 'delegate/src/git.ts'), join(extensions, 'delegate/src/worker-selection.ts'),
+      join(extensions, 'threads/side-run.ts'), ...[...packages, ...bare].map(name => join(extensions, name, 'index.ts'))],
   }));
   run(join(dev, '.bin/tsc'), ['-p', scratch]);
 }

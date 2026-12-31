@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
 import type { Socket } from "node:net";
 import { basename, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES, truncateHead, type JsonAgentSessionEvent, type UsageRecord } from "@earendil-works/pi-coding-agent";
 import type { AssistantMessage, Usage } from "@earendil-works/pi-ai";
 import type { WorkerBinding, WorkerLease, WorkerOwner, WorkerSpec } from "../../workers.ts";
@@ -74,7 +75,8 @@ function workerArgs(dir: string, l: Loadout, sessionId: string, message: string,
   return [
     "--mode", "json", "--no-extensions", ...l.extensions.flatMap((e) => ["-e", e]), "--no-prompt-templates",
     ...(l.extensions.includes("builtin:mcp") ? [] : ["--no-mcp"]),
-    "--tools", l.tools.join(","), "--thinking", l.thinking, "--model", l.model,
+    "-e", fileURLToPath(new URL("./worker-selection.ts", import.meta.url)),
+    "--tools", l.tools.join(","), "--thinking", l.thinking, "--provider", l.model.split("/", 1)[0], "--model", l.model,
     // --session-id creates a new conversation if the file disappears while queued.
     "--session-dir", join(dir, "session"), resume ? "--session" : "--session-id", sessionId,
     "--append-system-prompt", join(dir, "prompt.md"), l.approveProject ? "--approve" : "--no-approve",

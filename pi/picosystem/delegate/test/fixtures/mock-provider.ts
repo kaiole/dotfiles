@@ -77,9 +77,15 @@ export default function (pi: ExtensionAPI) {
       },
     });
   });
+  // A longer provider prefix collides with a slash in another provider's ID.
+  pi.registerProvider("subagent-test/nested", {
+    api: "subagent-test-api", apiKey: "test-only", baseUrl: "http://unused.invalid",
+    models: [{ id: "id", name: "collision", reasoning: true, input: ["text"],
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 128000, maxTokens: 1000 }],
+  });
   pi.registerProvider("subagent-test", {
     api: "subagent-test-api", apiKey: "test-only", baseUrl: "http://unused.invalid",
-    models: ["mock", "second"].map((id) => ({
+    models: ["mock", "second", "nested/id", "gone-latest"].map((id) => ({
       id, name: `Offline ${id}`, reasoning: true, input: ["text" as const],
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 128000, maxTokens: 1000,
     })),
