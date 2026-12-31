@@ -2,9 +2,9 @@
 
 Ask Pi to delegate work to an interactive thread:
 
-> Use a fresh thread with Astra at high thinking to investigate the failure
-> in ../client. Review the findings before starting a fix. Run offline tests
-> only. Don't push.
+> Use a fresh thread with Astra at xhigh thinking to find the root cause of
+> an intermittent failure in ../client. Review the findings before starting
+> a fix. Run offline tests only. Don't push.
 
 A coordinator prepares a brief and can keep working. Each child is a
 full interactive Pi in the background. Its windows live in the reserved

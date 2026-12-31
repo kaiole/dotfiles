@@ -6,8 +6,8 @@ import { Type } from "typebox";
 export const modelGuidance = [
   "Prioritize quality. Prefer Astra when a worker's judgment will drive your decision or mistakes are hard to detect.",
   "openai-codex/gpt-6-luna: low for mechanical tasks, high for focused repository exploration, xhigh for exhaustive searches across code or documents.",
-  "openai-codex/gpt-6.2-sol: medium for routine implementation and debugging; high for tracing interactions between components, gathering sources and routine fact-checking.",
-  "openai-codex/gpt-6.3-astra: high for routine independent reviews; xhigh for substantial reviews, complex implementation, architecture, difficult reasoning, consequential research or weighing conflicting evidence. Escalate to max for exceptionally difficult problems that remain unresolved.",
+  "openai-codex/gpt-6.2-sol: medium for routine implementation and simple, reproducible bugs; high for tracing a specific execution path, gathering evidence and sources, and routine fact-checking.",
+  "openai-codex/gpt-6.3-astra: high for routine independent reviews; xhigh for complex debugging and root-cause analysis (especially intermittent failures and concurrency bugs), substantial reviews, complex implementation, architecture, difficult reasoning, consequential research or weighing conflicting evidence. Escalate to max for exceptionally difficult problems that remain unresolved.",
 ].join(" ");
 
 export const model = Type.String({ description: "Exact provider/model ID" });
