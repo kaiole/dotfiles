@@ -3,20 +3,19 @@ import { realpathSync, unlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { CURRENT_SESSION_VERSION, getPackageDir, type ExtensionAPI, type ExtensionCommandContext, type ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { canonical, Exchanges, origin, type Origin } from "./side-context.ts";
+import { canonical, Exchanges, origin } from "./side-context.ts";
 import type { Member } from "./member.ts";
-import { receiver } from "./side-delivery.ts";
+import { latest, receiver } from "./side-delivery.ts";
 import { saveStatus } from "./side-save.ts";
 import { addSide, listSides, openSide, seed, withSides, type Side } from "./sides.ts";
 import { check } from "./store.ts";
 import { focus, here, launchSide } from "./tmux.ts";
 
-export function registerSides(pi: ExtensionAPI, agent: string, assignment: () => Origin["assignment"],
+export function registerSides(pi: ExtensionAPI, agent: string, current: () => Member | undefined,
   acquire: (ctx: ExtensionContext) => Member) {
   const listen = receiver(pi, agent, acquire);
   const exchanges = new Exchanges();
   pi.on("session_start", (_, ctx) => exchanges.restore(ctx.sessionManager));
-  pi.on("session_tree", (_, ctx) => exchanges.restore(ctx.sessionManager));
   pi.on("before_agent_start", (_, ctx) => exchanges.start(ctx.sessionManager));
   pi.on("agent_settled", ({ aborted }, ctx) => exchanges.settled(ctx.sessionManager, aborted));
   pi.on("session_before_switch", ({ targetSessionFile }, ctx) => {
@@ -30,6 +29,10 @@ export function registerSides(pi: ExtensionAPI, agent: string, assignment: () =>
     let unpublished: string | undefined;
     try {
       check(ctx.mode === "tui" && ctx.sessionManager.getSessionFile(), "Use a saved interactive Pi. Run /immortalize first.");
+      const member = current();
+      // The keystrokes were a submitted command, not a draft. Actual pins,
+      // queued input, dialogs and editor text still independently hold closure.
+      if (member) member.editing = false;
       const source = here();
       check(source, "Side chats require tmux");
       const result = withSides(agent, (db, dir) => {
@@ -45,7 +48,7 @@ export function registerSides(pi: ExtensionAPI, agent: string, assignment: () =>
           side = matches[0];
         } else {
           check(ctx.model, "Select a model first");
-          const job = assignment();
+          const job = member && latest(member.db, member.id);
           const parent = origin(ctx.sessionManager, job && { id: job.id, revision: job.revision });
           check(parent.cwd === realpathSync(ctx.cwd), "Original session directory changed");
           const id = randomUUID();

@@ -3,7 +3,7 @@ import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { Member } from "./member.ts";
-import { digest, readTranscript, verifyContinuation, verifyOrigin, type Origin } from "./side-context.ts";
+import { canonical, savedTree, verifyContinuation, verifyOrigin, type Origin } from "./side-context.ts";
 import { message, type Note } from "./side-save.ts";
 import { sideIndex, type Side } from "./sides.ts";
 import { check, type Assignment, type Store } from "./store.ts";
@@ -26,22 +26,15 @@ export function scopeMatches(db: Store, parent: Origin) {
 }
 
 function snapshot(ctx: ExtensionContext) {
-  const sm = ctx.sessionManager;
-  const file = sm.getSessionFile(), header = sm.getHeader(), branch = sm.getBranch();
-  check(file && header && realpathSync(ctx.cwd) === realpathSync(header.cwd), "Open the original session in its original cwd");
-  const disk = readTranscript(file);
-  // Tree navigation alone need not have appended anything. Check *all*
-  // persisted entries against the writer, not just the last disk branch.
-  check(digest(sm.getEntries()) === digest(disk.entries), "Transcript changed; reopen the original session");
-  check(header.id === disk.header.id && header.timestamp === disk.header.timestamp &&
-    header.cwd === disk.header.cwd, "Original session changed");
-  return { file, disk, branch, ids: new Set(branch.map(e => e.id)) };
+  const tree = savedTree(ctx.sessionManager);
+  check(realpathSync(ctx.cwd) === realpathSync(tree.header.cwd), "Open the original session in its original cwd");
+  return { ...tree, ids: new Set(tree.branch.map(e => e.id)) };
 }
 
 export function inspect(ctx: ExtensionContext, parent: Origin, note: Note, prior?: string, view = snapshot(ctx)) {
-  const { file, disk, branch, ids } = view;
-  verifyOrigin(parent, file, disk.header, branch);
-  const found = disk.entries.find(e => e.type === "custom_message" && e.customType === "side-note" &&
+  const { file, header, entries, branch, ids } = view;
+  verifyOrigin(parent, file, header, branch);
+  const found = entries.find(e => e.type === "custom_message" && e.customType === "side-note" &&
     (e.details as { id?: string })?.id === note.id);
   if (found) {
     check(ids.has(found.id) && found.type === "custom_message" && found.content === message(note).content,
@@ -49,7 +42,7 @@ export function inspect(ctx: ExtensionContext, parent: Origin, note: Note, prior
     return found.id;
   }
   check(!prior || ids.has(prior), "Return to the branch with the previous save");
-  verifyContinuation(parent, disk.entries, branch);
+  verifyContinuation(parent, entries, branch);
 }
 
 type Incoming = Note & { data: string; prior: string | null };
@@ -94,8 +87,15 @@ export function receiver(pi: ExtensionAPI, agent: string, acquire: (ctx: Extensi
         if ((retry.get(note.id) ?? 0) > Date.now()) continue;
         try {
           const { parent } = JSON.parse(note.data) as Side;
-          const receipt = inspect(ctx, parent, note, note.prior ?? undefined, view ??= snapshot(ctx));
+          // Don't register a copy as the original writer. A previous writer
+          // can append and exit between the inbox scan and our claim, so
+          // neither pending state nor a disk snapshot can cross that claim.
+          const path = ctx.sessionManager.getSessionFile();
+          check(path && canonical(path) === parent.file && ctx.sessionManager.getHeader()?.timestamp === parent.timestamp,
+            "Original session changed");
           const m = acquire(ctx);
+          if (!db.prepare("SELECT 1 FROM saves WHERE id=? AND receipt IS NULL").get(note.id)) continue;
+          const receipt = inspect(ctx, parent, note, note.prior ?? undefined, view ??= snapshot(ctx));
           if (receipt) {
             m.db.owner(m.id, m.token);
             db.prepare("UPDATE saves SET receipt=?,hold=NULL WHERE id=? AND receipt IS NULL").run(receipt, note.id);

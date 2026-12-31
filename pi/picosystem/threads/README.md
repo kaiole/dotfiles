@@ -178,7 +178,9 @@ model's input limit; a failed or incomplete summary doesn't advance the
 cursor. Save periodically. Review for errors and sensitive information.
 
 Edit the draft in Pi, then check the exact note, destination and branch.
-Choose **Queue this note** to confirm. Escape at either step cancels.
+Use Page Up/Down to review a long note, then ↑/↓ to choose **Queue this
+note** and Enter to confirm. Cancel is selected initially. Escape at either
+step cancels.
 Nothing goes back without confirmation. The side stays open. The next
 save starts after that discussion **even if the note is still pending**.
 Notes are labeled context, not user prompts, tasks, scope changes or grants.

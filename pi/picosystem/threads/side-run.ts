@@ -19,13 +19,15 @@ async function run() {
   const { side, question } = claimSide(agentDir, token, pane);
   const entry = process.argv[2];
   const sdk: typeof import("@earendil-works/pi-coding-agent") = await import(pathToFileURL(entry).href);
+  const tui: typeof import("@earendil-works/pi-tui") = await import(
+    pathToFileURL(createRequire(entry).resolve("@earendil-works/pi-tui")).href);
   const { Type }: typeof import("typebox") = await import(pathToFileURL(createRequire(entry).resolve("typebox")).href);
   const tools = ["read", "ls", "grep", "find", "parent_status"];
   const status = () => progress(side.parent, sdk.buildSessionProjection);
   const blocked = "Read-only side chat. Use /parent for progress, /compact or /quit.";
   let ready = false;
   function guard(pi: ExtensionAPI) {
-    registerSave(pi, sdk, agentDir!, side);
+    registerSave(pi, sdk, tui, agentDir!, side);
     pi.on("session_start", (_, ctx) => {
       check(ctx.sessionManager.getSessionId() === side.id, "Unexpected session");
       // Native slash commands precede extension input (including /import,

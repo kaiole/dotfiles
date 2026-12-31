@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
-import { appendFileSync, mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import fs, { appendFileSync, mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
-import type { ExtensionCommandContext, SessionEntry, SessionProjection } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionCommandContext, SessionEntry, SessionProjection } from "@earendil-works/pi-coding-agent";
 import { conversation, Exchanges, origin, progress, readTranscript, verifyOrigin } from "../side-context.ts";
-import { inspect, scopeMatches } from "../side-delivery.ts";
+import type { Member } from "../member.ts";
+import { inspect, receiver, scopeMatches } from "../side-delivery.ts";
 import { enqueue, message, prepare, saveStatus, type Note } from "../side-save.ts";
 import { fixture as tree } from "./fixture.ts";
 import { root } from "../work.ts";
@@ -24,7 +26,8 @@ function fixture(t: TestContext) {
   }
   const projection = (entries = branch) => ({ entries: entries.map(sourceEntry => ({ sourceEntry,
     messages: sourceEntry.type === "message" ? [sourceEntry.message] : [] })) }) as SessionProjection;
-  const ctx = { cwd: process.cwd(), sessionManager: {
+  const ctx = { cwd: process.cwd(), hasPendingMessages: () => false, ui: { notify() {} }, sessionManager: {
+    getSessionId: () => header.id,
     getEntries: () => branch, getBranch: () => branch, getHeader: () => header, getSessionFile: () => file,
     getLeafId: () => branch.at(-1)?.id ?? null, getLeafEntry: () => branch.at(-1),
     getEntry: (id: string) => branch.find(e => e.id === id), buildSessionProjection: projection,
@@ -47,6 +50,7 @@ test("only final settled exchanges are stable; unfinished runs get a digest even
   assert.equal(snapshot().completed, "");
   assert.match(snapshot().progress, /First question/);
   assistant("Final reply");
+  append({ role: "bashExecution", output: "SECRET" });
   exchanges.settled(sm, false);
   exchanges.start(sm);
   user("Next question");
@@ -59,6 +63,23 @@ test("only final settled exchanges are stable; unfinished runs get a digest even
   assert.doesNotMatch(snapshot().completed, /Next question|Not complete/);
   assert.match(snapshot().progress, /Next question.*read/s);
   assert.doesNotMatch(exchanges.snapshot(ctx), /SECRET/);
+});
+
+test("tree navigation keeps preexisting stops but does not promote an aborted continuation", t => {
+  const { sm, ctx, branch, assistant } = fixture(t);
+  const exchanges = new Exchanges();
+  assistant("Older answer");
+  const whole = sm.getEntries;
+  sm.getBranch = () => [];
+  exchanges.restore(sm);
+  sm.getBranch = whole;
+  exchanges.start(sm);
+  assistant("Provisional");
+  exchanges.settled(sm, true);
+  sm.getBranch = () => branch.slice(0, 1);
+  assert.match(JSON.parse(exchanges.snapshot(ctx)).completed, /Older answer/);
+  sm.getBranch = whole;
+  assert.doesNotMatch(JSON.parse(exchanges.snapshot(ctx)).completed, /Provisional/);
 });
 
 test("use SDK-projected edits, omissions and summaries; bound excerpts without dropping the rationale or latest question", t => {
@@ -153,8 +174,42 @@ test("only confirmed durable rows advance the cursor; reject changed drafts, dup
   assert.throws(review, /ownership/);
 });
 
+for (const recorded of [false, true]) {
+  test(`a writer handoff rechecks disk and pending saves after acquisition (receipt: ${recorded})`, t => {
+    t.mock.timers.enable({ apis: ["setInterval"] });
+    const { agent, file, header, sm, save, ctx } = fixture(t);
+    const { db, parent } = tree(t);
+    header.id = parent.thread;
+    save();
+    const side: Side = { id: "side", created: "now", provider: "mock", modelId: "test", thinking: "off",
+      parent: origin(sm), file: join(agent, "sides/side.jsonl") };
+    withSides(agent, index => {
+      addSide(index, side);
+      index.prepare("INSERT INTO saves(id,side,target,cursor,digest,body) VALUES('n','side',?,'c','hash','reviewed')").run(header.id);
+    });
+    let acquired = false, appended = false;
+    const pi = { on() {}, sendMessage() { appended = true; } } as unknown as ExtensionAPI;
+    receiver(pi, agent, () => {
+      acquired = true;
+      // Prior owner wrote the note while we were still looking at the old file.
+      const note = { ...message({ id: "n", side: "side", body: "reviewed" }), type: "custom_message",
+        id: "receipt", parentId: null, timestamp: "now" };
+      appendFileSync(file, JSON.stringify(note) + "\n");
+      if (recorded) withSides(agent, index => index.exec("UPDATE saves SET receipt='receipt'"));
+      return { id: header.id, db, token: db.runtime(header.id)!.token, current: () => parent,
+        write: (fn: (db: unknown) => unknown) => fn(db) } as unknown as Member;
+    })(ctx);
+    t.mock.timers.tick(1201);
+    assert.ok(acquired);
+    assert.equal(appended, false);
+    const row = withSides(agent, index => index.prepare("SELECT receipt,hold FROM saves").get()!);
+    if (recorded) assert.equal(row.receipt, "receipt");
+    else assert.match(String(row.hold), /Transcript changed/);
+  });
+}
+
 test("receipt recovery verifies persisted note and active branch; never replay to siblings or stale writers", t => {
-  const { ctx, sm, user, save, branch } = fixture(t);
+  const { ctx, sm, user, save, branch, file } = fixture(t);
   user("original");
   save();
   const parent = origin(sm);
@@ -166,7 +221,14 @@ test("receipt recovery verifies persisted note and active branch; never replay t
   branch.push({ type: "custom_message", ...message(note), id: "receipt", parentId: "2", timestamp: "now" });
   assert.throws(() => inspect(ctx, parent, note), /Transcript changed/);
   save();
-  assert.equal(inspect(ctx, parent, note), "receipt");
+  // The parent crossed the progress reader limit between append and receipt.
+  const stat = fs.statSync;
+  const size = t.mock.method(fs, "statSync", (path: string) => Object.assign(stat(path), { size: 129 * 1024 * 1024 }));
+  syncBuiltinESMExports();
+  try {
+    assert.throws(() => readTranscript(file), /128 MiB/);
+    assert.equal(inspect(ctx, parent, note), "receipt");
+  } finally { size.mock.restore(); syncBuiltinESMExports(); }
   assert.throws(() => inspect(ctx, parent, { ...note, body: "substituted" }), /Receipt/);
   const sibling = user("alternate");
   branch.at(-1)!.parentId = "1";
@@ -177,6 +239,16 @@ test("receipt recovery verifies persisted note and active branch; never replay t
   assert.throws(() => inspect(ctx, parent, { ...note, id: "second" }), /original continuation/);
   sm.getBranch = () => [];
   assert.throws(() => inspect(ctx, parent, note), /branch changed/);
+});
+
+test("a stale window cannot capture an already-written continuation as new", t => {
+  const { sm, user, save, branch } = fixture(t);
+  user("A");
+  user("from another writer");
+  save();
+  sm.getEntries = sm.getBranch = () => branch.slice(0, 1);
+  sm.getLeafId = () => "1";
+  assert.throws(() => origin(sm), /Transcript changed/);
 });
 
 test("saved progress never redirects to a sibling after capture", t => {
@@ -239,6 +311,32 @@ test("standalone can become coordinator; reject reuse, new scope and unbound chi
   db.run("UPDATE assignments SET revision=revision+1 WHERE id=?", parent.id);
   assert.ok(!scopeMatches(db, source));
   assert.ok(!scopeMatches(db, { ...source, assignment: parent }));
+});
+
+test("large sides still reopen and save, but the parent reader stays bounded", t => {
+  const { agent, sm } = fixture(t);
+  const pane = { pane: "%1", server: "test", window: "@1", session: "$1" };
+  let ticket = "";
+  // Exercise the actual size gates without allocating a 129 MiB test transcript.
+  const stat = fs.statSync;
+  const mock = t.mock.method(fs, "statSync", (path: string) =>
+    Object.assign(stat(path), { size: 129 * 1024 * 1024 }));
+  syncBuiltinESMExports();
+  t.after(() => { mock.mock.restore(); syncBuiltinESMExports(); });
+  const side = withSides(agent, (db, dir) => {
+    const s: Side = { id: "side", created: "now", provider: "mock", modelId: "test", thinking: "high",
+      parent: origin(sm), file: join(dir, "side.jsonl") };
+    seed(s, 3, "background");
+    addSide(db, s);
+    appendFileSync(s.file, JSON.stringify({ id: "q", type: "message", parentId: "00000003", timestamp: "now",
+      message: { role: "user", content: "question" } }) + "\n");
+    assert.throws(() => readTranscript(s.parent.file), /128 MiB/);
+    openSide(db, s, "", token => { ticket = token; return pane; });
+    return s;
+  });
+  claimSide(agent, ticket, pane);
+  const branch = validateSide(side);
+  withSides(agent, db => enqueue(db, side, branch, prepare(db, side, branch), "id", "reviewed"));
 });
 
 test("private preseed, single pane claim, no startup replay or second writer", t => {

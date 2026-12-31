@@ -156,7 +156,7 @@ class ThreadsTUI(unittest.TestCase):
             self.wait("idle coordinator", lambda: f"{parent} settled" in self.events.read_text())
         return parent, session_id
 
-    def side_provider(self):
+    def side_provider(self, summary="Side answered."):
         # Production launcher, no test extension (including the parent's mock).
         requests = []
 
@@ -169,7 +169,8 @@ class ThreadsTUI(unittest.TestCase):
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream")
                 self.end_headers()
-                for delta, reason in [({"role": "assistant", "content": "Side answered."}, None), ({}, "stop")]:
+                content = "Side answered." if requests[-1].get("tools") else summary
+                for delta, reason in [({"role": "assistant", "content": content}, None), ({}, "stop")]:
                     chunk = {"id": "test", "model": "mock", "object": "chat.completion.chunk",
                              "choices": [{"index": 0, "delta": delta, "finish_reason": reason}]}
                     self.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode())
@@ -252,6 +253,51 @@ class ThreadsTUI(unittest.TestCase):
         self.assertIn("not a request", notes[0]["content"])
         self.assertEqual(len(requests), 6)
         self.assertEqual(self.events.read_text().count(" settled"), 1)
+
+    def test_side_review_pages(self):
+        parent, session = self.start_coordinator("SIDE_FIRST")
+        body = "Beginning of reviewed note.\n" + ("A line of text.\n" * 90) + "Last line of the note."
+        self.side_provider(body)
+        self.send(parent, "/side Discuss")
+        side, = self.wait("side window", lambda: self.panes() - {parent})
+        self.wait("side ready", lambda: "Side answered." in self.screen(side))
+        self.tmux("resize-window", "-t", side, "-x", "80", "-y", "24")
+        with sqlite3.connect(self.agent / "sides/index.db") as db:
+            for cancel in [True, False]:
+                self.send(side, "/save")
+                self.wait("editor", lambda: "Edit side note" in self.screen(side))
+                self.tmux("send-keys", "-t", side, "Enter")
+                self.wait("first page", lambda: "Queue this note" in self.screen(side) and session in self.screen(side))
+                self.assertIn("Beginning of reviewed note.", self.screen(side))
+                self.assertNotIn("Last line of the note.", self.screen(side))
+                self.tmux("send-keys", "-t", side, "PageDown")
+                self.wait("scroll", lambda: session not in self.screen(side))
+                self.tmux("resize-window", "-t", side, "-x", "66", "-y", "19")
+                self.wait("reflow", lambda: "1–14/" in self.screen(side) and session in self.screen(side))
+                self.tmux("send-keys", "-t", side, *(["PageDown"] * 10))
+                self.wait("last page", lambda: "Last line of the note." in self.screen(side))
+                self.assertIn("Queue this note", self.screen(side))
+                self.tmux("send-keys", "-t", side, "Down", "Escape" if cancel else "Enter")
+                self.wait("closed", lambda: "Queue this note" not in self.screen(side))
+                if cancel:
+                    self.assertEqual(db.execute("SELECT body FROM saves").fetchall(), [])
+                    self.tmux("resize-window", "-t", side, "-x", "80", "-y", "24")
+                else:
+                    self.wait("queue", lambda: db.execute("SELECT body FROM saves").fetchall() == [(body,)])
+
+    def test_side_does_not_pin_child(self):
+        (self.parent / "changes.txt").write_text("END\n")
+        parent, _ = self.start_coordinator("LEDGER_ROOT")
+        child, = self.wait("editor", lambda: self.panes() - {parent})
+        self.wait("staged report", lambda: f"{child} staged-edit" in self.events.read_text())
+        self.side_provider()
+        self.send(child, "/side")
+        side, = self.wait("child side", lambda: self.panes() - {parent, child})
+        self.wait("side ready", lambda: "Read-only side chat" in self.screen(side))
+        self.send(child, "/sides")
+        self.wait("listing", lambda: "Reopen with /sides" in self.screen(child))
+        (self.root / "allow-answer").touch()
+        self.wait("unpin and close", lambda: self.panes() == {parent, side} and "Reviewed once." in self.screen(parent))
 
     def test_side_save_busy(self):
         parent, session = self.start_coordinator("SIDE_TOOLS", wait_idle=False)

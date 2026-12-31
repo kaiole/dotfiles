@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { closeSync, existsSync, openSync, readFileSync, readSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import type { ExtensionCommandContext, ExtensionContext, SessionEntry, SessionHeader, SessionProjection } from "@earendil-works/pi-coding-agent";
 import { check } from "./store.ts";
@@ -21,15 +21,36 @@ export function digest(branch: SessionEntry[]) {
   return hash.digest("hex");
 }
 
-export function origin(sm: Session, assignment?: Origin["assignment"]): Origin {
+// An ordinary Pi may have another window with a stale in-memory tree. Check
+// the entire append frontier, not just the active branch, both at capture and
+// after acquiring a writer. Pi writes one JSON.stringify line per entry.
+// The writer already has the tree: hash disk with bounded scratch space so
+// growth past the /parent read limit can't strand a receipt after append.
+export function savedTree(sm: Session) {
   const file = sm.getSessionFile();
   const header = sm.getHeader();
   check(header && file, "Side chats require a saved session. Run /immortalize first.");
   // Pi assigns the path before it flushes the first conversation.
   const saved = statSync(file, { throwIfNoEntry: false });
   check(saved?.isFile() && saved.size, "Send a first prompt before opening a side chat.");
+  const entries = sm.getEntries();
+  const expected = createHash("sha256").update(JSON.stringify(header) + "\n");
+  for (const entry of entries) expected.update(JSON.stringify(entry) + "\n");
+  const actual = createHash("sha256");
+  const buffer = Buffer.allocUnsafe(64 * 1024);
+  const fd = openSync(file, "r");
+  try {
+    let n;
+    while ((n = readSync(fd, buffer))) actual.update(buffer.subarray(0, n));
+  } finally { closeSync(fd); }
+  check(actual.digest("hex") === expected.digest("hex"), "Transcript changed; reopen the original session");
+  return { file, header, entries, branch: sm.getBranch() };
+}
+
+export function origin(sm: Session, assignment?: Origin["assignment"]): Origin {
+  const { file, header, entries, branch } = savedTree(sm);
   return { id: header.id, file: canonical(file), cwd: realpathSync(header.cwd), timestamp: header.timestamp,
-    anchor: sm.getLeafId(), frontier: sm.getEntries().at(-1)?.id ?? null, digest: digest(sm.getBranch()), assignment };
+    anchor: sm.getLeafId(), frontier: entries.at(-1)?.id ?? null, digest: digest(branch), assignment };
 }
 
 export function verifyOrigin(parent: Origin, file: string, header: SessionHeader, branch: SessionEntry[]) {
@@ -57,9 +78,11 @@ export function verifyContinuation(parent: Origin, entries: SessionEntry[], bran
 }
 
 // Never open the parent with SessionManager: opening can create or migrate it.
-export function readTranscript(file: string) {
+export function readTranscript(file: string, source: "parent" | "side" = "parent") {
   const stat = statSync(file);
-  check(stat.isFile() && stat.size <= 128 * 1024 * 1024, "Expected a saved transcript under 128 MiB");
+  check(stat.isFile(), "Expected a regular transcript file");
+  // Bound /parent lookups, not access to a side's own history.
+  check(source === "side" || stat.size <= 128 * 1024 * 1024, "Parent transcript exceeds 128 MiB");
   const raw = readFileSync(file, "utf8");
   check(raw.endsWith("\n"), "Incomplete transcript; retry after the current write");
   const [header, ...entries] = raw.trimEnd().split("\n").map(line => JSON.parse(line));
@@ -125,7 +148,7 @@ export class Exchanges {
   restore(sm: Session) {
     this.active = false;
     this.stable.clear();
-    for (const e of sm.getBranch()) {
+    for (const e of sm.getEntries()) {
       if (e.type === "message" && e.message.role === "assistant" && e.message.stopReason === "stop") this.stable.add(e.id);
     }
   }
@@ -140,7 +163,7 @@ export class Exchanges {
     this.active = false;
     if (aborted) return;
     for (let e = sm.getLeafEntry(); e && e.id !== this.startLeaf; e = e.parentId ? sm.getEntry(e.parentId) : undefined) {
-      if (e.type !== "message" || e.message.role === "system") continue;
+      if (e.type !== "message" || e.message.role === "system" || e.message.role === "bashExecution") continue;
       if (e.message.role === "assistant" && e.message.stopReason === "stop") this.stable.add(e.id);
       break;
     }

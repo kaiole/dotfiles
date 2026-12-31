@@ -28,7 +28,7 @@ function privatePath(file: string, directory = false) {
 
 export function validateSide(side: Side) {
   privatePath(side.file);
-  const { header, branch } = readTranscript(side.file);
+  const { header, branch } = readTranscript(side.file, "side");
   check(header.type === "session" && header.id === side.id && header.cwd === side.parent.cwd &&
     header.timestamp === side.created && branch.some(e => e.type === "custom_message" && e.customType === marker &&
       (e.details as { id?: string })?.id === side.id), "Missing or mismatched side transcript");
