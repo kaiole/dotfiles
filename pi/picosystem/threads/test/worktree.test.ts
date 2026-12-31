@@ -235,6 +235,16 @@ test("stale link fails before launch; substitution fails claim; detached commits
   const spec = reserve()!;
   recordPane(db, spec, pane);
   const s = { ...session(spec.id), cwd: spec.cwd, checkout: spec.cwd };
+  // Simulate a clean tmux launch even when ./check sets a hook override.
+  // Fixture Git commands already disable hooks in their own environment.
+  const count = process.env.GIT_CONFIG_COUNT;
+  t.after(() => {
+    if (count === undefined) delete process.env.GIT_CONFIG_COUNT;
+    else process.env.GIT_CONFIG_COUNT = count;
+  });
+  process.env.GIT_CONFIG_COUNT = "1";
+  assert.throws(() => claim(db, s, owner(spec.token), true), /Remove GIT_CONFIG_COUNT/);
+  delete process.env.GIT_CONFIG_COUNT;
   const link = join(s.cwd, ".git");
   const original = readFileSync(link);
   writeFileSync(link, "gitdir: /missing\n");
