@@ -2,12 +2,15 @@ import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import type { AgentBeforeSettleEvent, ExtensionAPI, ExtensionContext, SessionEntry, TurnEndEvent } from "@earendil-works/pi-coding-agent";
+import type { Selection } from "../delegate/src/selection.ts";
 import type { WorkerLink } from "../workers.ts";
 import { nestedCounts } from "./ui.ts";
 import { Workers } from "./workers.ts";
 import type { Directive } from "./conversation.ts";
-import { admit, canClose, delivery, nextBatch, observe, pendingWork, probeParent, projectMail, projectTree, runningBatch, settle, stoppedEarly, unresolved } from "./mail.ts";
-import { claim, dispatch, location, ready, reconcile, recordPane, release, reserve, type Launch } from "./runtime.ts";
+import { BriefSelection, restoreFields, type Restore } from "./brief-selection.ts";
+import { admit, canClose, delivery, nextBatch, observe, pendingWork, probeParent, projectMail, projectTree, routingProblem, runningBatch, settle, stoppedEarly, unresolved } from "./mail.ts";
+import { location } from "./checkout.ts";
+import { claim, dispatch, ready, reconcile, recordPane, release, reserve, type Launch } from "./runtime.ts";
 import { check, ledgerBusy, paneOf, retryBusy, Store, verifyFile, type Assignment } from "./store.ts";
 import { canAutoClose, focus, here, launch, processIdentity, type Pane } from "./tmux.ts";
 import { actionKey, automatic, busy, checkAction, coordinator, draining, held, humanStop, interrupt, parked, room, root, scope, touch, tryBusy, type Outcome } from "./work.ts";
@@ -40,16 +43,23 @@ export class Member {
   handoff?: { summary: string; next: string };
   readonly agentDir: string;
   private version?: string;
-  private submitting = false;
-  private refused = false;
+  private submitting = 0;
+  private delayed?: { version?: string };
+  private refused?: "prompt" | "turn";
   private shellLeaf?: string | null;
   private drain = false;
   private retryStop = false;
+  private internalAbort = false;
+  private localStop = false;
   private settling = false;
   private failure?: string;
   private success = false;
+  // Recovery can remove the last attempt from projected context.
   private lastStop?: string;
+  private retryEscape?: (data: string) => boolean;
   private queued = 0;
+  private restoring?: Restore;
+  private selection?: BriefSelection;
   private launching?: Promise<Pane>;
   private status?: string;
   private warning?: { message: string; child?: string };
@@ -57,7 +67,7 @@ export class Member {
   private timer: NodeJS.Timeout;
   private off: (() => void)[];
 
-  constructor(pi: ExtensionAPI, ctx: ExtensionContext, db: Store, agentDir: string, launchToken?: string) {
+  constructor(pi: ExtensionAPI, ctx: ExtensionContext, db: Store, agentDir: string, launchToken?: string, args: string[] = []) {
     this.agentDir = agentDir;
     this.pi = pi;
     this.ctx = ctx;
@@ -67,7 +77,8 @@ export class Member {
     // A fork may include entries from several ancestors. Match globally
     // unique worker/message IDs across those sessions, never their authority.
     const history = sm.getHeader()?.parentSession ? null : this.id;
-    let cached: string | undefined;
+    // Reload keeps Pi's frozen request but loses our proof of its revision.
+    let cached: string | null | undefined;
     this.token = launchToken || randomUUID();
     this.pool = new Workers(db, this.id, this.token, message => {
       if (this.assigned) this.failure = message;
@@ -88,6 +99,9 @@ export class Member {
     const threadName = db.write(() => {
       claim(db, session, { token: this.token, pid: process.pid, birth, pane: this.pane }, !!launchToken);
       const job = db.current(this.id);
+      // An idle or planned session opened manually can be reused later.
+      // Opening the window alone doesn't authorize a startup fallback.
+      if (db.thread(this.id)!.saved) this.restoring = restoreFields(ctx, args);
       if (job) observe(db, job, branch);
       else {
         const anchor = db.thread(this.id)?.anchor;
@@ -99,16 +113,21 @@ export class Member {
     // Install the more expensive boundary and projection hooks only for
     // participating sessions. Avoid persisting stale authorization in prompts.
     this.off = [
-      // Recovery compaction can remove a truncated attempt from the
-      // projected context, leaving an earlier successful tool call last.
-      pi.on("agent_end", ({ messages }) => {
-        this.lastStop = messages.findLast(m => m.role === "assistant")?.stopReason;
+      // An intentional switch replaces the value saved at shutdown. Pi
+      // can also announce the startup fallback itself as a restore.
+      pi.on("model_select", ({ source }, current) => {
+        if (source !== "restore" && !this.queued) this.restoring = undefined;
+        if (!current.isIdle()) this.guardRouter(current);
+      }),
+      pi.on("turn_start", (_, current) => this.guardRouter(current)),
+      pi.on("thinking_level_select", () => {
+        if (!this.queued && this.restoring) this.restoring.thinking = false;
       }),
       // Aborting in agent_start still appends the attempted prompt. Replace it
       // before persistence so a future mail wake can't execute a refused turn.
       pi.on("message_end", ({ message }) => {
         if (this.refused && message.role === "user") {
-          return { message: { role: message.role, timestamp: message.timestamp, content: "[Input rejected: checkout busy. No instruction.]" } };
+          return { message: { role: message.role, timestamp: message.timestamp, content: "[Input rejected: turn not admitted. No instruction.]" } };
         }
       }),
       pi.on("turn_end", (event, current) => this.guard(() => this.boundary(event, current), current.signal)),
@@ -118,7 +137,7 @@ export class Member {
           const { text, projected } = await this.guard(() => ({
             text: this.instructions(current), projected: projectMail(this.db, history, messages),
           }), current.signal);
-          cached = this.version;
+          cached = this.version ?? null;
           if (!text) return projected === messages ? undefined : { messages: projected };
           const [head, ...rest] = projected;
           // Legacy sessions can have their first prompt patch after the conversation.
@@ -128,24 +147,40 @@ export class Member {
           return { messages: [{ ...head, sections: { ...head.sections, threads: text } }, ...rest] };
         } catch (error) {
           // Pi reports hook errors but otherwise proceeds with the unscoped request.
-          current.abort();
+          this.abort(current);
           this.warn(`Cannot load thread scope: ${error}`);
         }
       }),
       // A cache refresh replays a frozen request without context hooks.
       pi.on("cache_warming_decision", () => {
-        if (!history) return { action: "stop" };
-        if (!cached) return;
+        if (!history || cached === undefined) return { action: "stop" };
+        if (cached === null) return;
         try {
           const job = this.current();
           if (job && stamp(job) === cached) return;
         } catch { /* can't confirm the captured revision */ }
         return { action: "stop" };
       }),
-      pi.on("session_before_compact", async ({ preparation, signal }) => {
+      pi.on("session_before_compact", async ({ preparation, signal, willRetry }) => {
         this.compacting = true;
+        // Escape during overflow/length recovery aborts the compactor,
+        // not the agent. A failed summary or our own veto is not a stop.
+        if (willRetry) {
+          const stopped = () => this.stopRecovery();
+          if (signal.aborted) stopped();
+          else signal.addEventListener("abort", stopped, { once: true });
+        }
         try {
           await this.guard(() => {
+            // Pi can auto-compact *before* before_agent_start. Never send
+            // history to a fallback or the previous assignment's model.
+            if (this.queued) {
+              const job = this.current();
+              check(job && this.version === stamp(job), "Assignment changed before compaction");
+              if (this.selection || !job.admitted) this.checkSelection(this.ctx);
+            }
+            const unsafe = routingProblem(this.db, this.ctx);
+            if (unsafe) throw new Error(unsafe);
             preparation.messagesToSummarize = projectMail(this.db, history, preparation.messagesToSummarize, true);
             preparation.turnPrefixMessages = projectMail(this.db, history, preparation.turnPrefixMessages, true);
           }, signal);
@@ -168,7 +203,11 @@ export class Member {
             return !!job;
           }), signal);
           if (preparation.userWantsSummary) {
-            await this.guard(() => projectTree(this.db, history, preparation.entriesToSummarize), signal);
+            await this.guard(() => {
+              const unsafe = routingProblem(this.db, this.ctx);
+              if (unsafe) throw new Error(unsafe);
+              projectTree(this.db, history, preparation.entriesToSummarize);
+            }, signal);
           }
           if (interrupted) this.warn("Tree navigation paused coordination. Return to the coordinated branch and use /threads resume .");
         } catch (error) {
@@ -186,6 +225,7 @@ export class Member {
         }));
       }),
       ctx.ui.onTerminalInput(data => {
+        if (!this.dialog && !this.compacting && this.retryEscape?.(data)) this.stopRecovery();
         // Ignore focus reports and mouse navigation. Be conservative about
         // unsubmitted input, including native Pi menus outside ui_prompt_*.
         if (!/^\x1b(?:\[[IO]|\[<\d+;\d+;\d+[Mm])$/.test(data)) this.editing = true;
@@ -195,19 +235,60 @@ export class Member {
     this.timer.unref();
   }
 
+  attemptEnded(reason?: string, retryEscape?: (data: string) => boolean) {
+    this.lastStop = reason;
+    this.retryEscape = retryEscape;
+  }
+
+  // Cancelling only the recovery timer/compactor lets Pi drain follow-ups
+  // in a new agent_start before settlement. Abort the run as well so the
+  // TUI restores queued input to the editor instead of executing it.
+  private stopRecovery() {
+    if (this.internalAbort || !this.assigned || this.localStop) return;
+    this.localStop = true;
+    this.ctx.abort();
+  }
+
+  abort(ctx: ExtensionContext) {
+    // Don't relabel an already pending Escape as our own internal abort.
+    if (!ctx.signal?.aborted) this.internalAbort = true;
+    ctx.abort();
+  }
+
+  // Last resort for a mid-run /model switch or a continuation without
+  // input preflight. Even an aborted turn calls the router before context
+  // hooks. Remove only the unsafe route in this runtime until reload.
+  private guardRouter(ctx: ExtensionContext) {
+    const router = ctx.model;
+    if (router?.api !== "pi-virtual") return;
+    let problem;
+    try { problem = routingProblem(this.db, ctx); }
+    catch (error) { problem = `Cannot verify thread history: ${error}`; }
+    if (!problem) return;
+    this.failure = problem;
+    this.pi.unregisterVirtualModel(router.provider, router.id);
+    this.abort(ctx);
+    this.warn(`${problem}. Router disabled in this Pi until reload.`);
+  }
+
+  private checkSelection(ctx: ExtensionContext) {
+    check(!this.failure && this.selection?.matches(ctx), "Thread selection changed before the first request");
+  }
+
   // A reused Pi may already be open. Apply overrides once, as Pi starts the
   // first brief, not on process launch or on subsequent turns after /model.
-  async prepareBrief(apply: (job: Assignment) => Promise<void>) {
+  async prepareBrief(apply: (selection: Selection) => Promise<void>) {
     if (!this.queued) return;
     try {
       const job = await this.guard(() => this.current(), this.ctx.signal);
-      if (!job || job.admitted || (!job.model && !job.thinking)) return;
+      if (!job || job.admitted) return;
       this.validate(job, this.version);
-      await apply(job);
+      check(this.selection, "Missing first delivery selection");
+      await this.selection.apply(this.ctx, apply);
     } catch (error) {
       // Throwing from before_agent_start alone would let Pi continue.
       this.failure = `Thread model selection failed: ${error}`;
-      this.ctx.abort();
+      this.abort(this.ctx);
       this.warn(this.failure);
     }
   }
@@ -218,11 +299,9 @@ export class Member {
     // A control can win after enqueue but before Pi requests context.
     check(!this.refused && (!this.version || (job && this.version === stamp(job))), "Assignment changed before request");
     if (!job) return;
+    check(job.wait !== "user", "Checkout not reacquired after user dialog");
     if (!job.admitted && job.state !== "running") return;
-    if (!job.admitted) {
-      check(!this.failure && (!job.model || job.model === `${current.model?.provider}/${current.model?.id}`) &&
-        (!job.thinking || job.thinking === current.thinkingLevel), "Thread selection changed before the first request");
-    }
+    if (this.selection || !job.admitted) this.checkSelection(current);
     const branch = !job.admitted || db.pending(job.id).some(m => !m.receipt && automatic(m))
       ? current.sessionManager.getBranch() : undefined;
     if (branch) {
@@ -235,8 +314,10 @@ export class Member {
         if (!live.admitted) admit(db, live, branch, parent);
         observe(db, live, branch);
       });
+      this.selection = undefined; // admission committed: never roll back or reapply this selection
       this.validate(db.job(job.id), this.version);
     }
+    this.restoring = undefined; // a refused prompt must not confirm a fallback
     const pending = pendingWork(db, job, branch);
     const interrupted = db.children(job.id).filter(c => c.state === "interrupted");
     // Keep integration guidance through the last report, even after all
@@ -291,12 +372,19 @@ export class Member {
   }
 
   private validate(job: Assignment, version: string | undefined) {
-    check(!this.refused && !this.retryStop && stamp(job) === version && (job.state === "running" || job.wait === "user") &&
+    check(!this.refused && !this.retryStop && stamp(job) === version && job.state === "running" &&
       job.wait !== "parent" && !this.db.thread(this.id)?.diverged,
       "Thread scope changed or execution stopped. Inspect /threads before resuming.");
   }
 
-  action<T>(fn: (db: Store, job: Assignment) => T, directive?: Directive): T {
+  // Only the dialog itself may try to leave wait=user. If acquisition
+  // fails Pi can continue after the tool error; no other tool may use the
+  // released checkout, including another tool in the same batch.
+  answer(fn: (db: Store, job: Assignment) => void) {
+    return this.guard(() => this.action(fn, undefined, true), this.ctx.signal);
+  }
+
+  action<T>(fn: (db: Store, job: Assignment) => T, directive?: Directive, answering = false): T {
     // A rejected first brief rolls back the provisional root, including
     // this turn's binding. The model can then correct its arguments.
     // Pi may copy a very large transcript. Never do that with BEGIN IMMEDIATE held.
@@ -318,6 +406,11 @@ export class Member {
         version = stamp(job);
       }
       check(job, "No current assignment or interactive directive. Use /threads scope to set one.");
+      if (answering) {
+        check(job.wait === "user", "User dialog expired");
+        busy(db, job);
+        job = db.job(job.id);
+      }
       this.validate(job, version);
       check(job.admitted, "First brief not received");
       observe(db, job, branch);
@@ -370,9 +463,41 @@ export class Member {
     }
   }
 
+  // Unlike a running tool, refused input produces no settlement. Don't
+  // retain a failed preflight's binding or fault for an unrelated turn.
+  async input(kind?: "prompt" | "queued" | "shell") {
+    check(!this.retryStop, "Previous settlement pending; wait for the ledger");
+    try {
+      await retryBusy(() => {
+        // Pi may persist a virtual fallback as a model_change *before*
+        // agent_start, even when checkout admission then rejects the input.
+        if (this.restoring && kind !== "shell" && kind !== "queued") {
+          const job = this.current();
+          if (job?.admitted) {
+            const problem = new BriefSelection(this.ctx, this.db, job, this.restoring).restoreProblem(this.ctx);
+            if (problem) throw new Error(problem);
+          }
+        }
+        const unsafe = kind !== "shell" && routingProblem(this.db, this.ctx);
+        if (unsafe) throw new Error(unsafe);
+        if (kind) this.human(kind);
+      });
+    } catch (error) {
+      if (kind === "prompt" && this.submitting) {
+        this.submitting = 0;
+        this.version = this.failure = undefined;
+      }
+      throw error;
+    }
+  }
+
   human(kind: "prompt" | "queued" | "shell") {
+    // Submitted input pins durably below. A remote release must suffice
+    // once the editor is empty and no other intervention is in progress.
+    this.editing = false;
     if (kind === "prompt") {
-      this.submitting = true;
+      this.submitting = Date.now();
+      this.delayed = undefined;
       this.bindTurn();
     }
     if (kind === "shell") this.shellLeaf = this.ctx.sessionManager.getLeafId();
@@ -384,21 +509,36 @@ export class Member {
     });
   }
 
+  // Pi has no extension event when another input hook consumes the
+  // prompt or auth fails. Keep a late user turn fenced to its submission
+  // even if the idle scheduler has since delivered unrelated mail.
+  promptStarting() {
+    if (!this.delayed) return;
+    this.version = this.delayed.version;
+    this.delayed = undefined;
+  }
+
   begin() {
+    // Pi still persists a prompt if registration throws (including a
+    // moved checkout). Only a successful registration lifts redaction.
+    this.refused = "turn";
+    check(!this.localStop, "Stopped locally");
     check(!this.retryStop, "Previous settlement pending; wait for the ledger");
     this.bindTurn();
-    this.submitting = this.drain = false;
+    this.submitting = 0;
+    this.drain = false;
     this.success = false;
     this.warning = undefined;
-    this.lastStop = undefined;
+    this.lastStop = this.retryEscape = undefined;
     this.queued = 0;
-    this.refused = !this.write(db => {
+    this.refused = this.write(db => {
       const job = this.current();
-      if (job && (job.state === "waiting" || job.state === "running") && this.version === stamp(job)) return tryBusy(db, job);
-      db.run("UPDATE runtimes SET busy=1 WHERE thread=?", this.id);
-      return true;
+      if (job && (job.state === "waiting" || job.state === "running") && this.version === stamp(job)) {
+        if (!tryBusy(db, job)) return db.runtime(this.id)!.busy ? "turn" : "prompt";
+      } else db.run("UPDATE runtimes SET busy=1 WHERE thread=?", this.id);
     });
-    check(!this.refused, "Checkout busy with another assignment's worker. Retry your prompt once it stops.");
+    if (this.refused === "turn") this.failure = "Checkout busy during automatic delivery";
+    check(!this.refused, this.failure ?? "Checkout busy with another assignment's worker. Retry your prompt once it stops.");
   }
 
   private boundary(event: TurnEndEvent | AgentBeforeSettleEvent, ctx: ExtensionContext) {
@@ -504,6 +644,8 @@ export class Member {
   async finish(aborted: boolean) {
     this.settling = true;
     try {
+      try { await this.selection?.rollback(); }
+      catch (error) { this.warn(`Cannot restore previous selection: ${error}`); }
       await retryBusy(() => this.settled(aborted));
     } catch (error) {
       this.failure = `Thread settlement failed: ${error}`;
@@ -513,10 +655,28 @@ export class Member {
   }
 
   settled(aborted: boolean, failure = this.failure) {
-    if (this.refused) {
+    // Pi reports all aborts alike. Preserve a possible human stop across
+    // write failures, independently of the diagnostic or admission state.
+    if (aborted && !this.internalAbort) this.localStop = true;
+    // Escape in Pi's retry indicator cancels just the backoff. Pi omits
+    // the failed response before sleeping; an omitted final error without
+    // a new attempt is ambiguous, unlike exhausting the retry budget.
+    if (this.retryEscape && !this.internalAbort) {
+      const entries = this.ctx.sessionManager.getBranch();
+      const last = entries.findLast(e => e.type === "message" && e.message.role === "assistant");
+      if (last && entries.some(e => e.type === "context_edit" && e.targetId === last.id && e.replacement === null)) {
+        this.localStop = true;
+      }
+    }
+    this.retryEscape = undefined;
+    // A pre-aborted agent_start can skip begin() entirely.
+    this.queued = this.submitting = 0;
+    const refused = this.refused;
+    this.refused = undefined;
+    if (refused === "prompt") {
+      this.internalAbort = this.localStop = false;
       // No turn or checkout was admitted. Don't turn the rejected prompt
       // into a stop request for previously admitted work.
-      this.refused = false;
       this.version = undefined;
       return;
     }
@@ -529,16 +689,20 @@ export class Member {
         db.run("UPDATE runtimes SET busy=0 WHERE thread=?", this.id);
         db.run("UPDATE assignments SET slot=0 WHERE thread=? AND state IN ('interrupted','cancelled')", this.id);
       }
-      if (!current || current.state === "interrupted") return;
+      if (!current) return;
+      if (this.localStop && (current.state === "interrupted" || current.state === "running" || current.wait === "user")) {
+        db.run("UPDATE assignments SET paused=1 WHERE id=?", current.id);
+      }
+      if (current.state === "interrupted") return;
       if (!current.admitted) {
         if (current.state !== "running") return;
-        interrupt(db, current, failure ?? "First delivery did not reach the model");
+        interrupt(db, current, failure ?? (this.localStop ? "Stopped locally" : "First delivery did not reach the model"));
         return db.job(current.id);
       }
       if (branch) observe(db, current, branch);
       const live = db.job(current.id);
-      if (failure || aborted || !this.success || stamp(live) !== this.version) {
-        interrupt(db, live, failure ?? (aborted ? "Stopped locally" : this.handoff ? "Thread refresh deferred; retry after inspection" : "Turn failed or scope changed"));
+      if (failure || aborted || this.localStop || !this.success || live.wait === "user" || stamp(live) !== this.version) {
+        interrupt(db, live, failure ?? (this.localStop ? "Stopped locally" : this.handoff ? "Thread refresh deferred; retry after inspection" : "Turn failed or scope changed"));
       } else if (!this.standaloneWorkers) {
         db.anchor(this.id, leaf);
         settle(db, live, this.stage);
@@ -546,8 +710,9 @@ export class Member {
       return db.job(current.id);
     });
     this.pool.check(job);
-    this.retryStop = false;
+    this.retryStop = this.localStop = this.internalAbort = false;
     this.failure = undefined;
+    this.selection = undefined;
     this.drain = this.standaloneWorkers;
     this.clear();
     if (!this.drain) this.version = undefined;
@@ -621,8 +786,15 @@ export class Member {
       this.pool.recover();
       const job = this.current();
       this.pool.check(job);
+      if (this.submitting && !runtime.busy && ctx.isIdle() && !this.dialog && Date.now() - this.submitting > 15_000) {
+        this.delayed = { version: this.version };
+        this.version = undefined;
+        this.submitting = 0;
+      }
       if (this.retryStop || this.drain) {
-        if (this.safe()) {
+        // Releasing a stopped run isn't a new turn. Neither a draft nor
+        // withdrawn input should keep a failed settlement's slot forever.
+        if (this.retryStop ? ctx.isIdle() && !this.standaloneWorkers && !this.dialog && !this.compacting : this.safe()) {
           // An exhausted ledger retry or cancelled worker cannot prove success.
           this.settled(false, this.failure ?? (this.retryStop ? "Previous settlement failed" : "Worker delivery interrupted"));
           this.warn("Settlement or worker delivery interrupted; inspect /threads");
@@ -640,7 +812,7 @@ export class Member {
         });
         if (close) { clearInterval(this.timer); ctx.shutdown(); return; }
       }
-      if (this.version && (!job || this.version !== stamp(job)) && !ctx.isIdle()) ctx.abort();
+      if (this.version && (!job || this.version !== stamp(job)) && !ctx.isIdle()) this.abort(ctx);
       if (this.queued && Date.now() - this.queued > 15_000 && ctx.isIdle()) {
         this.queued = 0;
         this.settled(false, "Pi did not start the queued turn");
@@ -656,11 +828,23 @@ export class Member {
       const idle = !runtime.busy && this.safe();
       if (idle && delivery(db, job) && room(db, job, this.limit)) {
         const parent = job.state === "queued" ? probeParent(db, job) : null;
+        const selection = !job.admitted || this.restoring ? new BriefSelection(ctx, db, job, this.restoring) : undefined;
+        const reason = (job.admitted ? selection?.restoreProblem(ctx) : undefined) ?? routingProblem(db, ctx);
+        if (reason) {
+          this.write(db => {
+            const live = this.current();
+            if (live && stamp(live) === stamp(job)) interrupt(db, live, reason);
+          });
+          return this.warn(reason);
+        }
         const batch = this.write(db => nextBatch(db, db.job(job.id), this.limit, parent));
         if (batch) {
           this.version = stamp(job);
           this.queued = Date.now();
-          this.pi.sendMessage(batch, { triggerTurn: true, deliverAs: "followUp" });
+          this.selection = selection;
+          const message = selection && !job.admitted ? { ...batch,
+            details: { ...batch.details, previous: selection.previous, selection: selection.requested } } : batch;
+          this.pi.sendMessage(message, { triggerTurn: true, deliverAs: "followUp" });
           return;
         }
       }
@@ -739,7 +923,10 @@ export class Member {
         try {
           this.db.write(() => {
             const runtime = this.db.runtime(this.id);
-            if (runtime?.token === this.token) release(this.db, runtime, "Closed while executing");
+            if (runtime?.token !== this.token) return;
+            const job = this.localStop && this.current();
+            if (job) this.db.run("UPDATE assignments SET paused=1 WHERE id=?", job.id);
+            release(this.db, runtime, "Closed while executing");
           });
           break;
         } catch (error) {

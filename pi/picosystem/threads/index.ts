@@ -2,10 +2,12 @@ import { existsSync, readFileSync, realpathSync, writeSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { getAgentDir, getPackageDir, stripFrontmatter, type ExtensionAPI, type ExtensionContext, type SessionEntry } from "@earendil-works/pi-coding-agent";
+import { isKeyRelease, matchesKey } from "@earendil-works/pi-tui";
+import { isContextOverflow, isRetryableAssistantError } from "@earendil-works/pi-ai";
 import { resolveSelection } from "../delegate/src/selection.ts";
 import type { WorkerLink } from "../workers.ts";
 import { Conversation } from "./conversation.ts";
-import { MAIL } from "./mail.ts";
+import { MAIL, routingProblem } from "./mail.ts";
 import { database, Member } from "./member.ts";
 import { canPruneWorkers, check, retryBusy, Store } from "./store.ts";
 import { registerTools } from "./tools.ts";
@@ -76,7 +78,8 @@ export default function threads(pi: ExtensionAPI) {
         if (!r || r.token !== token || r.pane) break;
         await delay(100);
       }
-      current = await retryBusy(() => new Member(pi, ctx, ledger, dir, token));
+      const args = !token && standalone() ? process.argv.slice(2) : [];
+      current = await retryBusy(() => new Member(pi, ctx, ledger, dir, token, args));
       current.standaloneWorkers = standaloneWorkers;
       current.link = link;
       const attached = current;
@@ -126,7 +129,14 @@ export default function threads(pi: ExtensionAPI) {
     await attach(ctx);
     if (disabled) return { action: "handled" };
     const m = current;
-    if (event.source === "interactive" && m) await m.guard(() => m.human(event.streamingBehavior ? "queued" : "prompt"));
+    if (m) {
+      try {
+        await m.input(event.source === "interactive" ? event.streamingBehavior ? "queued" : "prompt" : undefined);
+      } catch (error) {
+        m.warn(String(error));
+        return { action: "handled" };
+      }
+    }
     // A queued steer/follow-up may be withdrawn without ever being sent.
     // Don't let it replace the initiating directive, even before registration.
     if (!event.streamingBehavior) {
@@ -135,16 +145,19 @@ export default function threads(pi: ExtensionAPI) {
     }
   });
   pi.on("before_agent_start", async (event, ctx) => {
+    if (event.messageType === "user") current?.promptStarting();
     conversation.start(event.messageType === "user" ? event.prompt : undefined,
       () => stripFrontmatter(readFileSync(new URL("../../prompts/go.md", import.meta.url), "utf8")));
     if (event.messageType !== "custom" || event.message.customType !== MAIL) return;
-    await current?.prepareBrief(async job => {
-      const active = ctx.model && `${ctx.model.provider}/${ctx.model.id}`;
-      const model = job.model ?? active;
-      check(model, "No model to reuse");
+    const m = current;
+    await m?.prepareBrief(async ({ model, thinking }) => {
       // Switching models can reset effort. Resolve both before changing either.
-      const selected = resolveSelection(ctx, { model, thinking: job.thinking ?? pi.getThinkingLevel() });
-      if (model !== active) check(await pi.setModel(selected.model), `No credentials for ${model}`);
+      const selected = resolveSelection(ctx, { model, thinking });
+      if (ctx.model?.provider !== selected.model.provider || ctx.model.id !== selected.model.id) {
+        const unsafe = routingProblem(m.db, ctx, selected.model.api);
+        if (unsafe) throw new Error(unsafe);
+        check(await pi.setModel(selected.model), `No credentials for ${model}`);
+      }
       pi.setThinkingLevel(selected.thinking);
     });
   });
@@ -152,7 +165,8 @@ export default function threads(pi: ExtensionAPI) {
     await attach(ctx);
     if (disabled) return { result: { output: "No session ownership", exitCode: 1, cancelled: true, truncated: false } };
     const m = current;
-    if (m) await m.guard(() => m.human("shell"));
+    try { await m?.input("shell"); }
+    catch (error) { return { result: { output: String(error), exitCode: 1, cancelled: true, truncated: false } }; }
   });
   pi.on("agent_start", async (_event, ctx) => {
     if (!current) await attach(ctx);
@@ -160,7 +174,8 @@ export default function threads(pi: ExtensionAPI) {
     const m = current;
     try { if (m) await m.guard(() => m.begin(), ctx.signal); }
     catch (error) {
-      ctx.abort();
+      if (m) m.abort(ctx);
+      else ctx.abort();
       current?.warn(`Cannot register this turn: ${error}`);
     }
   });
@@ -171,6 +186,15 @@ export default function threads(pi: ExtensionAPI) {
       conversation.delivered(pi, ctx.sessionManager, body);
     }
     if (message.role === "user" || message.role === "custom") current?.clear();
+  });
+  // Pi can omit the failed attempt before either retry backoff or
+  // overflow recovery. Only a retryable error can mean a cancelled backoff.
+  pi.on("agent_end", ({ messages }, ctx) => {
+    if (!current) return;
+    const last = messages.findLast(m => m.role === "assistant");
+    const retryable = last?.stopReason === "error" && isRetryableAssistantError(last) &&
+      !isContextOverflow(last, ctx.modelRegistry.find(last.provider, last.model)?.contextWindow ?? ctx.model?.contextWindow ?? 0);
+    current.attemptEnded(last?.stopReason, retryable ? data => matchesKey(data, "escape") && !isKeyRelease(data) : undefined);
   });
   pi.on("agent_settled", ({ aborted }) => {
     conversation.reset();

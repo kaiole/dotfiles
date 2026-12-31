@@ -1,10 +1,11 @@
+import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { TestContext } from "node:test";
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
-import { admit, nextBatch, observe, settle } from "../mail.ts";
+import { admit, nextBatch, observe, projectMail, settle } from "../mail.ts";
 import { claim, dispatch, recordPane, type Launch, type Session } from "../runtime.ts";
 import { Store, type Assignment } from "../store.ts";
 import { processIdentity } from "../tmux.ts";
@@ -52,7 +53,9 @@ export function fixture(t: TestContext, capacity = 1) {
       if (!live.admitted) admit(db, live, branch);
       observe(db, live, branch);
     });
-    return entry;
+    const [delivered] = projectMail(db, job.thread, [{ ...batch, role: "custom", timestamp: Date.now() }]);
+    assert(delivered.role === "custom" && typeof delivered.content === "string");
+    return { ...entry, content: delivered.content };
   }
   function run(job = parent, key = "work", opts?: Partial<Brief>) {
     child(job, key, opts);

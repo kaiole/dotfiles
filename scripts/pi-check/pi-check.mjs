@@ -237,8 +237,8 @@ async function main() {
       }
       // npm test would shadow the installed pi with node_modules/.bin/pi.
       if (name === 'delegate') run('node', ['--test', 'test/*.test.ts'], { cwd });
-      // Threads boots multiple real Pi processes on a fresh tmux server per case.
-      else if (name === 'threads') run('npm', ['test'], { cwd, timeout: 240_000 });
+      // Over 40 Threads cases boot multiple real Pis on fresh tmux servers.
+      else if (name === 'threads') run('npm', ['test'], { cwd, timeout: 360_000 });
       else run('npm', ['test'], { cwd });
     });
   }

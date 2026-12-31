@@ -5,10 +5,10 @@ import { Type } from "typebox";
 import { exactModel, model, modelGuidance, resolveSelection, thinking } from "../delegate/src/selection.ts";
 import type { Conversation, Review } from "./conversation.ts";
 import type { Member } from "./member.ts";
-import { location } from "./runtime.ts";
+import { location } from "./checkout.ts";
 import { check } from "./store.ts";
 import { pendingWork } from "./mail.ts";
-import { actionKey, busy, cancel, coordinator, create, draining, inform, parked, pause, pauseTicket, permit, post, resumePause, scope, start, takeOver, touch, wait } from "./work.ts";
+import { actionKey, cancel, coordinator, create, draining, inform, parked, pause, pauseTicket, permit, post, resumePause, scope, start, takeOver, touch, wait } from "./work.ts";
 import { createWorktree, worktreeStatus } from "./worktree.ts";
 import { describe } from "./ui.ts";
 
@@ -57,18 +57,20 @@ export function registerTools(pi: ExtensionAPI, member: (ctx: ExtensionContext) 
       priority: Type.Optional(Type.Integer({ minimum: -100, maximum: 100, description: "Higher ready work first; default 0" })),
     }),
     async execute(_id, p, _signal, _update, ctx) {
-      // Reject bad selections before recording a decision or preparing a worktree.
-      // Only the reused Pi knows its current selection for a partial override.
-      if (p.model !== undefined && p.thinking !== undefined) resolveSelection(ctx, { model: p.model, thinking: p.thinking });
-      else {
-        check(p.reuse, "Choose both model and thinking for a fresh thread.");
-        if (p.model !== undefined) exactModel(ctx, p.model);
+      // The catalog can change after a durable decision. Match retries
+      // against its recorded choice; only validate availability for new work.
+      function validateSelection() {
+        if (p.model !== undefined && p.thinking !== undefined) resolveSelection(ctx, { model: p.model, thinking: p.thinking });
+        else {
+          check(p.reuse, "Choose both model and thinking for a fresh thread.");
+          if (p.model !== undefined) exactModel(ctx, p.model);
+        }
       }
       const m = await member(ctx);
       check(m.pane, "Start the coordinator in tmux");
       const selection = { model: p.model, thinking: p.thinking };
       if (p.isolation === "worktree") {
-        const job = await createWorktree(m, p, directive(m, p.review), _signal);
+        const job = await createWorktree(m, p, directive(m, p.review), _signal, validateSelection);
         const tree = m.db.worktree(job.thread)!;
         const details = { id: job.id, thread: job.thread, state: job.state, ...selection, isolation: p.isolation,
           source: tree.source, destination: tree.destination, base: tree.base, detached: true, phase: tree.phase, error: tree.error };
@@ -76,7 +78,7 @@ export function registerTools(pi: ExtensionAPI, member: (ctx: ExtensionContext) 
           isError: tree.phase !== "ready" };
       }
       const dest = location(resolve(ctx.cwd, p.cwd));
-      const job = await m.decide((db, parent) => create(db, parent, { ...p, ...dest }), directive(m, p.review));
+      const job = await m.decide((db, parent) => create(db, parent, { ...p, ...dest }, validateSelection), directive(m, p.review));
       const details = { id: job.id, thread: job.thread, state: job.state, ...selection };
       const next = job.state === "planned" ? "Prepare with thread_start or cancel; tentative work cannot wake you."
         : "Queued work can start now. End your turn to wait or release a shared checkout.";
@@ -147,10 +149,9 @@ export function registerTools(pi: ExtensionAPI, member: (ctx: ExtensionContext) 
       const answer = key ? await ctx.ui.confirm("Allow once for this assignment?", `${p.question}\n${key}`, { signal })
         : await ctx.ui.input(p.question, "Reply locally", { signal });
       signal?.throwIfAborted();
-      await m.decide((db, job) => {
+      await m.answer((db, job) => {
         touch(db, job, "Human addressed a blocker directly. No transferable approval.");
         if (key) permit(db, job, key, p.question, answer === true);
-        busy(db, job);
       });
       if (answer === undefined) { ctx.abort(); throw new Error("Question dismissed"); }
       return result(key ? answer ? "Allowed once here for the exact call." : "Denied." : `Local human answer (private): ${answer}`, {});
@@ -196,9 +197,8 @@ export function registerTools(pi: ExtensionAPI, member: (ctx: ExtensionContext) 
       const ok = await ctx.ui.confirm(`Allow new starts under ${ticket.target} again?`,
         describe(m.db, m.db.job(ticket.target), true), { signal });
       signal?.throwIfAborted();
-      await m.decide((db, issuer) => {
+      await m.answer((db, issuer) => {
         touch(db, issuer, "Human addressed a pause directly. No transferable approval.");
-        busy(db, issuer);
       });
       if (!ok) return result("Not resumed. Leave paused until asked again.", {});
       const remaining = await m.decide((db, issuer) => resumePause(db, issuer, ticket));

@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { Selection } from "../delegate/src/selection.ts";
+import { checkoutBusy, verifyCheckout, workerCheckoutBusy, type Location } from "./checkout.ts";
 import { bind, check, verifyFile, type Assignment, type Mail, type Store } from "./store.ts";
 
 // These operations run in the caller's Store.write transaction, including
@@ -9,7 +10,6 @@ export const active = (job: Assignment) => !["cancelled", "completed", "failed"]
 export const coordinator = (job: Assignment) => job.detached ? null : job.parent;
 export const automatic = (mail: Mail) => mail.kind !== "progress" && mail.kind !== "intervention";
 
-export interface Location { cwd: string; checkout: string }
 export interface Brief extends Location, Partial<Selection> {
   key: string; name: string; brief: string; constraints?: string; reuse?: string;
   planned?: boolean; parallel?: boolean; priority?: number;
@@ -28,7 +28,7 @@ export function sameSelection(job: Assignment, request: Partial<Selection>) {
   return job.model === (request.model ?? null) && job.thinking === (request.thinking ?? null);
 }
 
-export function create(db: Store, parent: Assignment, spec: Brief) {
+export function create(db: Store, parent: Assignment, spec: Brief, validateSelection?: () => void) {
   const existing = db.get<Assignment>("SELECT * FROM assignments WHERE parent=? AND decision=?", parent.id, spec.key);
   if (existing) {
     check(!db.worktree(existing.thread) && sameSelection(existing, spec) &&
@@ -37,6 +37,7 @@ export function create(db: Store, parent: Assignment, spec: Brief) {
     "Decision key already taken. Inspect thread_status before revising the plan.");
     return existing;
   }
+  validateSelection?.();
   check(!draining(db, parent), "Starts paused; do not delegate new work until resumed");
   check(spec.key.trim() && spec.name.trim() && spec.brief.trim(), "Provide a key, name and brief");
   const thread = spec.reuse ?? randomUUID();
@@ -45,6 +46,7 @@ export function create(db: Store, parent: Assignment, spec: Brief) {
     const known = db.thread(thread);
     check(known?.saved && known.cwd === spec.cwd && !known.diverged && !db.current(thread),
       "Reuse needs an idle, saved thread in this cwd with a reconciled branch");
+    verifyCheckout(known, spec);
     check(db.get("SELECT 1 FROM assignments WHERE thread=? AND root=?", thread, parent.root),
       "Reuse only within this coordination tree; send a fresh brief instead");
     check(!db.runtime(thread)?.busy && !db.occupied(thread), "Thread or its workers are busy");
@@ -132,27 +134,12 @@ export function canDispatch(db: Store, parent: Assignment) {
     !held(db, parent) && !draining(db, parent);
 }
 
-// One assignment may deliberately split files among its own workers. A
-// different writer still has to respect their actual checkout, even while
-// their owner is idle or has gone offline.
-function workerCheckoutBusy(db: Store, checkout: string, assignment: string) {
-  return !!db.get(`SELECT 1 FROM workers WHERE state IN ('starting','running')
-    AND writable=1 AND parallel=0 AND checkout=? AND assignment<>?`, checkout, assignment);
-}
-
-export function checkoutBusy(db: Store, checkout: string, assignment: string, worker = false) {
-  // A human dialog releases thread capacity, but its answer can resume the
-  // caller immediately. Do not lend that checkout to a headless writer.
-  return workerCheckoutBusy(db, checkout, assignment) || !!db.get(`SELECT 1 FROM assignments a JOIN threads t ON a.thread=t.id
-    WHERE (a.slot=1 OR (? AND a.wait='user')) AND a.parallel=0 AND t.checkout=? AND a.id<>?`,
-  Number(worker), checkout, assignment);
-}
-
 // Occupancy counts reservations and executing children, not idle Pi processes.
 // The root needs no slot. A human can always answer a prompt, even at the cap.
 export function room(db: Store, job: Assignment, globalLimit: number) {
-  if (job.slot) return true;
-  if (job.parent) {
+  // A reserved slot counts toward capacity but doesn't freeze checkout
+  // boundaries or prevent a human from resuming a foreign editor.
+  if (!job.slot && job.parent) {
     const children = db.all<{ root: string }>("SELECT root FROM assignments WHERE slot=1 AND parent IS NOT NULL");
     if (globalLimit && children.length >= globalLimit) return false;
     if (children.filter(a => a.root === job.root).length >= job.capacity) return false;
@@ -163,7 +150,9 @@ export function room(db: Store, job: Assignment, globalLimit: number) {
 
 // Human input can override interactive capacity, never a worker reservation.
 export function tryBusy(db: Store, job: Assignment) {
-  if (!job.parallel && workerCheckoutBusy(db, db.thread(job.thread)!.checkout, job.id)) return false;
+  const thread = db.thread(job.thread)!;
+  verifyCheckout(thread);
+  if (!job.parallel && workerCheckoutBusy(db, thread.checkout, job.id)) return false;
   db.run("UPDATE assignments SET state='running',wait=NULL,slot=1 WHERE id=?", job.id);
   db.run("UPDATE runtimes SET busy=1 WHERE thread=?", job.thread);
   return true;

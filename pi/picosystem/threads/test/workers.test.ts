@@ -190,6 +190,25 @@ test("the root's cap counts reservations across owners, not queued calls or othe
   assert.ok(other.admit());
 });
 
+test("a parallel worker must not carry a stale checkout exemption through its launch gate", async t => {
+  const { db, parent, dir, binding, spec, child, reserve } = setup(t);
+  const cwd = join(dir, "pkg");
+  mkdirSync(join(dir, ".git"));
+  mkdirSync(cwd);
+  db.run("UPDATE assignments SET parallel=1 WHERE id=?", parent.id);
+  const first = await binding.enqueue({ ...spec, cwd });
+  const second = await binding.enqueue({ ...spec, cwd, name: "starting" });
+  assert.ok(first.admit() && second.admit());
+  await first.started(process.pid);
+  mkdirSync(join(cwd, ".git"));
+  await assert.rejects(second.started(process.pid), /checkout changed/i);
+  await second.finish("failed", "checkout changed");
+  const job = child(parent, "serial", { cwd, checkout: cwd });
+  assert.equal(reserve(), undefined);
+  await first.finish("done", "finished");
+  assert.equal(reserve()!.id, job.thread);
+});
+
 test("checkout exclusion works both ways, including override cwd and an idle owner", async t => {
   const { db, parent, spec, dir, binding, child, reserve } = setup(t);
   const cwd = join(dir, "elsewhere");

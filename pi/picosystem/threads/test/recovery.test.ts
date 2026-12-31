@@ -1,11 +1,90 @@
 import assert from "node:assert/strict";
-import { rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { test } from "node:test";
-import { canClose, nextBatch, observe, settle } from "../mail.ts";
+import { admit, canClose, nextBatch, observe, settle } from "../mail.ts";
 import { claim, reconcile, recordPane, release, reserve } from "../runtime.ts";
 import { bind, Store, verifyFile } from "../store.ts";
-import { control, interrupt, start } from "../work.ts";
+import { busy, control, interrupt, room, start, wait } from "../work.ts";
 import { fixture } from "./fixture.ts";
+
+test("a new ancestor checkout cannot bypass a busy editor or stale planned reservation", t => {
+  const { db, dir, parent, child, reserve } = fixture(t, 3);
+  const cwd = join(dir, "pkg");
+  mkdirSync(cwd);
+  const editor = child(parent, "editor", { cwd, checkout: cwd });
+  const planned = child(parent, "planned", { cwd, checkout: cwd, planned: true });
+  assert.equal(reserve()!.id, editor.thread);
+  mkdirSync(join(dir, ".git"));
+  const another = child(parent, "another", { cwd, checkout: dir });
+  assert.equal(room(db, another, 0), false);
+  control(db, db.job(editor.id), "cancel", false);
+  start(db, parent, planned.id, "updated");
+  assert.equal(reserve()!.id, another.thread);
+  assert.match(db.job(planned.id).outcome!, /checkout changed/i);
+});
+
+test("a reserved slot cannot bypass a moved foreign editor at delivery or admission", t => {
+  const { db, dir, parent, child, reserve, attach } = fixture(t, 3);
+  const cwd = join(dir, "pkg");
+  const marker = join(cwd, ".git");
+  mkdirSync(join(dir, ".git"));
+  mkdirSync(cwd);
+  mkdirSync(marker);
+  const other = child(parent, "editor", { cwd, checkout: cwd });
+  assert.equal(reserve()!.id, other.thread);
+  child(parent, "serial");
+  const job = attach(reserve()!);
+  rmSync(marker, { recursive: true });
+  assert.equal(nextBatch(db, job, 0), undefined);
+  mkdirSync(marker);
+  const batch = nextBatch(db, job, 0)!;
+  const entry = { ...batch, type: "custom_message" as const, id: "entry", parentId: null, timestamp: "now" };
+  rmSync(marker, { recursive: true });
+  assert.throws(() => admit(db, db.job(job.id), [entry]), /Checkout busy/);
+});
+
+test("claim, admission and live reuse all recheck the checkout boundary", t => {
+  const { db, dir, parent, child, reserve, session, owner, pane } = fixture(t, 3);
+  const cwd = join(dir, "pkg");
+  const marker = join(cwd, ".git");
+  mkdirSync(join(dir, ".git"));
+  mkdirSync(cwd);
+  mkdirSync(marker);
+  const job = child(parent, "editor", { cwd, checkout: cwd });
+  const launch = reserve()!;
+  recordPane(db, launch, pane);
+  const s = { ...session(job.thread), cwd, checkout: cwd };
+  rmSync(marker, { recursive: true });
+  assert.throws(() => claim(db, { ...s, checkout: dir }, owner(launch.token), true), /checkout changed/i);
+  mkdirSync(marker);
+  claim(db, s, owner(launch.token), true);
+  writeFileSync(s.file, JSON.stringify({ type: "session", version: 3, id: s.id, cwd }) + "\n");
+  const batch = nextBatch(db, db.job(job.id), 0)!;
+  rmSync(marker, { recursive: true });
+  const entry = { ...batch, type: "custom_message" as const, id: "entry", parentId: null, timestamp: "now" };
+  assert.throws(() => admit(db, db.job(job.id), [entry]), /checkout changed/i);
+  control(db, db.job(job.id), "cancel", false);
+  release(db, db.runtime(job.thread)!, "offline");
+  assert.throws(() => child(parent, "reuse", { cwd, checkout: dir, reuse: job.thread }), /checkout changed/i);
+
+  mkdirSync(marker);
+  claim(db, s, owner(), false);
+  const reuse = child(parent, "live", { cwd, checkout: cwd, reuse: job.thread });
+  rmSync(marker, { recursive: true });
+  assert.equal(reserve(), undefined);
+  assert.match(db.job(reuse.id).outcome!, /checkout changed/i);
+  assert.equal(db.pending(reuse.id).length, 0);
+
+  // Coordinator already active when its own checkout boundary changes.
+  db.run("UPDATE threads SET cwd=?,checkout=? WHERE id=?", cwd, dir, parent.thread);
+  busy(db, parent);
+  mkdirSync(marker);
+  const serial = child(parent, "serial", { cwd, checkout: cwd });
+  assert.equal(reserve(), undefined);
+  wait(db, parent, "children");
+  assert.equal(reserve()!.id, serial.thread);
+});
 
 test("private concurrent ledger, busy rollback and fenced writer generations", t => {
   const { db, path, parent, session, owner, child } = fixture(t);

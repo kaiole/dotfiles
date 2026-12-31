@@ -1,5 +1,6 @@
 import { statSync } from "node:fs";
-import type { ContextWithSystemEvent, SessionEntry } from "@earendil-works/pi-coding-agent";
+import type { ContextWithSystemEvent, ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-agent";
+import { verifyCheckout } from "./checkout.ts";
 import { processIdentity } from "./tmux.ts";
 import { bind, check, verifyFile, type Assignment, type Mail, type Store } from "./store.ts";
 import { automatic, busy, canDispatch, coordinator, draining, finish, held, interrupt, parked, post, room, wait, type Outcome } from "./work.ts";
@@ -21,6 +22,15 @@ function render(db: Store, mail: Mail) {
 // retired answers, including in a reused session. Preserve unrelated mail.
 type Message = ContextWithSystemEvent["messages"][number];
 
+// Pi persists an envelope before the first request. Only the latest brief
+// of an admitted assignment passed the gate. A rejected envelope gives no
+// receipts, including for valid updates that still need to be delivered.
+export function rejectedBriefs(db: Store, thread: string | null) {
+  return new Set(db.all<{ id: string }>(`SELECT m.id FROM assignments a JOIN messages m ON m.recipient=a.id
+    WHERE (? IS NULL OR a.thread=?) AND m.kind='brief' AND (NOT a.admitted OR EXISTS
+      (SELECT 1 FROM messages n WHERE n.recipient=a.id AND n.kind='brief' AND n.rowid>m.rowid))`, thread, thread).map(m => m.id));
+}
+
 // A plain summary cannot be retracted if scope changes while the summarizer
 // runs. Defer only cuts containing an unsettled answer, not all compaction
 // while a worker exists. Settled history is safe to summarize normally.
@@ -29,7 +39,7 @@ function projection(db: Store, thread: string | null, summary: boolean) {
     FROM workers w JOIN assignments a ON a.id=w.assignment LEFT JOIN messages m ON w.message=m.id
     WHERE (? IS NULL OR a.thread=?) AND (w.discarded=1 OR (? AND (m.handled=0 OR (w.background=0 AND w.foregroundSettled=0))))`,
   thread, thread, Number(summary));
-  if (!rows.length) return;
+  const briefs = rejectedBriefs(db, thread);
   const selected = new Map(rows.map(w => [w.id, w.discarded]));
   function hide(id: string) {
     const discarded = selected.get(id);
@@ -37,15 +47,19 @@ function projection(db: Store, thread: string | null, summary: boolean) {
     return !!discarded;
   }
   function mail(message: { customType: string; details?: unknown }) {
-    const { ids, recipient } = message.details as { ids?: string[]; recipient?: string } ?? {};
+    const { ids, recipient, deferred } = message.details as { ids?: string[]; recipient?: string; deferred?: boolean } ?? {};
     if (!Array.isArray(ids)) return;
     if (message.customType === "thread-next" && ids.some(hide)) return "[Obsolete handoff discarded.]";
-    if (message.customType !== MAIL || !recipient || !ids.some(hide)) return;
+    if (message.customType !== MAIL || !recipient) return;
+    if (ids.some(id => briefs.has(id))) return "[Unadmitted thread delivery discarded.]";
+    const obsolete = ids.some(hide);
+    if (!deferred && !obsolete) return;
     const parts = ids.filter(id => !hide(id)).map(id => {
       const item = db.get<Mail>("SELECT * FROM messages WHERE id=? AND recipient=?", id, recipient);
       return item && render(db, item);
     });
-    return [...parts.filter(Boolean), "[Obsolete worker result discarded.]"].join("\n\n");
+    if (obsolete) parts.push("[Obsolete worker result discarded.]");
+    return parts.filter(Boolean).join("\n\n");
   }
   function project(message: Message): Message {
     // Pi can append an entire parallel tool batch after one foreground
@@ -65,14 +79,29 @@ function projection(db: Store, thread: string | null, summary: boolean) {
 
 export function projectMail(db: Store, thread: string | null, messages: Message[], summary = false) {
   const filter = projection(db, thread, summary);
-  return filter ? messages.map(filter.project) : messages;
+  const projected = messages.map(filter.project);
+  return projected.some((m, i) => m !== messages[i]) ? projected : messages;
+}
+
+// Virtual routing sees the active raw history even on a summary request.
+// An abort in agent_start doesn't stop Pi from invoking the router. Refuse
+// the trigger *before* starting a run if it would expose retired text, e.g.
+// a pre-upgrade plaintext brief. New deferred references are safe as-is.
+export function routingProblem(db: Store, ctx: ExtensionContext, api = ctx.model?.api) {
+  if (api !== "pi-virtual") return;
+  const sm = ctx.sessionManager;
+  const history = sm.getHeader()?.parentSession ? null : sm.getSessionId();
+  const raw = sm.buildSessionProjection().messages.filter(m =>
+    !(m.role === "custom" && m.customType === MAIL && (m.details as { deferred?: boolean })?.deferred));
+  if (projectMail(db, history, raw) !== raw) {
+    return "Select a physical model: virtual routing would expose discarded thread history";
+  }
 }
 
 // Pi keeps a reference to the original summary array. Replace its elements,
 // never mutate the session entries (which can also belong to the audit log).
 export function projectTree(db: Store, thread: string | null, entries: SessionEntry[]) {
   const filter = projection(db, thread, true);
-  if (!filter) return;
   for (const [i, entry] of entries.entries()) {
     if (entry.type === "message") entries[i] = { ...entry, message: filter.project(entry.message) };
     if (entry.type === "custom_message") {
@@ -124,6 +153,7 @@ export function nextBatch(db: Store, job: Assignment, limit: number,
   const thread = db.thread(job.thread)!;
   try {
     verifyWorktree(db, thread.id);
+    verifyCheckout(thread);
     if (thread.saved) verifyFile(thread);
   } catch (error) { interrupt(db, job, `Cannot verify transcript or worktree: ${error}`); return; }
   if (ready === "resume") {
@@ -159,7 +189,13 @@ function pack(db: Store, job: Assignment, pending: Mail[], ready: Mail[]) {
   // of the final report batch.
   batch.push(...pending.filter(m => !m.receipt && m.kind === "intervention"),
     ...pending.filter(m => !m.receipt && m.kind === "progress").slice(-4));
-  return envelope(db, job, batch);
+  const mail = envelope(db, job, batch);
+  // Virtual routers read the raw transcript before context hooks. Persist
+  // only a reference until projection can verify admission. The full audit
+  // record is the immutable mail in the ledger, including on a later fork.
+  if (!job.admitted) return { ...mail, details: { ...mail.details, deferred: true },
+    content: `[Thread assignment ${job.id} · see /threads show ${job.id}]` };
+  return mail;
 }
 
 function envelope(db: Store, job: Assignment, batch: Mail[]) {
@@ -185,7 +221,7 @@ export function observe(db: Store, job: Assignment, branch: SessionEntry[]) {
   }
   const pending = db.pending(job.id);
   if (!pending.length) return;
-  const receipts = branchReceipts(job, branch);
+  const receipts = branchReceipts(job, branch, rejectedBriefs(db, job.thread));
   for (const message of pending) {
     // A receipt abandoned on /tree must be delivered again on this branch.
     const receipt = receipts.get(message.id) ?? null;
@@ -193,12 +229,13 @@ export function observe(db: Store, job: Assignment, branch: SessionEntry[]) {
   }
 }
 
-function branchReceipts(job: Assignment, branch: SessionEntry[]) {
+function branchReceipts(job: Assignment, branch: SessionEntry[], rejected?: Set<string>) {
   const receipts = new Map<string, string>();
   for (const entry of branch) {
     if (entry.type !== "custom_message" || entry.customType !== MAIL) continue;
     const details = entry.details as { recipient?: string; ids?: string[] } | undefined;
     if (details?.recipient !== job.id || !Array.isArray(details.ids)) continue;
+    if (rejected && details.ids.some(id => rejected.has(id))) continue;
     for (const id of details.ids) if (!receipts.has(id)) receipts.set(id, entry.id);
   }
   return receipts;
@@ -213,6 +250,8 @@ export function admit(db: Store, job: Assignment, branch: SessionEntry[], parent
   const thread = db.thread(job.thread)!;
   if (thread.saved) verifyFile(thread);
   verifyWorktree(db, thread.id);
+  verifyCheckout(thread);
+  check(room(db, job, 0), "Checkout busy before first delivery");
   const brief = db.pending(job.id).find(m => m.kind === "brief");
   check(brief && branchReceipts(job, branch).has(brief.id), "Missing first brief");
   db.run("UPDATE assignments SET admitted=1 WHERE id=?", job.id);
@@ -243,7 +282,7 @@ function incoming(db: Store, job: Assignment, branch?: SessionEntry[]) {
   const unread = db.pending(job.id).filter(m => !m.receipt && automatic(m));
   if (!branch || !unread.length) return unread.length > 0;
   // A request can already include the batch before observe() records it.
-  const receipts = branchReceipts(job, branch);
+  const receipts = branchReceipts(job, branch, rejectedBriefs(db, job.thread));
   return unread.some(m => !receipts.has(m.id));
 }
 

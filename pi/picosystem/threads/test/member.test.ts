@@ -1,14 +1,18 @@
 import assert from "node:assert/strict";
+import { mkdirSync, rmSync } from "node:fs";
+import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import type { ExtensionAPI, ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-agent";
-import { nextBatch } from "../mail.ts";
+import { nextBatch, observe, projectMail, projectTree } from "../mail.ts";
 import { Member } from "../member.ts";
+import { BriefSelection, restoredModel, restoreFields } from "../brief-selection.ts";
 import { release } from "../runtime.ts";
 import { ledgerBusy, retryBusy, Store } from "../store.ts";
 import { Workers } from "../workers.ts";
 import { actionKey, busy, control, pause, permit, post, start, takeOver, wait, type Outcome } from "../work.ts";
 import { fixture } from "./fixture.ts";
 
+const restoring = { model: true, thinking: true };
 const directive = { text: "directive", source: "interactive input" };
 const outcome: Outcome = { summary: "done", changes: "none", verification: "checked", issues: "none" };
 
@@ -43,6 +47,7 @@ function setup(t: TestContext, child = false) {
     getSettings: () => ({}), sendMessage: (message: unknown) => sent.push(message),
   } as unknown as ExtensionAPI;
   const ctx = {
+    model: { provider: "test", id: "default" }, thinkingLevel: "off",
     mode: "tui", cwd: dir, abort: () => activity.push("abort"), isIdle: () => ui.idle, hasPendingMessages: () => ui.pending,
     sessionManager: {
       getSessionFile: () => f.session(job.thread).file, getSessionName: () => "test", getHeader: () => ({}),
@@ -59,7 +64,7 @@ function setup(t: TestContext, child = false) {
     }, ctx);
   }
   function boundary(entries: unknown[] = [], stopReason = "stop") {
-    hooks.get("agent_end")!({ messages: [{ role: "assistant", stopReason }] });
+    member.attemptEnded(stopReason);
     return hooks.get("agent_before_settle")!({
       type: "agent_before_settle", outcome: "completed", entries,
       context: { contextMessages: [{ role: "assistant", stopReason: "stop" }], pendingMessages: [] },
@@ -339,6 +344,83 @@ test("planned and unadmitted reuse can't expose or execute a new brief", async t
   }
 });
 
+test("only exact CLI choices override saved values, independently", t => {
+  const { ctx } = setup(t);
+  assert.deepEqual(restoreFields(ctx, ["--model", "test/default"]), { model: false, thinking: true });
+  assert.deepEqual(restoreFields(ctx, ["--thinking", "off"]), { model: true, thinking: false });
+  assert.deepEqual(restoreFields(ctx, ["--model", "default:off"]), { model: false, thinking: false });
+  assert.deepEqual(restoreFields(ctx, ["--model", "test/default:high", "--thinking", "off"]), { model: false, thinking: false });
+  assert.deepEqual(restoreFields(ctx, ["--model", "test/def", "--thinking", "high"]), restoring);
+  assert.deepEqual(restoreFields(ctx, ["--", "--model", "test/default"]), restoring);
+});
+
+test("restore physical answers but retain a virtual model selection across routed responses", () => {
+  const change = { type: "model_change", provider: "test", modelId: "a" } as SessionEntry;
+  const answer = { type: "message", message: { role: "assistant", provider: "test", model: "b" } } as SessionEntry;
+  let api: string | undefined = "test";
+  const ctx = { modelRegistry: { find: () => api && { api } } } as unknown as ExtensionContext;
+  assert.equal(restoredModel(ctx, [change, answer]), "test/b");
+  assert.equal(restoredModel(ctx, [answer, change]), "test/a");
+  api = "pi-virtual";
+  assert.equal(restoredModel(ctx, [change, answer]), "test/a");
+  api = undefined; // the selected router disappeared but its target remains
+  assert.equal(restoredModel(ctx, [change, answer]), "test/a");
+});
+
+test("a non-changing explicit level supersedes a stale native thinking entry on reopen", async t => {
+  const { member, job, db, parent, done, child, reserve, tick, branch, sent, ctx, projection } = setup(t, true);
+  done(job);
+  branch.push({ type: "model_change", provider: "test", modelId: "gone" } as SessionEntry);
+  branch.push({ type: "thinking_level_change", thinkingLevel: "high" } as SessionEntry);
+  const next = child(parent, "accept-clamp", { reuse: job.thread, model: "test/default", thinking: "off" });
+  reserve();
+  tick();
+  await member.prepareBrief(async () => {}); // Pi is already clamped to off; no new native entry
+  member.begin();
+  branch.push({ ...sent[0] as object, type: "custom_message", id: "first", parentId: null, timestamp: "now" } as SessionEntry);
+  await projection();
+  assert.equal(db.job(next.id).admitted, 1);
+  // A crash before the first response leaves no native record for a
+  // physical override that happened to match Pi's startup fallback.
+  assert.deepEqual(new BriefSelection(ctx, db, db.job(next.id), restoring).requested, { model: "test/default", thinking: "off" });
+  const reuse = { ...db.job(next.id), admitted: 0, model: "test/other", thinking: null };
+  assert.deepEqual(new BriefSelection(ctx, db, reuse, restoring).requested, { model: "test/other", thinking: "off" });
+  branch.push({ type: "thinking_level_change", thinkingLevel: "low" } as SessionEntry);
+  assert.equal(new BriefSelection(ctx, db, reuse, restoring).requested.thinking, "low");
+});
+
+test("a rejected switch rolls back, and an aborted fallback is not inherited on replan", async t => {
+  const { member, db, job, parent, child, done, reserve, tick, sent, branch, projection, ctx } = setup(t, true);
+  done(job);
+  const next = child(parent, "new", { reuse: job.thread, model: "test/other", thinking: "low" });
+  reserve();
+  tick();
+  await member.prepareBrief(async ({ model, thinking }) => {
+    Object.assign(ctx, { model: { provider: "test", id: model.split("/")[1] }, thinkingLevel: thinking });
+  });
+  assert.equal(ctx.model!.id, "other");
+  member.begin();
+  branch.push({ ...sent[0] as object, type: "custom_message", id: "rejected", parentId: null, timestamp: "now" } as SessionEntry);
+  control(db, parent, "pause", false);
+  assert.equal(await projection(), undefined);
+  await member.finish(true);
+  assert.equal(ctx.model!.id, "default");
+  assert.equal(ctx.thinkingLevel, "off");
+  // Pi has saved a failed fallback attempt on an otherwise compatible model.
+  branch.push({ type: "message", message: { role: "assistant", provider: "test", model: "fallback", stopReason: "aborted" } } as SessionEntry);
+  Object.assign(ctx, { model: { provider: "test", id: "fallback" } });
+  control(db, db.job(next.id), "resume", false);
+  const replacement = { ...db.job(next.id), model: null, thinking: null };
+  for (const reopen of [undefined, restoring]) {
+    assert.deepEqual(new BriefSelection(ctx, db, replacement, reopen).requested, { model: "test/default", thinking: "off" });
+  }
+  branch.push({ type: "thinking_level_change", thinkingLevel: "low" } as SessionEntry);
+  Object.assign(ctx, { thinkingLevel: "low" });
+  assert.deepEqual(new BriefSelection(ctx, db, replacement, restoring).requested, { model: "test/default", thinking: "low" });
+  branch.push({ type: "model_change", provider: "test", modelId: "intentional" } as SessionEntry);
+  assert.equal(new BriefSelection(ctx, db, replacement, restoring).requested.model, "test/intentional");
+});
+
 test("a failed model switch interrupts before admission rather than using a fallback", async t => {
   const { member, db, job, parent, child, done, reserve, tick, activity, sent, branch, projection } = setup(t, true);
   done(job);
@@ -346,11 +428,11 @@ test("a failed model switch interrupts before admission rather than using a fall
   reserve();
   tick();
   await member.prepareBrief(async request => {
-    assert.equal(request.id, next.id);
+    assert.deepEqual(request, { model: "test/missing", thinking: "high" });
     throw new Error("model unavailable");
   });
   assert.equal(activity[0], "abort");
-  member.begin();
+  // A pre-aborted signal can skip agent_start registration entirely.
   branch.push({ ...sent[0] as object, type: "custom_message", id: "received", parentId: null,
     timestamp: "now" } as SessionEntry);
   assert.equal(await projection(), undefined);
@@ -360,6 +442,26 @@ test("a failed model switch interrupts before admission rather than using a fall
   assert.match(failed.outcome!, /model unavailable/);
   assert.equal(failed.admitted, 0);
   assert.equal(failed.slot, 0);
+  assert.equal(failed.paused, 0); // internal abort, not a local stop
+  const later = Date.now() + 16000;
+  const clock = t.mock.method(Date, "now", () => later);
+  const warn = t.mock.method(member, "warn");
+  tick();
+  assert.equal(warn.mock.callCount(), 0); // no second watchdog settlement
+  clock.mock.restore();
+  control(db, failed, "cancel", false);
+  child(parent, "replacement", { reuse: job.thread });
+  reserve();
+  tick();
+  member.begin();
+  branch.push({ ...sent[1] as object, type: "custom_message", id: "replacement", parentId: "received",
+    timestamp: "now" } as SessionEntry);
+  const messages = branch.map(e => ({ ...e, role: "custom" }));
+  const result = await projection(messages);
+  assert.doesNotMatch(JSON.stringify(result), /do new/);
+  assert.match(JSON.stringify(result), /do replacement/);
+  assert.doesNotMatch(JSON.stringify(branch), /do new/); // even a pre-context router sees only IDs
+  assert.match(db.job(next.id).brief, /do new/);
 });
 
 test("first context requires the queued brief and a still-authorized coordinator", async t => {
@@ -367,8 +469,11 @@ test("first context requires the queued brief and a still-authorized coordinator
   done(job);
   const next = child(parent, "next", { reuse: job.thread });
   reserve();
+  const update = post(db, parent, next.id, "update", "still relevant");
   tick();
   assert.equal(sent.length, 1);
+  assert.match(JSON.stringify(sent[0]), new RegExp(update));
+  assert.doesNotMatch(JSON.stringify(sent[0]), /do next|still relevant/);
   assert.equal(db.job(next.id).admitted, 0);
   member.begin();
   branch.push({ ...sent[0] as object, type: "custom_message", id: "received", parentId: null,
@@ -380,8 +485,29 @@ test("first context requires the queued brief and a still-authorized coordinator
   assert.equal(db.job(next.id).state, "interrupted");
   assert.equal(db.job(next.id).admitted, 0);
   assert.equal(db.job(next.id).slot, 0);
+  observe(db, db.job(next.id), branch); // /threads resume in the receiving window
+  assert.equal(db.pending(next.id).find(m => m.id === update)!.receipt, null);
   control(db, db.job(next.id), "resume", false);
   assert.equal(db.job(next.id).state, "planned");
+  control(db, parent, "resume", false);
+  start(db, parent, next.id, "new instructions");
+  reserve();
+  tick();
+  member.begin();
+  branch.push({ ...sent[1] as object, type: "custom_message", id: "second", parentId: "received",
+    timestamp: "now" } as SessionEntry);
+  const messages = branch.filter(e => e.type === "custom_message").map(e => ({ ...e, role: "custom" as const, timestamp: 1 }));
+  const result = await projection(messages);
+  assert.equal(db.job(next.id).admitted, 1);
+  const tree = branch.slice();
+  projectTree(db, null, tree);
+  for (const view of [result, tree, projectMail(db, job.thread, messages, true), projectMail(db, null, messages)]) {
+    assert.doesNotMatch(JSON.stringify(view), /do next/);
+    assert.match(JSON.stringify(view), /new instructions/);
+    assert.equal(JSON.stringify(view).split("still relevant").length, 2);
+  }
+  assert.equal(db.pending(next.id).find(m => m.id === update)!.receipt, "second");
+  assert.doesNotMatch(JSON.stringify(branch), /do next|new instructions/);
 });
 
 test("headless calls carry narrower scope; even a different tool expires a one-use grant", t => {
@@ -585,6 +711,162 @@ test("idle delivery waits for ! completion, dialogs, drafts and prompt preflight
   assert.equal(sent.length, 1);
 });
 
+test("an exhausted idle input preflight does not poison a later delivery", async t => {
+  const { db, job, parent, member, tick, sent, branch, boundary, projection } = setup(t, true);
+  const failure = t.mock.method(member.db, "write", () => { throw Object.assign(new Error("locked"), { errcode: 5 }); });
+  let now = 0;
+  const clock = t.mock.method(performance, "now", () => now += 16000);
+  await assert.rejects(member.input("prompt"), /locked/);
+  clock.mock.restore();
+  failure.mock.restore();
+  assert.equal(member.assigned, false);
+  post(db, parent, job.id, "update", "go");
+  tick();
+  assert.equal(sent.length, 1);
+  member.begin();
+  branch.push({ ...sent[0] as object, type: "custom_message", id: "sent", parentId: null, timestamp: "now" } as SessionEntry);
+  assert.ok(await projection());
+  member.stage = outcome;
+  await boundary();
+  member.settled(false);
+  assert.equal(db.job(job.id).state, "completed");
+});
+
+test("an abandoned input preflight releases scheduling without unbinding a late prompt", async t => {
+  const { member, db, parent, tick, sent, activity, projection } = setup(t);
+  const now = Date.now();
+  member.human("prompt");
+  const clock = t.mock.method(Date, "now", () => now + 16000);
+  tick();
+  assert.ok(!member.assigned);
+  post(db, parent, parent.id, "update", "mail after preflight");
+  tick();
+  clock.mock.restore();
+  assert.equal(sent.length, 1);
+  member.begin();
+  member.settled(true);
+  control(db, db.job(parent.id), "cancel", false);
+  member.promptStarting();
+  member.begin();
+  assert.equal(await projection(), undefined);
+  assert.ok(activity.includes("abort"));
+  member.settled(true);
+});
+
+test("a worker moving into a reserved checkout during automatic preflight cannot strand the slot", async t => {
+  const { db, dir, job, parent, member, tick, sent, ctx } = setup(t, true);
+  mkdirSync(join(dir, ".git"));
+  const cwd = join(dir, "worker");
+  mkdirSync(cwd);
+  mkdirSync(join(cwd, ".git"));
+  busy(db, parent);
+  const pool = new Workers(db, parent.thread, db.runtime(parent.thread)!.token, assert.fail);
+  const writer = await pool.binding(parent).enqueue({
+    name: "worker", agent: "test", cwd, sessionId: "worker", background: true, writable: true,
+  });
+  assert.ok(writer.admit());
+  wait(db, parent, "children");
+  const update = post(db, parent, job.id, "update", "wakeup");
+  tick();
+  assert.equal(sent.length, 1);
+  assert.equal(db.runtime(job.thread)!.busy, 1);
+  rmSync(join(cwd, ".git"), { recursive: true });
+  assert.throws(() => member.begin(), /Checkout busy/);
+  member.abort(ctx);
+  await member.finish(true);
+  assert.equal(db.runtime(job.thread)!.busy, 0);
+  assert.equal(db.job(job.id).slot, 0);
+  const interrupted = db.job(job.id);
+  assert.equal(interrupted.state, "interrupted");
+  assert.equal(interrupted.paused, 0);
+  assert.equal(db.pending(job.id).find(m => m.id === update)!.receipt, null);
+  control(db, interrupted, "resume", false);
+  tick();
+  assert.equal(sent.length, 1);
+  await writer.finish("done", "done");
+  tick();
+  assert.equal(sent.length, 2);
+  assert.match(JSON.stringify(sent[1]), /wakeup/);
+});
+
+test("losing a checkout during a user dialog cannot authorize the next edit", async t => {
+  const { db, dir, job, parent, member, projection } = setup(t, true);
+  mkdirSync(join(dir, ".git"));
+  const cwd = join(dir, "nested");
+  mkdirSync(join(cwd, ".git"), { recursive: true });
+  busy(db, parent);
+  const pool = new Workers(db, parent.thread, db.runtime(parent.thread)!.token, assert.fail);
+  const writer = await pool.binding(parent).enqueue({
+    name: "writer", agent: "test", cwd, sessionId: "worker", background: true, writable: true,
+  });
+  assert.ok(writer.admit());
+  wait(db, parent, "children");
+  member.begin();
+  await member.decide((ledger, live) => wait(ledger, live, "user"));
+  rmSync(join(cwd, ".git"), { recursive: true });
+  await assert.rejects(member.answer(() => assert.fail()), /Checkout busy/);
+  assert.throws(() => member.beforeTool("edit", {}), /execution stopped/);
+  assert.equal(await projection(), undefined);
+  await member.finish(true);
+  assert.equal(db.job(job.id).state, "interrupted");
+  assert.equal(db.runtime(job.thread)!.busy, 0);
+  await writer.finish("done", "done");
+});
+
+test("startup fallback cannot persist an implicit virtual switch before prompt admission", async t => {
+  const { member, ctx, branch, sent, tick, db, parent, job } = setup(t, true);
+  branch.push({ type: "model_change", provider: "test", modelId: "no-auth" } as SessionEntry);
+  Object.assign(ctx, { model: { provider: "test", id: "router", api: "pi-virtual" } });
+  Object.assign(ctx.sessionManager, { buildSessionProjection: () => ({ messages: [] }) });
+  // Pi records its virtual fallback after input and before agent_start,
+  // even when a checkout check would subsequently reject the prompt.
+  await assert.rejects(member.input("prompt"), /test\/no-auth/);
+  assert.equal(member.assigned, false);
+  post(db, parent, job.id, "update", "still waiting");
+  tick();
+  assert.equal(sent.length, 0);
+  assert.match(db.job(job.id).outcome!, /test\/no-auth/);
+});
+
+test("a rejected prompt and a thinking-only switch cannot authorize a missing model", async t => {
+  const { db, dir, job, member, coordinator, branch, tick, hooks, sent, ctx, parent } = setup(t, true);
+  branch.push({ type: "model_change", provider: "test", modelId: "missing" } as SessionEntry);
+  const other = coordinator();
+  busy(db, other);
+  const pool = new Workers(db, other.thread, db.runtime(other.thread)!.token, assert.fail);
+  const writer = await pool.binding(other).enqueue({ name: "worker", agent: "test", cwd: dir, sessionId: "worker",
+    background: true, writable: true });
+  assert.ok(writer.admit());
+  member.human("prompt");
+  assert.throws(() => member.begin(), /Checkout busy/);
+  member.abort(ctx);
+  // Pi persisted the failed request on its fallback even though the
+  // requested model is still registered (credentials unavailable).
+  Object.assign(ctx, { modelRegistry: { find: () => ({ api: "physical" }) } });
+  branch.push({ type: "message", message: { role: "assistant", provider: "test", model: "default", stopReason: "aborted" } } as SessionEntry);
+  await member.finish(true);
+  hooks.get("thinking_level_select")!({ level: "low" });
+  Object.assign(ctx, { thinkingLevel: "low" });
+  await writer.finish("done", "writer");
+  wait(db, other, null);
+  post(db, parent, job.id, "update", "hello");
+  tick();
+  assert.equal(sent.length, 0);
+  assert.match(db.job(job.id).outcome!, /test\/missing/);
+});
+
+test("a thrown checkout check redacts the rejected prompt before Pi persists it", async t => {
+  const { member, hooks, ctx } = setup(t);
+  member.human("prompt");
+  t.mock.method(member.db, "thread", () => { throw new Error("Checkout changed"); }, { times: 1 });
+  assert.throws(() => member.begin(), /Checkout changed/);
+  member.abort(ctx);
+  const message = { role: "user", content: "DO_NOT_RUN" };
+  const replacement = hooks.get("message_end")!({ message });
+  assert.doesNotMatch(JSON.stringify(replacement?.message ?? message), /DO_NOT_RUN/);
+  await member.finish(true);
+});
+
 test("a checkout conflict rejects a human turn without interrupting existing work", async t => {
   const { db, dir, job, member, coordinator, boundary, tick, hooks } = setup(t);
   const spec = { name: "reader", agent: "test", cwd: dir, sessionId: "worker", background: true, writable: false };
@@ -781,6 +1063,30 @@ test("retry of settlement rechecks a changed scope and preserves the original in
   assert.deepEqual(db.pending(parent.id).map(m => m.kind), ["intervention", "report"]);
 });
 
+test("a local abort before admission or across a failed settlement cannot be taken over", async t => {
+  const { member, db, job, parent, child, reserve, receive, tick } = setup(t, true);
+  member.begin();
+  const failure = t.mock.method(member.db, "write", () => { throw new Error("disk I/O failure"); });
+  await member.finish(true);
+  failure.mock.restore();
+  tick();
+  assert.match(db.job(job.id).outcome!, /disk I\/O failure/);
+  receive(parent);
+  assert.throws(() => takeOver(db, parent, job.id, "checked"), /Human stop/);
+
+  control(db, db.job(job.id), "cancel", false);
+  wait(db, parent, "children");
+  const fresh = child(parent, "new", { reuse: job.thread });
+  reserve();
+  tick();
+  member.begin();
+  member.settled(true);
+  assert.equal(db.job(fresh.id).admitted, 0);
+  assert.equal(db.job(fresh.id).state, "interrupted");
+  receive(parent);
+  assert.throws(() => takeOver(db, parent, fresh.id, "checked"), /Human stop/);
+});
+
 test("an exhausted settlement retry reports the cause and never replays the outcome", async t => {
   const { member, db, job, parent, tick, boundary } = setup(t, true);
   member.begin();
@@ -795,13 +1101,15 @@ test("an exhausted settlement retry reports the cause and never replays the outc
   assert.doesNotMatch(db.pending(parent.id)[0].content, /Stopped locally|completed/);
 });
 
-test("a failed settlement write gets a conservative idle retry", async t => {
-  const { member, db, job, tick, boundary } = setup(t, true);
+test("a failed settlement releases occupancy despite drafts or abandoned input", async t => {
+  const { member, db, job, tick, boundary, ui } = setup(t, true);
   member.begin();
   member.stage = outcome;
   await boundary();
   db.write(() => assert.throws(() => member.settled(false), /locked/));
   assert.equal(db.runtime(job.thread)?.busy, 1);
+  await assert.rejects(member.input("prompt"), /Previous settlement pending/);
+  ui.text = "unfinished draft";
   tick();
   assert.equal(db.runtime(job.thread)?.busy, 0);
   assert.equal(db.job(job.id).state, "interrupted");
@@ -850,10 +1158,20 @@ test("Pi summaries cannot bring discarded answers back into context or change th
   assert.doesNotMatch(JSON.stringify(preparation), /retired/);
   assert.match(batch.content, /retired mail/);
   assert.equal(foreground.content, "retired foreground");
+
+  // Pi routes summaries using the entire raw context, not just the cut.
+  Object.assign(ctx, { model: { api: "pi-virtual" } });
+  Object.assign(ctx.sessionManager, { buildSessionProjection: () => ({ messages: [foreground] }) });
+  const empty = { messagesToSummarize: [], turnPrefixMessages: [] };
+  assert.deepEqual(await compact({ signal, preparation: empty }, ctx), { cancel: true });
+  assert.deepEqual(await hooks.get("session_before_tree")!({ signal,
+    preparation: { userWantsSummary: true, entriesToSummarize: [] } }, ctx), { cancel: true });
 });
 
 test("a handoff keeps worker answers identifiable if a scope correction wins before the next turn", async t => {
   const { member, job, dir, db, boundary, branch, afterTools, projection, hooks } = setup(t);
+  // A reloaded Member has not observed the request retained by Pi.
+  assert.deepEqual(hooks.get("cache_warming_decision")!({}), { action: "stop" });
   member.begin();
   const lease = await member.binding()!.enqueue({
     name: "reader", agent: "test", cwd: dir, sessionId: "worker", background: true, writable: false,

@@ -1,9 +1,9 @@
 import { randomUUID } from "node:crypto";
 import type { WorkerBinding, WorkerLease, WorkerOwner, WorkerSpec } from "../workers.ts";
-import { location } from "./runtime.ts";
+import { checkoutBusy, location } from "./checkout.ts";
 import { check, contentionMs, ledgerBusy, retryBusy, type Assignment, type Store } from "./store.ts";
 import { processIdentity } from "./tmux.ts";
-import { checkoutBusy, draining, held, interrupt, loseWorker, post, workerDrained } from "./work.ts";
+import { draining, held, interrupt, loseWorker, post, workerDrained } from "./work.ts";
 
 function matches(job: Assignment | undefined, owner: WorkerOwner) {
   return job?.id === owner.assignment && job.revision === owner.revision && !!job.admitted &&
@@ -88,24 +88,26 @@ export class Workers {
       spec.agent, cwd, checkout, Number(spec.writable), parallel, Number(spec.background));
       return parallel;
     });
+    const checkCheckout = (job: Assignment) => {
+      const dest = location(spec.cwd);
+      check(dest.cwd === cwd && dest.checkout === checkout, "Worker checkout changed while queued");
+      // Waiting synchronously on another editor can deadlock two coordinators.
+      check(!spec.writable || parallel || !checkoutBusy(db, checkout, job.id, true),
+        `Checkout busy: ${checkout}. Use a read-only worker or wait for the other assignment.`);
+    };
     this.local.set(id, { owner, controller });
     let busyUntil: number | undefined;
     return {
       id, signal: controller.signal,
       admit: () => {
         try {
-          const dest = location(spec.cwd);
-          check(dest.cwd === cwd && dest.checkout === checkout, "Worker checkout changed while queued");
           const admitted = db.write(() => {
             const job = this.authorized(owner);
             if (held(db, job) || draining(db, job)) return false;
             const count = db.get<{ n: number }>(`SELECT count(*) n FROM workers w JOIN assignments a ON w.assignment=a.id
               WHERE a.root=? AND w.state IN ('starting','running')`, job.root)!.n;
             if (count >= db.job(job.root).workerLimit) return false;
-            // Waiting synchronously on another editor can deadlock two
-            // coordinators. Report a conflict instead of silently overlapping.
-            check(!spec.writable || parallel || !checkoutBusy(db, checkout, job.id, true),
-              `Checkout busy: ${checkout}. Use a read-only worker or wait for the other assignment.`);
+            checkCheckout(job);
             check(db.run("UPDATE workers SET state='starting' WHERE id=? AND state='queued'", id), "Worker already admitted");
             return true;
           });
@@ -128,6 +130,7 @@ export class Workers {
         await retryBusy(() => db.write(() => {
           const job = this.authorized(owner);
           check(!held(db, job) && !draining(db, job), "Worker starts paused before launch");
+          checkCheckout(job);
           check(db.run("UPDATE workers SET state='running',pid=?,birth=? WHERE id=? AND state='starting'", pid, birth, id),
             "Worker reservation expired");
         }), signal ?? controller.signal);

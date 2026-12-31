@@ -26,7 +26,7 @@ function text({ content }: Message) {
 function respond(messages: Message[]): ToolCall | string {
 	function call(name: string, args: ToolCall["arguments"]): ToolCall {
 		assert(getCurrentTools(messages).some(tool => tool.name === name), `Missing tool: ${name}`);
-		if (name === "thread_create" && !args.reuse && !users.includes("SELECTION_ROOT")) {
+		if (name === "thread_create" && !args.reuse && !users.includes("SELECTION_ROOT") && !users.includes("VIRTUAL_ROOT")) {
 			args = { model: "threads-test/mock", thinking: "off", ...args };
 		}
 		return { type: "toolCall", id: randomUUID(), name, arguments: args };
@@ -251,6 +251,13 @@ function respond(messages: Message[]): ToolCall | string {
 		assert(!result.isError && !users.includes("Interrupted:"), users);
 		return users.includes("Applied once.") ? "Reviewed once." : "Waiting for edit.";
 	}
+	if (users.includes("SWITCH_MID_TOOL")) return result ? "Continued." : call("read", { path: "switch.txt" });
+	if (users.includes("VIRTUAL_ROOT")) {
+		if (!result) return call("thread_create", { key: "virtual", name: "virtual", cwd: ".", brief: "SECRET_BRIEF",
+			model: "threads-test/router", thinking: "off" });
+		assert(!result.isError, text(result));
+		return "Waiting for router.";
+	}
 	if (users.includes("SELECTION_CHILD")) {
 		const n = users.split("SELECTION_CHILD").length - 1;
 		if (result) assert(!result.isError, text(result));
@@ -262,7 +269,7 @@ function respond(messages: Message[]): ToolCall | string {
 	}
 	if (users.includes("SELECTION_ROOT")) {
 		const spec = { name: "selected", cwd: ".", brief: "SELECTION_CHILD" };
-		const bad = [
+		const bad: ToolCall["arguments"][] = [
 			{ thinking: "high" }, { model: "threads-test/reason" },
 			{ model: "threads-test/rea", thinking: "high" }, { model: "threads-test/mock", thinking: "high" },
 		];
@@ -285,7 +292,7 @@ function respond(messages: Message[]): ToolCall | string {
 		}
 		const reuse = text(created[0]).match(/"thread":"([\w-]+)"/)?.[1];
 		assert(reuse);
-		const override = n === 2 ? { thinking: "low" } : n === 3 ? { model: "threads-test/second" } : {};
+		const override: ToolCall["arguments"] = n === 2 ? { thinking: "low" } : n === 3 ? { model: "threads-test/second" } : {};
 		return call("thread_create", { key: "reuse-" + n, ...spec, reuse, ...override });
 	}
 	if (users.includes("WORKTREE_CHILD")) {
@@ -302,12 +309,18 @@ function respond(messages: Message[]): ToolCall | string {
 		return "Checked committed state.";
 	}
 	if (users.includes("WORKTREE_ROOT")) {
-		if (!result) return call("thread_create", {
-			key: "snapshot", name: "snapshot", cwd: ".", isolation: "worktree", brief: "WORKTREE_CHILD",
-		});
+		const spec = { key: "snapshot", name: "snapshot", cwd: ".", isolation: "worktree",
+			brief: "WORKTREE_CHILD", model: "threads-test/reason", thinking: "high" };
+		if (!result) return call("thread_create", spec);
 		assert(!result.isError, text(result));
 		assert.match(text(result), /Worktree ready:/);
-		if (result.toolName === "thread_create") return call("thread_status", {});
+		if (results.length === 1) return call("thread_create", spec);
+		if (result.toolName === "thread_create") {
+			const decision = (m: Message) => text(m).match(/^([\w-]+).*session ([\w-]+).*Worktree ready: (.+) \(detached; base (\w+);/)?.slice(1);
+			assert(decision(result));
+			assert.deepEqual(decision(result), decision(results[0]));
+			return call("thread_status", {});
+		}
 		return users.includes("Snapshot verified.") ? "Reviewed isolated work." : "Waiting for snapshot.";
 	}
 	if (users.includes("DISPATCH_CHILD")) {
@@ -344,11 +357,23 @@ function respond(messages: Message[]): ToolCall | string {
 		assert(!result.isError && text(result).includes("regular file"));
 		return "Ordinary tools work.";
 	}
+	if (users.includes("RETRY_CHILD")) throw new Error("503 Service Unavailable");
+	if (users.includes("RETRY_ROOT")) {
+		if (!result) return call("thread_create", { key: "retry", name: "retry", cwd: ".", brief: "RETRY_CHILD" });
+		if (!users.includes("Interrupted:")) return "Waiting for retry.";
+		if (result.toolName !== "thread_takeover") {
+			const id = users.match(/assignment ([\w-]+), report /)?.[1];
+			assert(id);
+			return call("thread_takeover", { id, evidence: "Nothing running." });
+		}
+		return result.isError && /Human stop/.test(text(result)) ? "Waiting for human review." : "Unsafe takeover.";
+	}
 	if (users.includes("TRUNCATE_CHILD")) {
 		if (!result) return call("thread_complete", {
 			summary: "Staged only", changes: "None", verification: "None", issues: "None",
 		});
 		assert.equal(result.toolName, "thread_complete");
+		if (existsSync(join(root, "technical-overflow"))) throw new Error("prompt is too long: 200000 tokens > 128000 maximum");
 		return "Truncated final reply";
 	}
 	if (users.includes("TRUNCATE_ROOT")) {
@@ -524,17 +549,46 @@ function respond(messages: Message[]): ToolCall | string {
 export default function (pi: ExtensionAPI) {
 	pi.on("session_start", (event, ctx) => trace(`${event.reason} ${ctx.sessionManager.getSessionId()} ${process.pid}`));
 	pi.on("ui_prompt_start", event => trace(event.kind));
+	pi.on("session_before_compact", async ({ reason, signal }) => {
+		if (reason !== "overflow" || !existsSync(join(root, "wait-compact"))) return;
+		trace("recovery compaction");
+		if (!signal.aborted) await new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), { once: true }));
+	});
+	pi.registerVirtualModel({
+		provider: "threads-test", id: "router", name: "Router",
+		async route(request, ctx) {
+			trace(JSON.stringify(request.messages).includes("SECRET_BRIEF") ? "leaked brief" : "routing placeholder");
+			while (!existsSync(join(root, "release-route"))) await delay(25);
+			return { model: ctx.modelRegistry.find("threads-test", "mock")!, thinkingLevel: "off", state: "routed" };
+		},
+	});
+	// Retire the requested model in the coordinator only, after Git preparation.
+	pi.on("tool_result", event => {
+		if (event.toolName === "thread_create" && event.input.key === "snapshot") {
+			pi.registerProvider("threads-test", { apiKey: "fixture", baseUrl: "https://unused.invalid",
+				api: "threads-test-api", models: [{ id: "mock", name: "mock", input: ["text"], reasoning: false,
+					cost, contextWindow: 128000, maxTokens: 2048 }] });
+		}
+	});
 	if (worker) pi.on("tool_execution_update", () => trace("streaming"));
+	pi.on("tool_call", async (event, ctx) => {
+		if (event.toolName === "read" && event.input.path === "switch.txt") {
+			assert(await pi.setModel(ctx.modelRegistry.find("threads-test", "router")!));
+			trace("switched");
+		}
+	});
 	pi.on("tool_execution_start", event => {
 		if (event.toolName === "subagent_wait") trace("waiting-in-tool");
 	});
 	pi.on("agent_settled", (_event, ctx) => trace(ctx.isIdle() ? "settled" : "busy"));
 	pi.registerProvider("threads-test", {
 		api: "threads-test-api", apiKey: "fixture", baseUrl: "https://unused.invalid",
-		models: ["mock", "reason", "second"].map(id => ({
-			id, name: id, reasoning: id !== "mock", input: ["text"], cost, contextWindow: 128000, maxTokens: 2048,
+		models: (existsSync(join(root, "retire-reason")) ? ["mock", "second"] : ["mock", "reason", "second"]).map(id => ({
+			id, name: id, reasoning: id !== "mock", input: ["text"], cost,
+			contextWindow: id === "mock" && existsSync(join(root, "retire-reason")) ? 16384 : 128000, maxTokens: 2048,
 		})),
 		streamSimple(model, context, options) {
+			if (existsSync(join(root, "retire-reason")) || existsSync(join(root, "release-route"))) trace(`request ${model.id}`);
 			const stream = createAssistantMessageEventStream();
 			const output: AssistantMessage = {
 				role: "assistant", api: model.api, provider: model.provider, model: model.id,
@@ -554,6 +608,13 @@ export default function (pi: ExtensionAPI) {
 						await delay(30);
 					}
 				}
+				if (existsSync(join(root, "queue-retry")) && messages.some(m => m.role === "user" && text(m).includes("RETRY_CHILD"))) {
+					trace("retry attempt");
+					while (!existsSync(join(root, "release-retry"))) {
+						options?.signal?.throwIfAborted();
+						await delay(25);
+					}
+				}
 				const editing = messages.some(m => m.role === "user" && text(m).includes("LEDGER_CHILD"));
 				if ((editing || messages.some(m => m.role === "user" && text(m) === "DISPATCH_ROOT")) &&
 					messages.filter(m => m.role === "toolResult").length === 2) {
@@ -565,6 +626,7 @@ export default function (pi: ExtensionAPI) {
 				}
 				if (messages.some(m => m.role === "user" && text(m).includes("SELECTION_CHILD"))) {
 					trace(`selection ${model.id} ${options?.reasoning}`);
+					Object.assign(output.usage, { input: 40000, output: 50, totalTokens: 40050 });
 				}
 				const answer = respond(messages);
 				if (worker) Object.assign(output.usage, { input: 10, output: 2, totalTokens: 12 });
@@ -590,7 +652,8 @@ export default function (pi: ExtensionAPI) {
 			void run().catch(error => {
 				output.stopReason = options?.signal?.aborted ? "aborted" : "error";
 				output.errorMessage = String(error);
-				trace(`failure ${error}`);
+				trace(String(error) === "Error: 503 Service Unavailable" ? "retryable" :
+					String(error).includes("prompt is too long") ? "overflow" : `failure ${error}`);
 				stream.push({ type: "error", reason: output.stopReason, error: output });
 			}).finally(() => stream.end());
 			return stream;

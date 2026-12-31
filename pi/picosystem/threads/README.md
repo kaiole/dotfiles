@@ -38,6 +38,7 @@ If one agent can do the work independently, prefer a headless subagent.
 For a fresh `thread_create`, choose **both** an exact `model` (for example
 `openai-codex/gpt-6.3-astra`) and a supported `thinking` level (for example
 `high`). Threads and subagents share [selection guidance and validation](../delegate/src/selection.ts).
+The first slash separates provider from model; model IDs may contain slashes.
 The coordinator checks the pair before queueing work or preparing a worktree.
 `thread_start` keeps the planned choice. Retrying a decision key with a
 different selection is an error.
@@ -47,11 +48,20 @@ restored values. The child checks the combination before its first request,
 even in an already open window. If it can't apply the choice, it interrupts
 rather than silently changing models or clamping the level. Inspect the
 reason with `/threads show ID` and use a new decision for a different pair.
+[First delivery](brief-selection.ts) checks automatic compaction too. A
+rejected switch doesn't authorize inheriting a startup fallback on retry.
 
 `thread_status` and `/threads` show the requested overrides, not live settings.
 Pi saves changes in the child's transcript, not as global defaults. After the
 first brief, `/model` and `/thinking` work normally. Reopening an existing
-assignment doesn't reapply its original choices.
+assignment doesn't reapply its original choices. If Pi couldn't restore the
+latest selection, automatic mail stops before running on a fallback, even
+if you opened an idle session manually before reuse. A prompt in an assigned
+session also waits for a valid choice: Pi can otherwise save its fallback
+before Threads can reject the turn. Exact
+`--model` and `--thinking` overrides apply independently. Check both settings
+before resuming. If a saved model disappeared, Threads won't assume that
+the last physical response is a safe substitute for a missing router.
 
 ## Enable and start
 
@@ -262,6 +272,9 @@ and set `background: true` if there's independent work to do. For example:
   waits. Other assignments wait to dispatch there; a conflicting worker
   start fails instead of blocking two editors on each other. An assignment's
   `parallel` opt-in covers its own checkout, not arbitrary `cwd` overrides.
+  Changing a [checkout boundary](checkout.ts) (for example, adding a
+  nested `.git`) can stop a launch. Inspect the original reservation and
+  finish or cancel that work before starting under the new root.
 - Outstanding workers and unread results prevent completion and handoff.
   Interrupting, revoking or cancelling the assignment stops queued and running
   workers and retires outstanding answers. This does not roll back edits.
@@ -389,7 +402,9 @@ each request, including after refresh or restart.
   to stop, check processes and partial edits, and resolve any descendants.
   Record the evidence and remaining work. The assignment is **cancelled** with
   the reason and evidence, not reported as successful. No approval transfers.
-  Human stops, scope changes, divergent branches and pauses need human review.
+  Human stops (including Escape during retry backoff or recovery
+  compaction), scope changes, divergent branches and pauses need human review.
+  Escape during recovery also stops queued follow-ups from continuing the run.
 - `thread_handoff` replaces model context at a safe boundary with a curated
   summary and next step. The session ID, prior history, constraints and
   unresolved inbox survive. A blocked refresh (for example, an unsent
@@ -448,10 +463,22 @@ A window closing is **not** a completion signal.
   requires interactive Pi, but inherits no assignment or permission.
   Give it a new directive. Reload reconnects threads but
   [cancels local headless workers](../../AGENTS.md).
+- The first delivery stores a reference in Pi's transcript. Inspect the
+  actual brief with `/threads show ID`. Threads supplies the text from the
+  ledger only after admission, including for later summaries and forks.
+  Virtual model routers see the reference, not provisional instructions.
+  A rejected delivery doesn't acknowledge other mail bundled with it.
+  If the active history includes a rejected plaintext brief from an older
+  version or a discarded worker answer, select a physical model. Pi would
+  otherwise show the unfiltered text to a router before Threads can hide it.
+  Switching to such a router mid-turn stops the run and disables that route
+  in this Pi until reload. The on-disk model configuration doesn't change.
 - Discarded worker results remain in the audit transcript, not the model's
   context, including on reuse, handoff and fork. Compaction defers if it
   would summarize an answer that can still be retired before settlement.
-  This can't retract decisions or prose already written using an answer.
+  After reload, Threads won't warm a frozen request whose assignment
+  revision it can no longer verify. This can't retract decisions or prose
+  already written using an answer.
 - [Reports, updates and worker results](mail.ts) arrive in batches of up to
   four between tools. Pi checks again before settling, so a report arriving during a reply
   can trigger another turn before the finish notification. The model is told

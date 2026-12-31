@@ -143,7 +143,7 @@ class ThreadsTUI(unittest.TestCase):
         session_id = str(uuid4())
         parent = self.open("--session-id", session_id)
         self.wait("coordinator ready", lambda: f"{parent} register-pi" in self.events.read_text()
-                  and "mock" in self.screen(parent))
+                  and settings.get("defaultModel", "mock") in self.screen(parent))
         self.send(parent, prompt)
         if withdraw:
             self.wait("first request", lambda: "ready-to-queue" in self.events.read_text())
@@ -488,6 +488,49 @@ class ThreadsTUI(unittest.TestCase):
         self.assertEqual(self.panes(), {child, parent})
         self.assertIn((child, "error"), self.shows())
         self.assertNotIn((parent, "finished"), self.shows())
+
+    def test_technical_overflow_is_not_a_human_stop(self):
+        (self.root / "technical-overflow").touch()
+        parent, _ = self.start_coordinator("TRUNCATE_ROOT")
+        self.wait("interruption reported", lambda: "Inspect the truncation." in self.screen(parent))
+        with sqlite3.connect(self.agent / "threads.db") as db:
+            self.assertEqual(db.execute("SELECT paused FROM assignments WHERE decision='short'").fetchone(), (0,))
+
+    def test_escape_during_truncation_recovery(self):
+        (self.root / "wait-compact").touch()
+        parent, _ = self.start_coordinator("TRUNCATE_ROOT", compaction={"enabled": True, "keepRecentTokens": 1})
+        child, = self.wait("child", lambda: self.panes() - {parent})
+        self.wait("recovery compaction", lambda: "recovery compaction" in self.events.read_text())
+        self.tmux("send-keys", "-t", child, "Escape")
+        self.wait("interrupted", lambda: f"{child} settled" in self.events.read_text())
+        with sqlite3.connect(self.agent / "threads.db") as db:
+            self.assertEqual(db.execute("SELECT paused FROM assignments WHERE decision='short'").fetchone(), (1,))
+
+    def test_escape_during_retry(self):
+        parent, _ = self.start_coordinator("RETRY_ROOT", retry={"enabled": True, "baseDelayMs": 30000})
+        child, = self.wait("child", lambda: self.panes() - {parent})
+        self.wait("retry backoff", lambda: "Retrying (1/" in self.screen(child))
+        self.tmux("send-keys", "-t", child, "Escape")
+        self.wait("takeover decision", lambda: "takeover." in self.events.read_text()
+                  or "Waiting for human review." in self.events.read_text())
+        self.assertIn("Waiting for human review.", self.events.read_text())
+        self.assertEqual(self.events.read_text().count(" call thread_takeover"), 1)
+
+    def test_escape_during_retry_with_followup(self):
+        (self.root / "queue-retry").touch()
+        parent, _ = self.start_coordinator("RETRY_ROOT", retry={"enabled": True, "baseDelayMs": 30000})
+        child, = self.wait("child", lambda: self.panes() - {parent})
+        self.wait("active request", lambda: "retry attempt" in self.events.read_text())
+        self.tmux("send-keys", "-t", child, "QUEUED_FOLLOWUP", "M-Enter")
+        self.wait("queued follow-up", lambda: "Follow-up: QUEUED_FOLLOWUP" in self.screen(child))
+        (self.root / "release-retry").touch()
+        self.wait("retry backoff", lambda: "Retrying (1/" in self.screen(child))
+        self.tmux("send-keys", "-t", child, "Escape")
+        self.wait("cancelled recovery", lambda: self.events.read_text().count("retry attempt") > 1 or
+                  "Waiting for human review." in self.events.read_text())
+        self.assertEqual(self.events.read_text().count("retry attempt"), 1)
+        self.assertIn("Waiting for human review.", self.events.read_text())
+        self.assertIn("QUEUED_FOLLOWUP", self.screen(child))  # restored to the editor
 
     def test_takeover(self):
         (self.parent / "inspection.txt").write_text("verified\n")
@@ -889,6 +932,90 @@ class ThreadsTUI(unittest.TestCase):
         self.assertEqual([row[1:] for row in rows],
                          [("threads-test/reason", "high"), (None, None), (None, "low"), ("threads-test/second", None)])
 
+    def test_thread_selection_virtual_before_admission(self):
+        parent, _ = self.start_coordinator("VIRTUAL_ROOT")
+        child, = self.wait("virtual child", lambda: self.panes() - {parent})
+        self.wait("virtual route", lambda: "routing placeholder" in self.events.read_text()
+                  or "leaked brief" in self.events.read_text())
+        self.send(parent, "/threads pause .")
+        with sqlite3.connect(self.agent / "threads.db") as db:
+            self.wait("parent paused", lambda: db.execute("SELECT paused FROM assignments WHERE parent IS NULL").fetchone() == (1,))
+            (self.root / "release-route").touch()
+            self.wait("refused first delivery", lambda: f"{child} settled" in self.events.read_text())
+            self.assertEqual(db.execute("SELECT state,admitted FROM assignments WHERE decision='virtual'").fetchone(),
+                             ("interrupted", 0))
+        self.assertNotIn("leaked brief", self.events.read_text())
+        self.assertNotIn(f"{child} request ", self.events.read_text())
+
+        # Older sessions persisted the actual envelope before admission.
+        # Fork a disposable copy; the original audit trail must remain intact.
+        with sqlite3.connect(self.agent / "threads.db") as db:
+            session, = db.execute("SELECT thread FROM assignments WHERE decision='virtual'").fetchone()
+        transcript, = (self.agent / "sessions").rglob(f"*_{session}.jsonl")
+        entries = [json.loads(line) for line in transcript.read_text().splitlines()]
+        mail, = [e for e in entries if e.get("customType") == "thread-mail"]
+        mail["content"] = "SECRET_BRIEF"
+        mail["details"] = {k: mail["details"][k] for k in ("recipient", "ids")}
+        legacy = self.root / "legacy.jsonl"
+        legacy.write_text("".join(json.dumps(entry) + "\n" for entry in entries))
+        fork = self.open("--fork", legacy, "--model", "threads-test/router")
+        self.wait("fork ready", lambda: "Fork has no thread authority" in self.screen(fork))
+        self.send(fork, "Read this old conversation")
+        self.wait("legacy routing refused", lambda: "Select a physical model" in self.screen(fork)
+                  or "leaked brief" in self.events.read_text())
+        self.assertNotIn("leaked brief", self.events.read_text())
+        self.assertNotIn(f"{fork} request ", self.events.read_text())
+
+        # A tool can finish after the user switches from a physical model
+        # to a router. There is no new input event before that next turn.
+        physical = self.open("--fork", legacy, "--model", "threads-test/mock")
+        self.wait("physical fork ready", lambda: "Fork has no thread authority" in self.screen(physical))
+        (self.parent / "switch.txt").write_text("Switch before continuing.")
+        self.send(physical, "SWITCH_MID_TOOL")
+        self.wait("switch during tool", lambda: f"{physical} switched" in self.events.read_text())
+        self.wait("continuation stopped", lambda: f"{physical} settled" in self.events.read_text())
+        self.assertNotIn("leaked brief", self.events.read_text())
+        self.assertEqual(self.events.read_text().count(f"{physical} request "), 1)
+
+    def test_thread_selection_missing_for_admitted_mail(self):
+        parent, session = self.start_coordinator("Choose a label and review it. Edit decisions.txt in both steps.",
+                                                 defaultModel="reason", defaultThinkingLevel="high")
+        child, = self.wait("child", lambda: self.panes() - {parent})
+        self.wait("trust", lambda: "Trust project folder?" in self.screen(child))
+        self.tmux("send-keys", "-t", child, "Enter")
+        self.wait("human blocker", lambda: "Which fixture label?" in self.screen(child))
+        transcript, = (self.agent / "sessions").rglob(f"*_{session}.jsonl")
+        self.send(parent, "/quit")
+        self.wait("parent offline", lambda: self.panes() == {child})
+        self.send(child, "label=test private-reply")
+        self.wait("completed child", lambda: f"{child} settled" in self.events.read_text())
+        settings = self.agent / "settings.json"
+        settings.write_text(json.dumps(json.loads(settings.read_text()) | {"defaultModel": "mock"}))
+        (self.root / "retire-reason").touch()
+        reopened = self.open("--session", transcript)
+        with sqlite3.connect(self.agent / "threads.db") as db:
+            def interrupted():
+                return db.execute("SELECT outcome FROM assignments WHERE parent IS NULL AND state='interrupted'").fetchone()
+            self.wait("refused automatic fallback", lambda: interrupted() or f"{reopened} request " in self.events.read_text())
+            self.assertNotIn(f"{reopened} request ", self.events.read_text())
+            self.assertIn("threads-test/reason high", interrupted()[0])
+
+    def test_thread_selection_missing_on_reopen(self):
+        parent, _ = self.start_coordinator("SELECTION_ROOT", compaction={"enabled": True, "reserveTokens": 4096, "keepRecentTokens": 16})
+        self.wait("first thread closed", lambda: "Reopen the saved thread?" in self.screen(parent)
+                  and self.panes() == {parent})
+        (self.root / "retire-reason").touch()
+        self.send(parent, "yes")
+        child, = self.wait("reopened thread", lambda: self.panes() - {parent})
+        self.wait("refused fallback", lambda: f"{child} settled" in self.events.read_text()
+                  or f"{child} request " in self.events.read_text())
+        self.assertNotIn(f"{child} request ", self.events.read_text())
+        with sqlite3.connect(self.agent / "threads.db") as db:
+            state, admitted, outcome = db.execute(
+                "SELECT state,admitted,outcome FROM assignments WHERE decision='reuse-1'").fetchone()
+        self.assertEqual((state, admitted), ("interrupted", 0))
+        self.assertIn("threads-test/reason", outcome)
+
     def test_managed_worktree(self):
         source = self.parent / "snapshot.txt"
         source.write_text("committed snapshot\n")
@@ -1023,7 +1150,8 @@ class ThreadsTUI(unittest.TestCase):
         if action != "reload":
             self.assertEqual(self.panes(), {child})
             self.assertEqual(self.decisions.read_text(), f"Selected:{label}\nEND\n")
-            parent = self.open("--session", transcript)  # No prompt to remind it to continue.
+            overrides = ["--model", "threads-test/reason", "--thinking", "high"] if action == "quit" else []
+            parent = self.open("--session", transcript, *overrides)  # No prompt to remind it to continue.
         final = "Review accepted after refresh." if action == "reload" else "Review accepted."
         self.wait("adaptive follow-on result", lambda: final in self.screen(parent) and (parent, "finished") in self.shows())
         self.wait("untouched reviewer auto-close", lambda: self.panes() == {child, parent})
@@ -1045,6 +1173,9 @@ class ThreadsTUI(unittest.TestCase):
         self.assertNotIn("private-reply", history)
         entries = [json.loads(line) for line in history.splitlines()]
         self.assertEqual(entries[0]["id"], session_id)
+        if action == "quit":
+            self.assertEqual([e["message"]["model"] for e in entries if e.get("message", {}).get("role") == "assistant"][-1],
+                             "reason")
         creates = [e["message"]["details"] for e in entries if e.get("message", {}).get("toolName") == "thread_create"]
         self.assertEqual(len(creates), 2)
         self.assertNotEqual(creates[0]["thread"], creates[1]["thread"])

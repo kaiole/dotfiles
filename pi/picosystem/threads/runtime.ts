@@ -1,21 +1,10 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, realpathSync, statSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { existsSync } from "node:fs";
+import { verifyCheckout, type Location } from "./checkout.ts";
 import { bind, check, ledgerBusy, paneOf, verifyFile, type Assignment, type Runtime, type Store, type Thread, type Worker } from "./store.ts";
 import { alive, processIdentity, type Pane } from "./tmux.ts";
-import { canDispatch, held, interrupt, loseWorker, post, room, yieldReservations, type Location } from "./work.ts";
+import { canDispatch, held, interrupt, loseWorker, post, room, yieldReservations } from "./work.ts";
 import { verifyWorktree } from "./worktree.ts";
-
-export function location(path: string): Location {
-  const cwd = realpathSync(path);
-  check(statSync(cwd).isDirectory(), "Expected a directory");
-  let dir = cwd;
-  while (!existsSync(join(dir, ".git"))) {
-    if (dir === dirname(dir)) return { cwd, checkout: cwd };
-    dir = dirname(dir);
-  }
-  return { cwd, checkout: dir };
-}
 
 export interface Session extends Location { id: string; name: string; file: string }
 export interface Owner { token: string; pid: number; birth: string; pane?: Pane }
@@ -38,6 +27,7 @@ export function claim(db: Store, session: Session, owner: Owner, launched: boole
   }
   if (thread) {
     verifyWorktree(db, id, true);
+    verifyCheckout(thread, session);
     check(thread.cwd === cwd && (!thread.file || thread.file === file), "Session path/cwd mismatch");
     if (thread.saved) verifyFile(thread);
   }
@@ -101,6 +91,7 @@ export function reconcile(db: Store, only?: string, now = Date.now()) {
 export function reserve(db: Store, thread: Thread, auto: boolean): Launch {
   check(!db.runtime(thread.id), "Thread already open or starting");
   verifyWorktree(db, thread.id);
+  verifyCheckout(thread);
   if (thread.file) {
     bind(db, thread.id);
     verifyFile(db.thread(thread.id)!);
@@ -125,13 +116,13 @@ export function dispatch(db: Store, parent: Assignment, limit: number): Launch |
     const runtime = db.runtime(job.thread);
     const thread = db.thread(job.thread)!;
     let spec: Launch | undefined;
-    if (!runtime) {
-      try { spec = reserve(db, thread, true); }
-      catch (error) {
-        if (ledgerBusy(error)) throw error;
-        interrupt(db, job, String(error));
-        continue;
-      }
+    try {
+      if (runtime) verifyCheckout(thread);
+      else spec = reserve(db, thread, true);
+    } catch (error) {
+      if (ledgerBusy(error)) throw error;
+      interrupt(db, job, String(error));
+      continue;
     }
     db.run("UPDATE assignments SET slot=1,attempt=attempt+1 WHERE id=?", job.id);
     post(db, parent, job.id, "brief", `New assignment ${job.id} (${thread.name}) in ${thread.cwd}.\n${job.brief}\n` +

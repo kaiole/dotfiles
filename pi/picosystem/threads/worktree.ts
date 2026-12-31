@@ -130,7 +130,8 @@ function gate(db: Store, parent: Assignment, job: Assignment, owner: string) {
     "Preparation stopped or assignment changed");
 }
 
-export async function createWorktree(m: Member, request: Request, directive?: Directive, signal?: AbortSignal) {
+export async function createWorktree(m: Member, request: Request, directive?: Directive, signal?: AbortSignal,
+  validateSelection?: () => void) {
   check(!request.reuse && !request.planned && !request.parallel,
     "Worktree isolation requires a fresh, ready assignment without parallel; prepare a cwd yourself or delegate later");
   const path = resolve(m.ctx.cwd, request.cwd);
@@ -142,6 +143,7 @@ export async function createWorktree(m: Member, request: Request, directive?: Di
     const job = await m.decide((db, parent) => prior(db, parent, request, intent));
     if (job) return job;
   }
+  validateSelection?.();
   const plan = await preflight(path, m.agentDir, signal);
   const { destination, source, commonDir, base } = plan;
   const { job, inserted } = await m.decide((db, parent) => {
