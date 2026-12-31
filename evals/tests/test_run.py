@@ -64,6 +64,38 @@ class Runner(unittest.TestCase):
         pi.version.assert_not_called()
         claude.version.assert_not_called()
 
+    def test_weekly_only_rejected_for_claude_and_custom_readers(self):
+        reader = self.root.parent / "reader"
+        reader.touch()
+        self.read.return_value = {"weekly": sample(10)["weekly"]}
+        for agent, options in (("claude", ()), ("pi", ("--quota-command", str(reader)))):
+            self.root = self.root.parent / agent
+            with self.assertRaises(SystemExit) as stop:
+                self.cli("global-instructions", "--pilot", "--live", "--agent", agent, *options)
+            self.assertEqual(stop.exception.code, 3)
+            self.assertNotIn("lib/codex.mjs", json.loads((self.root / "run.json").read_text())["inputs"])
+        self.assertFalse(self.sessions)
+
+    def test_builtin_codex_pins_windows_until_resume(self):
+        opts = ("global-instructions", "--agent", "pi", "--pilot", "--live")
+        week = {"weekly": sample(10)["weekly"]}
+        self.read.side_effect = [week, sample(10), sample(10), sample(11)]
+        with patch("lib.sandbox.sandbox", return_value=Mock(stdout="", stderr="", returncode=0)):
+            with self.assertRaises(SystemExit) as stop:
+                self.cli(*opts)
+            self.assertEqual(stop.exception.code, 3)
+            self.assertEqual(len(self.sessions), 1)
+            first = self.root / self.sessions[0].key
+            self.assertTrue((first / "meta.json").exists())
+            self.assertEqual(json.loads((first / "quota.json").read_text()),
+                             {"before": week, "after": None, "delta": {}})
+            self.cli(*opts)
+        self.assertEqual(len(self.sessions), 2)
+        self.assertIn("Quota preflight: 1 remaining sessions", self.log.getvalue())
+        inputs = json.loads((self.root / "run.json").read_text())["inputs"]
+        self.assertIn("lib/codex.mjs", inputs)
+        self.assertNotIn("../pi/picosystem/footer/usage.ts", inputs)
+
     def test_global_retry_and_resume(self):
         opts = ("global-instructions", "--agent", "pi", "--pilot", "--live")
         self.read.side_effect = [sample(70), sample(78), sample(78)]
