@@ -809,6 +809,8 @@ class ThreadsTUI(unittest.TestCase):
         for answer in ("Worker answer:", "Second answer."):
             self.assertIn(answer, transcript.read_text())
         fork = self.open("--fork", transcript)
+        # The startup warning can scroll above a replayed two-worker transcript.
+        self.tmux("resize-window", "-t", fork, "-y", "100")
         self.wait("fork ready", lambda: "Fork has no thread authority" in self.screen(fork))
         self.send(fork, "MASKED_FORK")
         self.wait("fork filtered", lambda: f"{fork} reply Fork masked." in self.events.read_text())

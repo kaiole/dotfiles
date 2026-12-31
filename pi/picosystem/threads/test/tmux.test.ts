@@ -49,10 +49,14 @@ function server(t: TestContext) {
     const command = `exec tmux -N -S '${socket}' attach-session -t parent`;
     const args = process.platform === "darwin" ? ["-q", "/dev/null", "/bin/sh", "-c", command] :
       ["-qfc", command, "/dev/null"];
-    const client = spawn("script", args, {
-      cwd: root, env: { ...env, SSH_CONNECTION: "visitor" }, stdio: ["pipe", "ignore", "ignore"],
-    });
-    t.after(() => { client.kill(); });
+    // Node implements stdin "pipe" with a socketpair. macOS script(1)
+    // rejects that socket on tcgetattr; a shell pipeline supplies a real pipe.
+    const darwin = process.platform === "darwin";
+    const client = spawn(darwin ? "/bin/sh" : "script",
+      darwin ? ["-c", 'cat | script "$@"', "attach", ...args] : args, {
+        cwd: root, env: { ...env, SSH_CONNECTION: "visitor" }, stdio: ["pipe", "ignore", "ignore"],
+      });
+    t.after(() => { client.stdin?.end(); if (!darwin) client.kill(); });
     await until(() => clientPane() === parent.pane);
   }
   return { root, tmux, parent, active, start, attach, clientPane };
