@@ -20,7 +20,7 @@ export default function observer(pi: ExtensionAPI) {
     if (event.messageType !== "user") return;
     if (event.prompt === "PREPARE") return pause(ctx);
     busy = event.prompt === "BUSY_JOB";
-    settling = event.prompt === "SETTLING";
+    settling = ["SETTLING", "ERROR", "TRUNCATED"].includes(event.prompt);
   });
   pi.on("turn_start", (_event, ctx) => {
     if (!busy) return;

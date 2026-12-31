@@ -176,8 +176,13 @@ export default function (pi: ExtensionAPI) {
         output.content[0] = { type: "text", text: answer };
         stream.push({ type: "text_delta", contentIndex: 0, delta: answer, partial: output });
         stream.push({ type: "text_end", contentIndex: 0, content: answer, partial: output });
-        output.stopReason = "stop";
-        stream.push({ type: "done", reason: "stop", message: output });
+        output.stopReason = last === "TRUNCATED" ? "length" : "stop";
+        // Below the model's limit Pi compacts and retries a length stop.
+        if (output.stopReason === "length") {
+          output.usage.output = model.maxTokens;
+          output.usage.totalTokens = output.usage.input + output.usage.output;
+        }
+        stream.push({ type: "done", reason: output.stopReason, message: output });
       };
       void respond().catch((error) => {
         output.stopReason = options?.signal?.aborted ? "aborted" : "error";

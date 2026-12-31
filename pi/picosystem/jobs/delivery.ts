@@ -1,4 +1,4 @@
-import type { BoundaryState, ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { AgentBeforeSettleEvent, ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
 type Message = Parameters<ExtensionAPI["sendMessage"]>[0];
 
@@ -9,6 +9,7 @@ export function backgroundDelivery(pi: ExtensionAPI) {
   let closed = false;
   let replacing = false;
   let unsubscribe: (() => void) | undefined;
+  let awaitingReply: unknown;
   const pending: Message[] = [];
   // A sent message can still be waiting for its tool batch to finish.
   // Non-triggering messages are persisted without extension message_start.
@@ -71,16 +72,27 @@ export function backgroundDelivery(pi: ExtensionAPI) {
     settling = false;
     flush();
   });
+  pi.on("turn_start", (_event, ctx) => {
+    // A natural next turn already sees any results flushed after tools.
+    if (!unsubscribe) return;
+    outstanding(ctx);
+    if (!sent.has(awaitingReply)) unsubscribe();
+  });
   // A new handler cannot join an already dispatched before-settle boundary.
   // Hold late results until the next attempt or the final idle notification.
   pi.on("agent_end", () => {
     running = false;
     settling = true;
   });
-  pi.on("agent_settled", ({ aborted }) => {
+  pi.on("agent_settled", ({ aborted }, ctx) => {
     running = settling = false;
     unsubscribe?.();
-    flush(aborted);
+    if (!pending.length) return;
+    // agent_end can still contain the provider's original stop reason.
+    // Use the persisted reply, including changes made by message_end.
+    const last = ctx.sessionManager.getBranch().findLast(e => e.type === "message" && e.message.role === "assistant");
+    const reason = last?.type === "message" && last.message.role === "assistant" && last.message.stopReason;
+    flush(aborted || (reason !== "stop" && reason !== "toolUse"));
   });
 
   function deliver(ctx: ExtensionContext, message: Message, cancelled: boolean) {
@@ -99,21 +111,24 @@ export function backgroundDelivery(pi: ExtensionAPI) {
     // batch, even on abort. Request continuation separately, not on Esc.
     sent.add(message.details);
     pi.sendMessage(message, { deliverAs: "steer", triggerTurn: reply && !running });
-    if (!running || !reply || unsubscribe) return;
+    if (!running || !reply) return;
+    awaitingReply = message.details;
+    if (unsubscribe) return;
 
-    // Only build boundary previews when there's a result to deliver. A result
-    // arriving after the last turn_end can still catch agent_before_settle.
-    function resume({ outcome, context }: BoundaryState, ctx: ExtensionContext) {
+    // Unlike turn_end, Pi suppresses a before-settle continuation even if
+    // Esc arrives while a later boundary handler is still running.
+    function resume({ outcome, context }: AgentBeforeSettleEvent, ctx: ExtensionContext) {
       if (unsubscribe !== dispose) return; // a previous boundary snapshot
       dispose();
-      if (!closed && !replacing && !ctx.signal?.aborted && outcome === "completed" && context.canContinue) {
+      const last = context.contextMessages.findLast(m => m.role === "assistant");
+      if (!closed && !replacing && !ctx.signal?.aborted && outcome === "completed" && context.canContinue &&
+          (last?.stopReason === "stop" || last?.stopReason === "toolUse")) {
         return { continue: true };
       }
     }
-    const offTurn = pi.on("turn_end", resume);
     const offSettle = pi.on("agent_before_settle", resume);
     function dispose() {
-      offTurn();
+      awaitingReply = undefined;
       offSettle();
       unsubscribe = undefined;
     }

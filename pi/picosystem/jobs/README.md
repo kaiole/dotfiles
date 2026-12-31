@@ -23,7 +23,8 @@ reserved). `timeout` is in seconds; omit it for no deadline.
 Esc interrupts the agent turn, **not** its jobs. Success, failure and
 timeout deliver a result between tool batches or start a turn if idle.
 If you interrupt a turn after a result arrives, Pi keeps the result in
-the transcript without restarting the interrupted turn. Explicit job
+the transcript without restarting the interrupted turn. A result arriving as a
+failed or truncated response settles is also saved without restarting. Explicit job
 cancellation also records a result without requesting another turn.
 Stopping a local watcher does not cancel the remote work it watches.
 

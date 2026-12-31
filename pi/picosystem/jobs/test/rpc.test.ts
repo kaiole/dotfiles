@@ -101,6 +101,24 @@ test("a job finishing during a slow settlement starts one new turn", installed, 
   assert.equal(readFileSync(trace, "utf8"), "start\nstart\nstart\n");
 });
 
+for (const reason of ["ERROR", "TRUNCATED"]) {
+  test(`a job finishing during settlement after ${reason} persists without restarting`, installed, async t => {
+    const { client, trace, release, drained, paused, resume } = await session(t);
+    const prompt = client.promptAndWait(reason);
+    await paused;
+    const before = readFileSync(trace, "utf8");
+    release();
+    await drained;
+    resume();
+    await prompt;
+    const results = (await client.getMessages()).filter((m: any) => m.customType === "job-result");
+    assert.equal(results.length, 1);
+    assert.equal(readFileSync(trace, "utf8"), before);
+    await client.promptAndWait("next");
+    assert.equal((await client.getLastAssistantText()).match(/job output/g)?.length, 1);
+  });
+}
+
 test("manual compaction hands off a completion to one new turn", installed, async t => {
   const { client, trace, release, drained, paused, resume } = await session(t);
   const compact = client.compact();
