@@ -263,6 +263,18 @@ function respond(messages: Message[]): ToolCall | string {
 		assert(results.every(r => !r.isError));
 		return users.split("Dispatched.").length === 3 ? "Both reports reviewed." : "Waiting for dispatch.";
 	}
+	if (users.includes("SIDE_TOOLS")) {
+		if (!result) return call("thread_create", { key: "drop", name: "drop", cwd: ".", planned: true, brief: "Never start" });
+		assert(!result.isError, text(result));
+		assert.match(users, /human-reviewed context.*Side answered\./s);
+		if (result.toolName === "thread_create") {
+			const id = text(result).match(/"id":"([\w-]+)"/)?.[1];
+			assert(id);
+			return call("thread_cancel", { id });
+		}
+		assert.equal(result.toolName, "thread_cancel");
+		return "Received context after tools.";
+	}
 	if (users.includes("SIDE_BUSY")) return "Finished independently.";
 	if (users.includes("SIDE_FIRST")) return "Stable background.";
 	if (users.includes("ORDINARY_PI")) {
@@ -470,7 +482,7 @@ export default function (pi: ExtensionAPI) {
 				await options?.onResponse?.({ status: 200, headers: {} }, model);
 				stream.push({ type: "start", partial: output });
 				const messages = (payload ?? context).messages;
-				if (messages.some(m => m.role === "user" && ["ONE_EDIT_PARENT", "SIDE_BUSY"].includes(text(m))) &&
+				if (messages.some(m => m.role === "user" && ["ONE_EDIT_PARENT", "SIDE_BUSY", "SIDE_TOOLS"].includes(text(m))) &&
 					!messages.some(m => m.role === "toolResult")) {
 					trace("ready-to-queue");
 					while (!existsSync(join(root, "withdrawn"))) {

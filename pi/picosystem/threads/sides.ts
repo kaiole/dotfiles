@@ -32,6 +32,7 @@ export function validateSide(side: Side) {
   check(header.type === "session" && header.id === side.id && header.cwd === side.parent.cwd &&
     header.timestamp === side.created && branch.some(e => e.type === "custom_message" && e.customType === marker &&
       (e.details as { id?: string })?.id === side.id), "Missing or mismatched side transcript");
+  return branch;
 }
 
 export function seed(side: Side, version: number, snapshot: string) {
@@ -51,6 +52,12 @@ interface Row {
   pid: number | null; birth: string | null; pane: string | null;
 }
 
+export function sideIndex(file: string, readOnly = false) {
+  privatePath(dirname(file), true);
+  privatePath(file);
+  return new DatabaseSync(file, { readOnly, timeout: 0 });
+}
+
 // Hold the transaction across tmux creation. A child cannot claim its
 // single-use ticket until the launching window has verified its exact pane.
 export function withSides<T>(agent: string, fn: (db: DatabaseSync, dir: string) => T) {
@@ -59,14 +66,19 @@ export function withSides<T>(agent: string, fn: (db: DatabaseSync, dir: string) 
   privatePath(dir, true);
   const path = join(dir, "index.db");
   closeSync(openSync(path, constants.O_RDWR | constants.O_CREAT | constants.O_NOFOLLOW, 0o600));
-  privatePath(path);
-  const db = new DatabaseSync(path);
+  const db = sideIndex(path);
   try {
     db.exec(`PRAGMA busy_timeout=3000; BEGIN IMMEDIATE;
       CREATE TABLE IF NOT EXISTS sides (
         id TEXT PRIMARY KEY, data TEXT NOT NULL, token TEXT UNIQUE, started INTEGER NOT NULL,
         question TEXT, pid INTEGER, birth TEXT, pane TEXT
-      ) STRICT`);
+      ) STRICT;
+      CREATE INDEX IF NOT EXISTS side_target ON sides(json_extract(data,'$.parent.id'));
+      CREATE TABLE IF NOT EXISTS saves (
+        id TEXT PRIMARY KEY, side TEXT NOT NULL, target TEXT NOT NULL, cursor TEXT NOT NULL,
+        digest TEXT NOT NULL, body TEXT NOT NULL, receipt TEXT, hold TEXT, UNIQUE(side,cursor)
+      ) STRICT;
+      CREATE INDEX IF NOT EXISTS incoming ON saves(target) WHERE receipt IS NULL`);
     const result = fn(db, dir);
     db.exec("COMMIT");
     return result;

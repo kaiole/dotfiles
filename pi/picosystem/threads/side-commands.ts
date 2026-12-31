@@ -2,13 +2,18 @@ import { randomUUID } from "node:crypto";
 import { realpathSync, unlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { CURRENT_SESSION_VERSION, getPackageDir, type ExtensionAPI, type ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
+import { CURRENT_SESSION_VERSION, getPackageDir, type ExtensionAPI, type ExtensionCommandContext, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { canonical, Exchanges, origin, type Origin } from "./side-context.ts";
+import type { Member } from "./member.ts";
+import { receiver } from "./side-delivery.ts";
+import { saveStatus } from "./side-save.ts";
 import { addSide, listSides, openSide, seed, withSides, type Side } from "./sides.ts";
 import { check } from "./store.ts";
 import { focus, here, launchSide } from "./tmux.ts";
 
-export function registerSides(pi: ExtensionAPI, agent: string, assignment: () => Origin["assignment"]) {
+export function registerSides(pi: ExtensionAPI, agent: string, assignment: () => Origin["assignment"],
+  acquire: (ctx: ExtensionContext) => Member) {
+  const listen = receiver(pi, agent, acquire);
   const exchanges = new Exchanges();
   pi.on("session_start", (_, ctx) => exchanges.restore(ctx.sessionManager));
   pi.on("session_tree", (_, ctx) => exchanges.restore(ctx.sessionManager));
@@ -33,7 +38,7 @@ export function registerSides(pi: ExtensionAPI, agent: string, assignment: () =>
           const matches = listSides(db).filter(s => s.id.startsWith(reopen));
           if (!reopen) {
             ctx.ui.notify(["Reopen with /sides ID", ...matches.map(s =>
-              `${s.id.slice(0, 12)}  ${s.created}  ${s.parent.cwd}  parent ${s.parent.id.slice(0, 8)}`)].join("\n"), "info");
+              `${s.id.slice(0, 12)}  ${s.created}  ${s.parent.cwd}  parent ${s.parent.id.slice(0, 8)} · ${saveStatus(db, s)}`)].join("\n"), "info");
             return;
           }
           check(matches.length === 1, "Expected one matching side ID from /sides");
@@ -56,6 +61,7 @@ export function registerSides(pi: ExtensionAPI, agent: string, assignment: () =>
       });
       unpublished = undefined;
       if (result) {
+        if (result.side.parent.id === ctx.sessionManager.getSessionId()) listen(ctx);
         ctx.ui.notify(`Side ${result.side.id.slice(0, 12)} · reopen with /sides ID`, "info");
         focus(result.pane);
       }

@@ -7,7 +7,7 @@ import { check } from "./store.ts";
 type Session = ExtensionContext["sessionManager"];
 export interface Origin {
   id: string; file: string; cwd: string; timestamp: string;
-  anchor: string | null; digest: string;
+  anchor: string | null; digest: string; frontier?: string | null;
   assignment?: { id: string; revision: number };
 }
 
@@ -15,7 +15,7 @@ export function canonical(file: string) {
   return existsSync(file) ? realpathSync(file) : join(realpathSync(dirname(file)), basename(file));
 }
 
-function digest(branch: SessionEntry[]) {
+export function digest(branch: SessionEntry[]) {
   const hash = createHash("sha256");
   for (const e of branch) hash.update(JSON.stringify(e) + "\n");
   return hash.digest("hex");
@@ -26,7 +26,7 @@ export function origin(sm: Session, assignment?: Origin["assignment"]): Origin {
   const header = sm.getHeader();
   check(header && file, "Side chats require a saved session. Run /immortalize first.");
   return { id: header.id, file: canonical(file), cwd: realpathSync(header.cwd), timestamp: header.timestamp,
-    anchor: sm.getLeafId(), digest: digest(sm.getBranch()), assignment };
+    anchor: sm.getLeafId(), frontier: sm.getEntries().at(-1)?.id ?? null, digest: digest(sm.getBranch()), assignment };
 }
 
 export function verifyOrigin(parent: Origin, file: string, header: SessionHeader, branch: SessionEntry[]) {

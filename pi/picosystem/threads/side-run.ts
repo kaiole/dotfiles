@@ -4,7 +4,8 @@ import { createRequire } from "node:module";
 import { pathToFileURL } from "node:url";
 import type { CustomEditor, ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { progress } from "./side-context.ts";
-import { claimSide, validateSide } from "./sides.ts";
+import { registerSave, saveStatus } from "./side-save.ts";
+import { claimSide, validateSide, withSides } from "./sides.ts";
 import { check } from "./store.ts";
 import { here } from "./tmux.ts";
 
@@ -24,6 +25,7 @@ async function run() {
   const blocked = "Read-only side chat. Use /parent for progress, /compact or /quit.";
   let ready = false;
   function guard(pi: ExtensionAPI) {
+    registerSave(pi, sdk, agentDir!, side);
     pi.on("session_start", (_, ctx) => {
       check(ctx.sessionManager.getSessionId() === side.id, "Unexpected session");
       // Native slash commands precede extension input (including /import,
@@ -35,13 +37,13 @@ async function run() {
       const deny = () => ctx.ui.notify(blocked, "warning");
       editor.onSubmit = text => {
         const input = text.trim();
-        if (input.startsWith("!") || (input.startsWith("/") && !/^\/(parent|compact|quit|session|copy|thinking)( |$)/.test(input))) return deny();
+        if (input.startsWith("!") || (input.startsWith("/") && !/^\/(parent|save|compact|quit|session|copy|thinking)( |$)/.test(input))) return deny();
         return submit(text);
       };
       for (const action of ["app.session.new", "app.session.tree", "app.session.fork", "app.session.resume",
         "app.editor.external", "app.model.select", "app.model.cycleForward", "app.model.cycleBackward"] as const) editor.onAction(action, deny);
-      ctx.ui.setStatus("side", `Side ${side.id.slice(0, 12)} · read-only · /parent`);
-      ctx.ui.notify(`Read-only side chat · ${side.provider}/${side.modelId} · /parent for saved progress`, "info");
+      ctx.ui.setStatus("side", `Side ${side.id.slice(0, 12)} · read-only · /parent · /save`);
+      ctx.ui.notify(`Read-only side chat · ${side.provider}/${side.modelId} · /parent for progress · /save [focus] to review a note`, "info");
       ready = true;
     });
     const cancel = () => ({ cancel: true });
@@ -54,8 +56,12 @@ async function run() {
     });
     pi.registerCommand("parent", { description: "Inspect the original saved branch",
       handler: async (_, ctx) => {
-        try { ctx.ui.notify(status(), "info"); }
-        catch (error) { ctx.ui.notify(`Parent unavailable: ${error}`, "warning"); }
+        let saves, parent;
+        try { saves = "Saves: " + withSides(agentDir!, db => saveStatus(db, side, true)); }
+        catch (error) { saves = `Save status unavailable: ${error}`; }
+        try { parent = status(); }
+        catch (error) { parent = `Parent unavailable: ${error}`; }
+        ctx.ui.notify(`${parent}\n${saves}`, "info");
       } });
     pi.registerTool({ name: "parent_status", label: "Parent progress", parameters: Type.Object({}),
       description: "When asked, inspect the parent conversation's saved progress (not live instructions).",

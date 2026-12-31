@@ -1,10 +1,14 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import type { ExtensionCommandContext, SessionEntry, SessionProjection } from "@earendil-works/pi-coding-agent";
 import { conversation, Exchanges, origin, progress, readTranscript, verifyOrigin } from "../side-context.ts";
+import { inspect, scopeMatches } from "../side-delivery.ts";
+import { enqueue, message, prepare, saveStatus, type Note } from "../side-save.ts";
+import { fixture as tree } from "./fixture.ts";
+import { root } from "../work.ts";
 import { addSide, claimSide, listSides, openSide, seed, validateSide, withSides, type Side } from "../sides.ts";
 
 function fixture(t: TestContext) {
@@ -20,8 +24,8 @@ function fixture(t: TestContext) {
   }
   const projection = () => ({ entries: branch.map(sourceEntry => ({ sourceEntry,
     messages: sourceEntry.type === "message" ? [sourceEntry.message] : [] })) }) as SessionProjection;
-  const ctx = { sessionManager: {
-    getBranch: () => branch, getHeader: () => header, getSessionFile: () => file,
+  const ctx = { cwd: process.cwd(), sessionManager: {
+    getEntries: () => branch, getBranch: () => branch, getHeader: () => header, getSessionFile: () => file,
     getLeafId: () => branch.at(-1)?.id ?? null, getLeafEntry: () => branch.at(-1),
     getEntry: (id: string) => branch.find(e => e.id === id), buildSessionProjection: projection,
   }, getSystemPromptOptions: () => ({}), isIdle: () => true } as unknown as ExtensionCommandContext;
@@ -93,6 +97,123 @@ test("saved progress checks the original branch prefix, file identity, and compl
   branch[1].parentId = "invalid";
   save();
   assert.throws(() => readTranscript(file), /lineage/);
+});
+
+test("only confirmed durable rows advance the cursor; reject changed drafts, duplicate and stale writers", t => {
+  const { agent, sm, branch, user, assistant, append } = fixture(t);
+  const pane = { pane: "%1", server: "test", window: "@1", session: "$1" };
+  let ticket = "";
+  const side = withSides(agent, (db, dir) => {
+    const s: Side = { id: "side", created: "now", provider: "mock", modelId: "test", thinking: "high",
+      parent: origin(sm), file: join(dir, "side.jsonl") };
+    seed(s, 3, "SECRET");
+    addSide(db, s);
+    openSide(db, s, "", token => { ticket = token; return pane; });
+    return s;
+  });
+  claimSide(agent, ticket, pane);
+  branch.push(...validateSide(side));
+  let written = branch.length;
+  function flush() {
+    for (const e of branch.slice(written)) appendFileSync(side.file, JSON.stringify(e) + "\n");
+    written = branch.length;
+  }
+  const review = () => withSides(agent, db => prepare(db, side, branch));
+  assert.throws(review, /No new/);
+  user("question");
+  append({ role: "toolResult", content: "SECRET" });
+  assistant("answer");
+  flush();
+  const cancelled = review();
+  assert.deepEqual(cancelled.turns, [{ role: "user", text: "question" }, { role: "assistant", text: "answer" }]);
+  assert.deepEqual(review(), cancelled);
+  user("changed");
+  flush();
+  assert.throws(() => withSides(agent, db => enqueue(db, side, branch, cancelled, "old", "stale")), /during review/);
+  const draft = review();
+  assert.throws(() => withSides(agent, db => {
+    enqueue(db, side, branch, draft, "id", "note");
+    throw new Error("rollback");
+  }), /rollback/);
+  assert.deepEqual(review(), draft);
+  withSides(agent, db => enqueue(db, side, branch, draft, "id", "note"));
+  assert.throws(() => withSides(agent, db => enqueue(db, side, branch, draft, "dup", "note")), /No new/);
+  assistant("new");
+  flush();
+  assert.deepEqual(review().turns, [{ role: "assistant", text: "new" }]);
+  withSides(agent, db => {
+    assert.match(saveStatus(db, side, true), /1 pending.*note/s);
+    db.exec("UPDATE saves SET hold='branch changed'");
+    assert.match(saveStatus(db, side), /held: branch changed/);
+    db.exec("UPDATE saves SET receipt='abc'; UPDATE sides SET pid=NULL");
+    assert.match(saveStatus(db, side), /delivered/);
+  });
+  assert.throws(review, /ownership/);
+});
+
+test("receipt recovery verifies persisted note and active branch; never replay to siblings or stale writers", t => {
+  const { ctx, sm, user, save, branch } = fixture(t);
+  user("original");
+  const parent = origin(sm);
+  const note: Note = { id: "uuid", side: "s", body: "reviewed", target: parent.id,
+    cursor: "cursor", digest: "hash", receipt: null, hold: null };
+  user("after capture");
+  save();
+  assert.equal(inspect(ctx, parent, note), undefined);
+  branch.push({ type: "custom_message", ...message(note), id: "receipt", parentId: "2", timestamp: "now" });
+  assert.throws(() => inspect(ctx, parent, note), /Transcript changed/);
+  save();
+  assert.equal(inspect(ctx, parent, note), "receipt");
+  assert.throws(() => inspect(ctx, parent, { ...note, body: "substituted" }), /Receipt/);
+  const sibling = user("alternate");
+  branch.at(-1)!.parentId = "1";
+  save();
+  sm.getBranch = () => branch.filter(e => e.id === "1" || e.id === sibling);
+  assert.throws(() => inspect(ctx, parent, note), /Receipt on another branch/);
+  assert.throws(() => inspect(ctx, parent, { ...note, id: "second" }, "receipt"), /previous save/);
+  assert.throws(() => inspect(ctx, parent, { ...note, id: "second" }), /original continuation/);
+  sm.getBranch = () => [];
+  assert.throws(() => inspect(ctx, parent, note), /branch changed/);
+});
+
+test("a side opened at a restored ancestor follows the new continuation, not old descendants", t => {
+  const { ctx, sm, branch, user, save } = fixture(t);
+  user("A");
+  user("B");
+  save();
+  sm.getBranch = () => branch.slice(0, 1);
+  sm.getLeafId = () => "1";
+  const parent = origin(sm);
+  const note: Note = { id: "uuid", side: "s", body: "reviewed", target: parent.id,
+    cursor: "cursor", digest: "hash", receipt: null, hold: null };
+  assert.equal(inspect(ctx, parent, note), undefined);
+  sm.getBranch = () => branch;
+  assert.throws(() => inspect(ctx, parent, note), /original continuation/);
+  user("C");
+  branch[2].parentId = "1";
+  save();
+  sm.getBranch = () => [branch[0], branch[2]];
+  assert.equal(inspect(ctx, parent, note), undefined);
+  sm.getBranch = () => branch.slice(0, 2);
+  assert.throws(() => inspect(ctx, parent, note), /original continuation/);
+});
+
+test("standalone can become coordinator; reject reuse, new scope and unbound child", t => {
+  const { db, parent, run, done } = tree(t);
+  const source = { id: parent.thread, file: "", cwd: "", timestamp: "", anchor: null, digest: "" };
+  assert.ok(scopeMatches(db, source));
+  const child = run();
+  const target = { ...source, id: child.thread };
+  assert.ok(!scopeMatches(db, target));
+  const bound = { ...target, assignment: { id: child.id, revision: child.revision } };
+  assert.ok(scopeMatches(db, bound));
+  done(child);
+  assert.ok(scopeMatches(db, bound));
+  root(db, child.thread, "new task", "interactive", 1);
+  assert.ok(!scopeMatches(db, bound));
+  db.run("UPDATE assignments SET revision=revision+1 WHERE id=?", parent.id);
+  assert.ok(!scopeMatches(db, source));
+  assert.ok(!scopeMatches(db, { ...source, assignment: parent }));
 });
 
 test("private preseed, single pane claim, no startup replay or second writer", t => {

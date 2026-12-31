@@ -9,6 +9,7 @@ import { canPruneWorkers, check, retryBusy, Store } from "./store.ts";
 import { registerTools } from "./tools.ts";
 import { registerCommand } from "./ui.ts";
 import { registerSides } from "./side-commands.ts";
+import { latest } from "./side-delivery.ts";
 import { sideHistory } from "./sides.ts";
 
 // Print mode has no shutdown hook or pre-command veto. Only terminate
@@ -212,6 +213,6 @@ export default function threads(pi: ExtensionAPI) {
   registerCommand(pi, acquire);
   registerSides(pi, dir, () => {
     check(!disabled, "No session ownership");
-    return current?.current();
-  });
+    return current && latest(current.db, current.id);
+  }, member);
 }

@@ -82,6 +82,49 @@ Use your normal tmux keys to switch windows. Close either with `/quit`.
   shell escapes, writing tools, native session changes or reload. Use
   `/sides`, **not** `pi --session`, to reopen.
 
+### Send a reviewed note back
+
+In an idle side, run **`/save`** or **`/save Focus on the cache decision and why`**.
+This makes one [summary request](side-save.ts) to the side model, without
+tools, using the new user and assistant text since the last confirmed save.
+It reads across side compactions but excludes the parent snapshot, images,
+tool calls and results, and thinking. Very long discussions can exceed the
+model's input limit; a failed or incomplete summary doesn't advance the
+cursor. Save periodically. Review for errors and sensitive information.
+
+Edit the draft in Pi, then check the exact note, destination and branch.
+Choose **Queue this note** to confirm. Escape at either step cancels.
+Nothing goes back without confirmation. The side stays open. The next
+save starts after that discussion **even if the note is still pending**.
+Notes are labeled context, not user prompts, tasks, scope changes or grants.
+No merge, model wake, delivery turn or thread report.
+
+- **`/parent`** in the side shows outstanding notes and delivery status.
+  **`/sides`** in ordinary Pi shows counts and holds. Check again after
+  delivery: **delivered** means a receipt in the original transcript, not
+  that the model has read it or that it survives later compaction or forks.
+- [Delivery](side-delivery.ts) uses the original interactive Pi, after
+  tools or when idle. A staged report, handoff, pause, queued input or
+  dialog can defer it. Drafts stay untouched. A confirmed note can register
+  a single Threads writer but creates no assignment or pin. The original
+  window can close, including by automatic thread cleanup.
+- Offline? Reopen the original file in its original directory with the
+  same agent directory and extension. No daemon writes session files.
+  Return to the original continuation in `/tree` if needed. A changed
+  file, different assignment, revision change or conflicting branch can
+  hold delivery indefinitely. A matching completed assignment is fine,
+  as is a standalone parent beginning its first coordinator assignment.
+  Don't bypass a hold: inspect the queued text in the side instead.
+  Delivery retries automatically if the original target becomes safe;
+  allow 30 seconds after resolving a hold.
+- The private `sides/index.db` stores confirmed notes with the cursor and
+  receipt. Keep it with the transcripts. Reopening after a crash checks
+  for the note ID before appending; it doesn't copy a delivered note to
+  another branch. Like any other delivered context, it can appear in
+  subsequent summaries or history inherited by a fork.
+
+### Side context and storage
+
 [Snapshot](side-context.ts): quoted background from the active, edited,
 compaction-aware branch at the instant you run the command. Includes summaries,
 questions and visible assistant text through the last completed exchange,
