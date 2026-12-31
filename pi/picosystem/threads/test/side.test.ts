@@ -22,7 +22,7 @@ function fixture(t: TestContext) {
     branch.push({ id, type: "message", parentId: branch.at(-1)?.id ?? null, message, timestamp: "now" } as SessionEntry);
     return id;
   }
-  const projection = () => ({ entries: branch.map(sourceEntry => ({ sourceEntry,
+  const projection = (entries = branch) => ({ entries: entries.map(sourceEntry => ({ sourceEntry,
     messages: sourceEntry.type === "message" ? [sourceEntry.message] : [] })) }) as SessionProjection;
   const ctx = { cwd: process.cwd(), sessionManager: {
     getEntries: () => branch, getBranch: () => branch, getHeader: () => header, getSessionFile: () => file,
@@ -33,6 +33,7 @@ function fixture(t: TestContext) {
   const user = (content: string) => append({ role: "user", content });
   const assistant = (text: string, stopReason = "stop") => append({ role: "assistant", stopReason,
     content: [{ type: "thinking", thinking: "SECRET" }, { type: "text", text }] });
+  save();
   return { agent, file, header, branch, projection, ctx, sm: ctx.sessionManager, save, append, user, assistant };
 }
 
@@ -85,6 +86,7 @@ test("use SDK-projected edits, omissions and summaries; bound excerpts without d
 test("saved progress checks the original branch prefix, file identity, and complete parent links", t => {
   const { branch, file, sm, user, projection, save, header } = fixture(t);
   user("question");
+  save();
   const parent = origin(sm);
   user("newer");
   save();
@@ -154,6 +156,7 @@ test("only confirmed durable rows advance the cursor; reject changed drafts, dup
 test("receipt recovery verifies persisted note and active branch; never replay to siblings or stale writers", t => {
   const { ctx, sm, user, save, branch } = fixture(t);
   user("original");
+  save();
   const parent = origin(sm);
   const note: Note = { id: "uuid", side: "s", body: "reviewed", target: parent.id,
     cursor: "cursor", digest: "hash", receipt: null, hold: null };
@@ -176,8 +179,28 @@ test("receipt recovery verifies persisted note and active branch; never replay t
   assert.throws(() => inspect(ctx, parent, note), /branch changed/);
 });
 
+test("saved progress never redirects to a sibling after capture", t => {
+  const { sm, user, branch, save, projection } = fixture(t);
+  user("A");
+  save();
+  const parent = origin(sm);
+  user("first continuation");
+  save();
+  assert.match(progress(parent, projection), /first continuation/);
+  user("sibling");
+  branch[2].parentId = "1";
+  save();
+  assert.throws(() => progress(parent, projection), /original continuation/);
+  user("back on first");
+  branch[3].parentId = "2";
+  save();
+  const resumed = progress(parent, projection);
+  assert.match(resumed, /back on first/);
+  assert.doesNotMatch(resumed, /sibling/);
+});
+
 test("a side opened at a restored ancestor follows the new continuation, not old descendants", t => {
-  const { ctx, sm, branch, user, save } = fixture(t);
+  const { ctx, sm, branch, user, save, projection } = fixture(t);
   user("A");
   user("B");
   save();
@@ -187,11 +210,13 @@ test("a side opened at a restored ancestor follows the new continuation, not old
   const note: Note = { id: "uuid", side: "s", body: "reviewed", target: parent.id,
     cursor: "cursor", digest: "hash", receipt: null, hold: null };
   assert.equal(inspect(ctx, parent, note), undefined);
+  assert.throws(() => progress(parent, projection), /original continuation/);
   sm.getBranch = () => branch;
   assert.throws(() => inspect(ctx, parent, note), /original continuation/);
   user("C");
   branch[2].parentId = "1";
   save();
+  assert.match(progress(parent, projection), /Question: C/);
   sm.getBranch = () => [branch[0], branch[2]];
   assert.equal(inspect(ctx, parent, note), undefined);
   sm.getBranch = () => branch.slice(0, 2);

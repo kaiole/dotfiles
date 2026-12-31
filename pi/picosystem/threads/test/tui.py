@@ -359,6 +359,13 @@ class ThreadsTUI(unittest.TestCase):
         shutil.rmtree(self.parent / ".pi")
         fresh = self.open()
         self.wait("new main", lambda: f"{fresh} register-pi" in self.events.read_text())
+        # The sessions directory exists, but this Pi only has a prospective path.
+        self.send(fresh, "/side")
+        self.wait("first prompt required", lambda: "Send a first prompt" in self.screen(fresh))
+        self.assertEqual(self.panes(), {fresh, other})
+        self.assertEqual(len(list((self.agent / "sides").glob("*.jsonl"))), 2)
+        with sqlite3.connect(self.agent / "sides/index.db") as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM sides").fetchone(), (2,))
         self.send(fresh, "/sides")
         self.wait("list", lambda: first.stem[:12] in self.screen(fresh))
         self.send(fresh, "/sides " + first.stem[:12])

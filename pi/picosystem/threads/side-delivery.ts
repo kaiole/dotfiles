@@ -3,7 +3,7 @@ import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { Member } from "./member.ts";
-import { digest, readTranscript, verifyOrigin, type Origin } from "./side-context.ts";
+import { digest, readTranscript, verifyContinuation, verifyOrigin, type Origin } from "./side-context.ts";
 import { message, type Note } from "./side-save.ts";
 import { sideIndex, type Side } from "./sides.ts";
 import { check, type Assignment, type Store } from "./store.ts";
@@ -49,19 +49,7 @@ export function inspect(ctx: ExtensionContext, parent: Origin, note: Note, prior
     return found.id;
   }
   check(!prior || ids.has(prior), "Return to the branch with the previous save");
-  // An ancestor of the original continuation, or a newer sibling forked
-  // below the same prefix, isn't a safe place to inject queued context.
-  // A side opened after /tree can be anchored at A even though A→B
-  // already exists. Only follow children written *after* the capture.
-  const frontier = parent.frontier === undefined ? parent.anchor : parent.frontier;
-  const start = frontier ? disk.entries.findIndex(e => e.id === frontier) + 1 : 0;
-  check(!frontier || start, "Original transcript frontier changed");
-  let next = parent.anchor;
-  for (let i = start; i < disk.entries.length; i++) {
-    const e = disk.entries[i];
-    if (e.parentId === next) next = e.id;
-  }
-  check(next === (branch.at(-1)?.id ?? null), "Return to the original continuation in /tree");
+  verifyContinuation(parent, disk.entries, branch);
 }
 
 type Incoming = Note & { data: string; prior: string | null };

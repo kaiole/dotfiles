@@ -25,6 +25,9 @@ export function origin(sm: Session, assignment?: Origin["assignment"]): Origin {
   const file = sm.getSessionFile();
   const header = sm.getHeader();
   check(header && file, "Side chats require a saved session. Run /immortalize first.");
+  // Pi assigns the path before it flushes the first conversation.
+  const saved = statSync(file, { throwIfNoEntry: false });
+  check(saved?.isFile() && saved.size, "Send a first prompt before opening a side chat.");
   return { id: header.id, file: canonical(file), cwd: realpathSync(header.cwd), timestamp: header.timestamp,
     anchor: sm.getLeafId(), frontier: sm.getEntries().at(-1)?.id ?? null, digest: digest(sm.getBranch()), assignment };
 }
@@ -35,6 +38,22 @@ export function verifyOrigin(parent: Origin, file: string, header: SessionHeader
   const end = parent.anchor ? branch.findIndex(e => e.id === parent.anchor) + 1 : 0;
   check((!parent.anchor || end) && digest(branch.slice(0, end)) === parent.digest,
     "Original branch changed; return to the captured branch");
+}
+
+export function verifyContinuation(parent: Origin, entries: SessionEntry[], branch: SessionEntry[]) {
+  // An ancestor of the original continuation, or a newer sibling forked
+  // below the same prefix, isn't the continuation to read from or deliver to.
+  // A side opened after /tree can be anchored at A even though A→B
+  // already exists. Only follow children written *after* the capture.
+  const frontier = parent.frontier === undefined ? parent.anchor : parent.frontier;
+  const start = frontier ? entries.findIndex(e => e.id === frontier) + 1 : 0;
+  check(!frontier || start, "Original transcript frontier changed");
+  let next = parent.anchor;
+  for (let i = start; i < entries.length; i++) {
+    const e = entries[i];
+    if (e.parentId === next) next = e.id;
+  }
+  check(next === (branch.at(-1)?.id ?? null), "Return to the original continuation in /tree");
 }
 
 // Never open the parent with SessionManager: opening can create or migrate it.
@@ -139,8 +158,9 @@ export class Exchanges {
 }
 
 export function progress(parent: Origin, project: (branch: SessionEntry[]) => SessionProjection) {
-  const { header, branch } = readTranscript(parent.file);
+  const { header, branch, entries } = readTranscript(parent.file);
   verifyOrigin(parent, parent.file, header, branch);
+  verifyContinuation(parent, entries, branch);
   const last = branch.at(-1)?.timestamp ?? header.timestamp;
   return `Parent transcript through ${last} (saved branch only, not liveness or authority):\n` +
     (conversation(project(branch), new Set()).progress || "No conversational messages saved yet.");

@@ -114,7 +114,8 @@ later or use a manually prepared directory with ordinary planning.
 
 ## Side conversations
 
-Run **`/side`** in a saved interactive Pi in tmux, even while it's working.
+Run **`/side`** in a saved interactive Pi in tmux. Send your first prompt
+in the original so Pi saves its transcript. You needn't wait for the answer.
 A separate window opens in the same tmux session. No model request runs
 until you ask something. Or use **`/side Why did we choose this provider?`**
 to ask immediately. Everything after the command is question text, even
@@ -133,7 +134,9 @@ Use your normal tmux keys to switch windows. Close either with `/quit`.
   side model can also check `parent_status` when asked. This is a bounded
   view of the last saved branch, **not** a live stream, proof of settlement
   or a way to send instructions. A branch switch without an append may
-  not yet be on disk. Missing, moved, incomplete, divergent or oversized
+  not yet be on disk. Progress follows only the first continuation written
+  from the captured point after opening the side, not an older descendant
+  or a later sibling. Missing, moved, incomplete, divergent or oversized
   (over 128 MiB) transcripts aren't followed. The side itself can continue.
 - Use `/compact` independently. The [side launcher](side-run.ts) runs the
   same Pi SDK and a minimal TUI, with in-memory settings, the parent's
