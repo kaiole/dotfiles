@@ -263,6 +263,8 @@ function respond(messages: Message[]): ToolCall | string {
 		assert(results.every(r => !r.isError));
 		return users.split("Dispatched.").length === 3 ? "Both reports reviewed." : "Waiting for dispatch.";
 	}
+	if (users.includes("SIDE_BUSY")) return "Finished independently.";
+	if (users.includes("SIDE_FIRST")) return "Stable background.";
 	if (users.includes("ORDINARY_PI")) {
 		if (!result) return call("read", { path: "ordinary.txt" });
 		assert(!result.isError && text(result).includes("regular file"));
@@ -468,7 +470,7 @@ export default function (pi: ExtensionAPI) {
 				await options?.onResponse?.({ status: 200, headers: {} }, model);
 				stream.push({ type: "start", partial: output });
 				const messages = (payload ?? context).messages;
-				if (messages.some(m => m.role === "user" && text(m) === "ONE_EDIT_PARENT") &&
+				if (messages.some(m => m.role === "user" && ["ONE_EDIT_PARENT", "SIDE_BUSY"].includes(text(m))) &&
 					!messages.some(m => m.role === "toolResult")) {
 					trace("ready-to-queue");
 					while (!existsSync(join(root, "withdrawn"))) {

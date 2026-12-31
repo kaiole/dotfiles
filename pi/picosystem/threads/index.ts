@@ -8,6 +8,8 @@ import { database, Member } from "./member.ts";
 import { canPruneWorkers, check, retryBusy, Store } from "./store.ts";
 import { registerTools } from "./tools.ts";
 import { registerCommand } from "./ui.ts";
+import { registerSides } from "./side-commands.ts";
+import { sideHistory } from "./sides.ts";
 
 // Print mode has no shutdown hook or pre-command veto. Only terminate
 // the standalone Pi CLI, never a process embedding the SDK.
@@ -102,6 +104,14 @@ export default function threads(pi: ExtensionAPI) {
     } finally { if (!current) db?.close(); }
   }
   pi.on("session_start", async (_event, ctx) => {
+    if (sideHistory(dir, ctx.sessionManager)) {
+      disabled = true;
+      const error = "Side chats require the read-only launcher. Reopen with /sides ID.";
+      if (ctx.hasUI) ctx.ui.notify(error, "error");
+      writeSync(2, error + "\n");
+      if (standalone() && !ctx.hasUI) process.exit(1);
+      return ctx.shutdown();
+    }
     const token = process.env.PI_THREADS_TOKEN;
     delete process.env.PI_THREADS_TOKEN;
     inherited = !!ctx.sessionManager.getHeader()?.parentSession && ctx.sessionManager.getEntries().some(threadHistory);
@@ -200,4 +210,8 @@ export default function threads(pi: ExtensionAPI) {
   const acquire = (ctx: ExtensionContext) => retryBusy(() => member(ctx), ctx.signal);
   registerTools(pi, acquire, conversation);
   registerCommand(pi, acquire);
+  registerSides(pi, dir, () => {
+    check(!disabled, "No session ownership");
+    return current?.current();
+  });
 }

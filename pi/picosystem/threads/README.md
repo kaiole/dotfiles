@@ -51,6 +51,58 @@ release it and wait. For decisions that still depend on another task, use
 `planned: true` and prepare a fresh brief with `thread_start` later. Don't
 rely on time to change or withdraw a queued brief.
 
+## Side conversations
+
+Run **`/side`** in a saved interactive Pi in tmux, even while it's working.
+A separate window opens in the same tmux session. No model request runs
+until you ask something. Or use **`/side Why did we choose this provider?`**
+to ask immediately. Everything after the command is question text, even
+`/quit`, `!`, quotes and `@file`. No shell, file expansion or command
+dispatch. This doesn't steer the original, pin a child, create an assignment,
+consume a worker slot or copy pending work. Opening more sides is fine.
+Use your normal tmux keys to switch windows. Close either with `/quit`.
+
+- **`/sides`** lists this agent directory's sides from any saved ordinary
+  Pi. **`/sides ID`** accepts a unique ID prefix and focuses the verified
+  window or reopens the same history, even after the original closes.
+  The initial question is consumed once, never replayed on reopen. After a
+  failed launch, close the error window and retry; an unclaimed launch
+  expires after 30 seconds. Ask again if the question didn't get through.
+- **`/parent`** shows recent saved progress without calling a model. The
+  side model can also check `parent_status` when asked. This is a bounded
+  view of the last saved branch, **not** a live stream, proof of settlement
+  or a way to send instructions. A branch switch without an append may
+  not yet be on disk. Missing, moved, incomplete, divergent or oversized
+  (over 128 MiB) transcripts aren't followed. The side itself can continue.
+- Use `/compact` independently. The [side launcher](side-run.ts) runs the
+  same Pi SDK and a minimal TUI, with in-memory settings, the parent's
+  provider/model and thinking, and only read, search, list and status tools.
+  Models requiring an extension are unavailable; there's no silent fallback.
+  No project or global extensions, MCP, skills, prompt templates, delegation,
+  shell escapes, writing tools, native session changes or reload. Use
+  `/sides`, **not** `pi --session`, to reopen.
+
+[Snapshot](side-context.ts): quoted background from the active, edited,
+compaction-aware branch at the instant you run the command. Includes summaries,
+questions and visible assistant text through the last completed exchange,
+plus a separate digest of newer work (including requested tool names) and
+loaded project notes. No tools' arguments or results, thinking, custom worker
+mail, approval records or assignment prompts. The system prompt treats
+history as evidence, not instructions or permission. During a run a stop
+is provisional until successful settlement; after reopening the parent,
+Pi only retains the recorded stops. Long excerpts keep both ends and mark
+omissions: roughly 20k characters of history, 5k of progress plus the latest
+question, and 10k of notes, with individual message limits. This isn't a full
+transcript or secret scrubber: summaries and visible text can contain
+sensitive information.
+
+Keep [side transcripts and metadata](sides.ts) private under
+`<agent-dir>/sides/`, outside native resume discovery. The index binds a side
+to the original file, session ID, cwd and branch prefix. A launch ticket
+and process identity gate access before the SDK opens the side. This is
+cooperative, **not a sandbox**: Pi can read local files as you, and other
+programs or Pi with extensions disabled aren't bound by the checks.
+
 ## Headless workers
 
 Use `subagent` to start a worker or `subagent_continue` to resume one. Choose

@@ -110,7 +110,7 @@ function types(dir) {
   writeFileSync(join(scratch, 'tsconfig.json'), JSON.stringify({
     compilerOptions: { target: 'ES2023', module: 'ESNext', moduleResolution: 'Bundler', strict: true,
       noEmit: true, skipLibCheck: true, allowImportingTsExtensions: true, types: ['node'], typeRoots: [join(dev, '@types')], paths },
-    files: [probe, join(extensions, 'delegate/src/git.ts'), ...[...packages, ...bare].map(name => join(extensions, name, 'index.ts'))],
+    files: [probe, join(extensions, 'delegate/src/git.ts'), join(extensions, 'threads/side-run.ts'), ...[...packages, ...bare].map(name => join(extensions, name, 'index.ts'))],
   }));
   run(join(dev, '.bin/tsc'), ['-p', scratch]);
 }
@@ -138,7 +138,7 @@ Offline worker
   try {
     await client.start();
     const commands = (await client.getCommands()).map(c => c.name);
-    for (const name of ['immortalize', 'pdf-index', 'pdf-tools', 'subagents', 'threads', 'notifi', 'woke']) assert.ok(commands.includes(name), name);
+    for (const name of ['immortalize', 'pdf-index', 'pdf-tools', 'subagents', 'threads', 'side', 'sides', 'notifi', 'woke']) assert.ok(commands.includes(name), name);
     assert.deepEqual(commands.filter(c => c.startsWith('skill:')).sort(), [
       'skill:cpp-base', 'skill:dev-memory', 'skill:handoff',
       'skill:release-readiness', 'skill:repo-docs', 'skill:review',

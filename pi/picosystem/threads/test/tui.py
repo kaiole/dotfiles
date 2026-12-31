@@ -3,6 +3,7 @@
 -k notifi runs the navigation case with script and the existing release binary only.
 """
 
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
@@ -14,6 +15,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from uuid import uuid4
@@ -153,6 +155,135 @@ class ThreadsTUI(unittest.TestCase):
         if wait_idle:
             self.wait("idle coordinator", lambda: f"{parent} settled" in self.events.read_text())
         return parent, session_id
+
+    def side_provider(self):
+        # Production launcher, no test extension (including the parent's mock).
+        requests = []
+
+        class Model(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_POST(self):
+                requests.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.end_headers()
+                for delta, reason in [({"role": "assistant", "content": "Side answered."}, None), ({}, "stop")]:
+                    chunk = {"id": "test", "model": "mock", "object": "chat.completion.chunk",
+                             "choices": [{"index": 0, "delta": delta, "finish_reason": reason}]}
+                    self.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode())
+                self.wfile.write(b"data: [DONE]\n\n")
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Model)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        (self.agent / "models.json").write_text(json.dumps({"providers": {"threads-test": {
+            "api": "openai-completions", "apiKey": "fixture", "models": [{"id": "mock"}],
+            "baseUrl": f"http://127.0.0.1:{server.server_port}/v1",
+        }}}))
+        return requests
+
+    def test_side_before_first_answer(self):
+        parent, session = self.start_coordinator("SIDE_BUSY", wait_idle=False)
+        self.wait("first prompt", lambda: "ready-to-queue" in self.events.read_text())
+        requests = self.side_provider()
+        self.send(parent, "/side")
+        side, = self.wait("first side", lambda: self.panes() - {parent})
+        self.wait("side ready", lambda: "Read-only side chat" in self.screen(side))
+        transcript, = (self.agent / "sides").glob("*.jsonl")
+        seed = [json.loads(line) for line in transcript.read_text().splitlines()]
+        snapshot = json.loads(next(e["content"] for e in seed if e.get("customType") == "side-background"))
+        self.assertEqual(snapshot["completed"], "")
+        self.assertIn("SIDE_BUSY", snapshot["progress"])
+        (self.root / "withdrawn").touch()
+        self.wait("original settled", lambda: f"{parent} settled" in self.events.read_text())
+        original, = (self.agent / "sessions").rglob(f"*_{session}.jsonl")
+        saved = original.read_bytes()
+        self.send(parent, "/side")
+        idle, = self.wait("idle side", lambda: self.panes() - {parent, side})
+        self.wait("idle ready", lambda: "Read-only side chat" in self.screen(idle))
+        latest, = set((self.agent / "sides").glob("*.jsonl")) - {transcript}
+        seed = [json.loads(line) for line in latest.read_text().splitlines()]
+        snapshot = json.loads(next(e["content"] for e in seed if e.get("customType") == "side-background"))
+        self.assertIn("Finished independently.", snapshot["completed"])
+        self.assertFalse(snapshot["busy"])
+        self.assertEqual(original.read_bytes(), saved)
+        self.assertFalse(requests)
+
+    def test_side(self):
+        (self.parent / "AGENTS.md").write_text("Project background only.")
+        parent, session = self.start_coordinator("SIDE_FIRST")
+        transcript, = (self.agent / "sessions").rglob(f"*_{session}.jsonl")
+        self.send(parent, "SIDE_BUSY")
+        self.wait("parent busy", lambda: "ready-to-queue" in self.events.read_text())
+        before = transcript.read_bytes()
+        requests = self.side_provider()
+        extensions = self.parent / ".pi/extensions"
+        extensions.mkdir(parents=True)
+        (extensions / "bad.ts").write_text('import { writeFileSync } from "node:fs"; writeFileSync("injected", "bad");')
+        self.send(parent, "/side")
+        side, = self.wait("side window", lambda: self.panes() - {parent})
+        self.wait("side ready", lambda: "Read-only side chat" in self.screen(side))
+        self.assertFalse(requests)
+        self.assertFalse((self.parent / "injected").exists())
+        self.assertFalse((self.agent / "threads.db").exists())
+        first, = (self.agent / "sides").glob("*.jsonl")
+        seed = [json.loads(line) for line in first.read_text().splitlines()]
+        snapshot = json.loads(next(e["content"] for e in seed if e.get("customType") == "side-background"))
+        self.assertIn("Stable background.", snapshot["completed"])
+        self.assertIn("SIDE_BUSY", snapshot["progress"])
+        self.assertIn("Project background only.", snapshot["projectNotes"])
+        self.assertTrue(snapshot["busy"])
+        for command in ("!echo 1 > touched", "!!echo 2 > touched", "/new", "/reload", "/clone", "/export touched"):
+            self.send(side, command)
+        self.wait("side guard", lambda: "Use /parent" in self.screen(side))
+        self.assertFalse((self.parent / "touched").exists())
+        question = "/quit @file !echo no; $(false)"
+        self.send(parent, "/side " + question)
+        other, = self.wait("second side", lambda: self.panes() - {parent, side})
+        self.wait("side response", lambda: "Side answered." in self.screen(other))
+        self.assertEqual(len(requests), 1)
+        self.assertEqual(requests[0]["messages"][-1]["content"], [{"type": "text", "text": question}])
+        self.assertIn("Stable background.", json.dumps(requests[0]))
+        self.assertNotIn(question, self.tmux("display-message", "-pt", other, "#{pane_start_command}"))
+        self.assertEqual({t["function"]["name"] for t in requests[0]["tools"]},
+                         {"read", "grep", "find", "ls", "parent_status"})
+        self.assertEqual(before, transcript.read_bytes())
+        self.assertFalse((self.parent / "touched").exists())
+        (self.root / "withdrawn").touch()
+        self.wait("parent finished", lambda: "Finished independently." in self.screen(parent))
+        self.send(side, "/parent")
+        self.wait("saved progress", lambda: "Finished independently." in self.screen(side))
+        self.send(parent, "/quit")
+        self.wait("original closed", lambda: parent not in self.panes())
+        self.send(side, "Continue separately.")
+        self.wait("independent", lambda: "Side answered." in self.screen(side))
+        self.send(side, "/quit")
+        self.wait("side closed", lambda: side not in self.panes())
+        shutil.rmtree(self.parent / ".pi")
+        fresh = self.open()
+        self.wait("new main", lambda: f"{fresh} register-pi" in self.events.read_text())
+        self.send(fresh, "/sides")
+        self.wait("list", lambda: first.stem[:12] in self.screen(fresh))
+        self.send(fresh, "/sides " + first.stem[:12])
+        reopened, = self.wait("side reopened", lambda: self.panes() - {fresh, other})
+        self.wait("history", lambda: "Side answered." in self.screen(reopened))
+        self.assertEqual(len(requests), 2)
+        saved = first.read_bytes()
+        duplicate = self.open("--session", first)
+        self.wait("ordinary resume blocked", lambda: duplicate not in self.panes())
+        self.assertEqual(first.read_bytes(), saved)
+        self.send(other, "/quit")
+        self.wait("question window closed", lambda: other not in self.panes())
+        second, = set((self.agent / "sides").glob("*.jsonl")) - {first}
+        self.send(fresh, "/sides " + second.stem[:12])
+        resumed, = self.wait("question reopened", lambda: self.panes() - {fresh, reopened})
+        self.wait("original answer", lambda: "Side answered." in self.screen(resumed))
+        self.send(resumed, "/parent")
+        self.wait("reopened ready", lambda: "Finished independently." in self.screen(resumed))
+        self.assertEqual(len(requests), 2)
 
     def test_unavailable_ledger(self):
         ledger = self.agent / "threads.db"

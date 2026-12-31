@@ -9,6 +9,8 @@
   read usage or save a `qpi` chat.
 - [Private memory and idea completion](memory.md) — what the model sees,
   when Pi syncs and how `@` picks notes alongside files.
+- [Side conversations](../../picosystem/threads/README.md#side-conversations) —
+  ask a read-only question in another window, check progress and reopen.
 - [Interactive threads](../../picosystem/threads/README.md) — delegate to
   background tmux windows, review inherited constraints, pause new starts,
   pick a thread, answer blockers, recover assignments and refresh context.

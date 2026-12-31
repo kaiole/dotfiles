@@ -1,0 +1,122 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test, type TestContext } from "node:test";
+import type { ExtensionCommandContext, SessionEntry, SessionProjection } from "@earendil-works/pi-coding-agent";
+import { conversation, Exchanges, origin, progress, readTranscript, verifyOrigin } from "../side-context.ts";
+import { addSide, claimSide, listSides, openSide, seed, validateSide, withSides, type Side } from "../sides.ts";
+
+function fixture(t: TestContext) {
+  const agent = realpathSync(mkdtempSync(join(tmpdir(), "pi-side-")));
+  t.after(() => rmSync(agent, { force: true, recursive: true }));
+  const file = join(agent, "session.jsonl");
+  const header = { type: "session" as const, version: 3, id: "original", timestamp: "now", cwd: process.cwd() };
+  const branch: SessionEntry[] = [];
+  function append(message: object) {
+    const id = String(branch.length + 1);
+    branch.push({ id, type: "message", parentId: branch.at(-1)?.id ?? null, message, timestamp: "now" } as SessionEntry);
+    return id;
+  }
+  const projection = () => ({ entries: branch.map(sourceEntry => ({ sourceEntry,
+    messages: sourceEntry.type === "message" ? [sourceEntry.message] : [] })) }) as SessionProjection;
+  const ctx = { sessionManager: {
+    getBranch: () => branch, getHeader: () => header, getSessionFile: () => file,
+    getLeafId: () => branch.at(-1)?.id ?? null, getLeafEntry: () => branch.at(-1),
+    getEntry: (id: string) => branch.find(e => e.id === id), buildSessionProjection: projection,
+  }, getSystemPromptOptions: () => ({}), isIdle: () => true } as unknown as ExtensionCommandContext;
+  const save = () => writeFileSync(file, [header, ...branch].map(e => JSON.stringify(e) + "\n").join(""));
+  const user = (content: string) => append({ role: "user", content });
+  const assistant = (text: string, stopReason = "stop") => append({ role: "assistant", stopReason,
+    content: [{ type: "thinking", thinking: "SECRET" }, { type: "text", text }] });
+  return { agent, file, header, branch, projection, ctx, sm: ctx.sessionManager, save, append, user, assistant };
+}
+
+test("only final settled exchanges are stable; unfinished runs get a digest even before the first answer", t => {
+  const { ctx, sm, user, assistant, append } = fixture(t);
+  const exchanges = new Exchanges();
+  const snapshot = () => JSON.parse(exchanges.snapshot(ctx));
+  exchanges.start(sm);
+  user("First question");
+  assistant("Interim stop");
+  assert.equal(snapshot().completed, "");
+  assert.match(snapshot().progress, /First question/);
+  assistant("Final reply");
+  exchanges.settled(sm, false);
+  exchanges.start(sm);
+  user("Next question");
+  append({ role: "assistant", stopReason: "toolUse", content: [{ type: "toolCall", name: "read", arguments: { path: "SECRET" } }] });
+  append({ role: "toolResult", details: { threadWorker: "worker" }, content: "SECRET" });
+  append({ role: "custom", customType: "thread-mail", content: "SECRET" });
+  assistant("Not complete");
+  exchanges.settled(sm, true);
+  assert.match(snapshot().completed, /Final reply/);
+  assert.doesNotMatch(snapshot().completed, /Next question|Not complete/);
+  assert.match(snapshot().progress, /Next question.*read/s);
+  assert.doesNotMatch(exchanges.snapshot(ctx), /SECRET/);
+});
+
+test("use SDK-projected edits, omissions and summaries; bound excerpts without dropping the rationale or latest question", t => {
+  const { assistant, user, append, projection } = fixture(t);
+  append({ role: "compactionSummary", summary: "Initial rationale" });
+  append({ role: "branchSummary", summary: "Selected branch" });
+  user("SECRET");
+  assistant("SECRET");
+  const stable = new Set<string>();
+  for (let i = 0; i < 10; i++) stable.add(assistant("x".repeat(5000)));
+  stable.add(assistant("Latest response"));
+  append({ role: "compactionSummary", summary: "y".repeat(8000) });
+  user("Current task");
+  assistant("z".repeat(5000) + "latest progress", "toolUse");
+  const p = projection();
+  p.entries[2].messages = [{ role: "user", content: "edited", timestamp: 1 }];
+  p.entries[3].messages = [];
+  const result = conversation(p, stable);
+  assert.match(result.completed, /Initial rationale.*Selected branch.*edited.*truncated.*Latest response/s);
+  assert.match(result.progress, /Current task.*latest progress/s);
+  assert.doesNotMatch(JSON.stringify(result), /SECRET/);
+  assert.ok(result.completed.length < 20100 && result.progress.length < 7200);
+});
+
+test("saved progress checks the original branch prefix, file identity, and complete parent links", t => {
+  const { branch, file, sm, user, projection, save, header } = fixture(t);
+  user("question");
+  const parent = origin(sm);
+  user("newer");
+  save();
+  assert.match(progress(parent, projection), /newer/);
+  assert.throws(() => verifyOrigin(parent, file, { ...header, id: "other" }, branch), /changed/);
+  assert.throws(() => verifyOrigin(parent, file, header, []), /branch changed/);
+  branch[0].timestamp = "replaced";
+  save();
+  assert.throws(() => progress(parent, projection), /branch changed/);
+  branch[1].parentId = "invalid";
+  save();
+  assert.throws(() => readTranscript(file), /lineage/);
+});
+
+test("private preseed, single pane claim, no startup replay or second writer", t => {
+  const { agent, sm } = fixture(t);
+  const pane = { pane: "%1", server: "test", window: "@1", session: "$1" };
+  let ticket = "";
+  const side = withSides(agent, (db, dir) => {
+    const s: Side = { id: "side", created: "now", provider: "mock", modelId: "test", thinking: "high",
+      parent: origin(sm), file: join(dir, "side.jsonl") };
+    seed(s, 3, "background");
+    addSide(db, s);
+    openSide(db, s, "!literal", token => { ticket = token; return pane; });
+    return s;
+  });
+  assert.equal(statSync(side.file).mode & 0o777, 0o600);
+  assert.throws(() => claimSide(agent, ticket, { ...pane, pane: "%2" }), /Unverified/);
+  assert.equal(claimSide(agent, ticket, pane).question, "!literal");
+  assert.throws(() => claimSide(agent, ticket, pane), /Unverified/);
+  withSides(agent, db => {
+    assert.equal(listSides(db)[0].id, side.id);
+    assert.deepEqual(openSide(db, side, "", () => assert.fail("duplicate launch")), pane);
+    db.exec("UPDATE sides SET pid=NULL");
+    openSide(db, side, "", token => { ticket = token; return pane; });
+  });
+  assert.equal(claimSide(agent, ticket, pane).question, null);
+  assert.throws(() => validateSide({ ...side, id: "different" }), /mismatched/);
+});

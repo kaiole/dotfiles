@@ -126,7 +126,7 @@ function destination(socket: string, server: string): string | undefined {
   return match[2];
 }
 
-export function launch(parent: Pane, { cwd, agentDir, id, file, token }: Launch): Pane {
+function launcher(parent: Pane, cwd: string, agentDir: string) {
   const source = current();
   if (!source || !same(source.location, parent)) throw new Error("Not in the coordinator's tmux pane");
   const [, socket, pid] = parent.server.match(address)!;
@@ -142,6 +142,23 @@ export function launch(parent: Pane, { cwd, agentDir, id, file, token }: Launch)
     throw new Error("Expected absolute working and agent directories");
   }
   accessSync(cwd, constants.X_OK); // tmux otherwise silently falls back to $HOME
+  return { source, socket, cli };
+}
+
+export function launchSide(parent: Pane, cwd: string, agentDir: string, script: string, sdk: string, token: string) {
+  const { socket } = launcher(parent, cwd, agentDir);
+  const args = ["-dP", "-t", `${parent.session}:`, "-F", format, "-c", cwd.replaceAll("#", "##"),
+    "-e", `PI_CODING_AGENT_DIR=${agentDir}`, "-e", `PI_SIDE_TOKEN=${token}`, "-e", "PI_OFFLINE=1",
+    "-e", "PI_THREADS_TOKEN=", "-e", "PI_SUBAGENT=0",
+    "--", process.execPath, "--experimental-strip-types", script, sdk].map(arg => arg.replace(/;$/, "\\;"));
+  const child = parse(socket, tmux(socket, "new-window", ...args));
+  if (!child || child.routed || child.location.server !== parent.server ||
+    child.location.session !== parent.session) throw new Error("Unverified side window");
+  return child.location;
+}
+
+export function launch(parent: Pane, { cwd, agentDir, id, file, token }: Launch): Pane {
+  const { source, socket, cli } = launcher(parent, cwd, agentDir);
   if (file !== null && (!isAbsolute(file) || !statSync(file).isFile())) throw new Error("Missing session file");
   if (!token || !/^[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?$/i.test(id)) throw new Error("Invalid thread launch");
 
