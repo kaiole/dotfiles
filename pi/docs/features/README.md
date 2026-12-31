@@ -16,7 +16,8 @@
   See [workers in threads](../../picosystem/threads/README.md#headless-workers)
   for shared checkout rules, background delivery and the per-tree cap.
 - [Reading and citing PDFs](../../picosystem/pdf-reader/README.md) — four
-  default tools, `/pdf-index` for search, `/pdf-tools` for OCR and images.
+  default tools, `/pdf-index` for search, `/pdf-tools` for OCR and images,
+  [cache retention](../../picosystem/pdf-reader/README.md#cache-retention).
 - [Agent notifications](../../../scripts/notifi/docs/features/lifecycle.md#pi) — `/notifi`,
   tmux status and desktop delivery. See Pi's [adapter](../../picosystem/notifi/index.ts)
   and [tests](../../picosystem/notifi/test/notifi.test.ts).

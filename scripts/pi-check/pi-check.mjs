@@ -23,7 +23,8 @@ const bare = ['immortalize', 'tmux-sessionizer'];
 const scratch = realpathSync(mkdtempSync(join(tmpdir(), 'pi-check-')));
 const agent = join(scratch, 'agent');
 const json = path => JSON.parse(readFileSync(path, 'utf8'));
-const env = { ...process.env, PI_OFFLINE: '1', PI_SUBAGENT: '', npm_config_offline: 'true' };
+const env = { ...process.env, PI_OFFLINE: '1', PI_SUBAGENT: '', npm_config_offline: 'true',
+  XDG_CACHE_HOME: join(scratch, 'cache') }; // Extension startup can evict old PDF artifacts.
 delete env.PI_CODING_AGENT_DIR;
 delete env.PI_CODING_AGENT_SESSION_DIR;
 const run = (cmd, argv, opts) => execFileSync(cmd, argv, {
