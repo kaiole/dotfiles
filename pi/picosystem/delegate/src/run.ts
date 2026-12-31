@@ -6,7 +6,8 @@ import { basename, join } from "node:path";
 import { DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES, truncateHead, type JsonAgentSessionEvent, type UsageRecord } from "@earendil-works/pi-coding-agent";
 import type { AssistantMessage, Usage } from "@earendil-works/pi-ai";
 import type { WorkerBinding, WorkerLease, WorkerOwner, WorkerSpec } from "../../workers.ts";
-import { NAME, type Loadout, type Selection } from "./agents.ts";
+import { NAME, type Loadout } from "./agents.ts";
+import type { Selection } from "./selection.ts";
 import { renderPreloadedSkills } from "./skills.ts";
 
 const RULES = "You are a subagent. No human reads this session. Your final message is returned to the parent agent as your result. If you are blocked, state exactly what you need and stop. You share the checkout with the parent and possibly other workers: edit only files your task concerns, and do not commit, stash, checkout, reset or rebase.";

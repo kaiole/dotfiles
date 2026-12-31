@@ -2,6 +2,7 @@ import { resolve } from "node:path";
 import { StringEnum } from "@earendil-works/pi-ai";
 import { truncateHead, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
+import { exactModel, model, modelGuidance, resolveSelection, thinking } from "../delegate/src/selection.ts";
 import type { Conversation, Review } from "./conversation.ts";
 import type { Member } from "./member.ts";
 import { location } from "./runtime.ts";
@@ -33,6 +34,7 @@ export function registerTools(pi: ExtensionAPI, member: (ctx: ExtensionContext) 
     ...serial, name: "thread_create", label: "Create thread",
     description: [
       "Queue a durable, interactive Pi in another tmux window. A thread can delegate to subagents or other threads, coordinate decisions with you and ask the user directly.",
+      "Choose both model and thinking for a fresh thread. With reuse, omitted values keep that session's selection.", modelGuidance,
       "Don't repeat the inherited directive and shared limits in the brief. The child doesn't get your conversation, local overrides or old approvals. Add narrower limits in constraints. Ready work starts as capacity and checkout rules allow, even while you work. Results arrive automatically; end your turn when waiting, never poll. Requires a saved interactive tmux session.",
     ].join(" "),
     promptGuidelines: [
@@ -45,6 +47,7 @@ export function registerTools(pi: ExtensionAPI, member: (ctx: ExtensionContext) 
       review,
       key: required("Stable unique decision key; retry with the same key", 128), name: required("Display name", 80),
       cwd: required("Working directory; source checkout root for worktree isolation"), brief,
+      model: Type.Optional(model), thinking: Type.Optional(thinking),
       isolation: Type.Optional(StringEnum(["worktree"] as const, { description:
         "Opt in only for a trusted local Git root. Prepare retained detached HEAD now (committed files only; no dirty files or setup). No planned/reuse/parallel. Integrate and clean up manually." })),
       constraints: Type.Optional(required("Additional limits only; no approvals")),
@@ -54,19 +57,27 @@ export function registerTools(pi: ExtensionAPI, member: (ctx: ExtensionContext) 
       priority: Type.Optional(Type.Integer({ minimum: -100, maximum: 100, description: "Higher ready work first; default 0" })),
     }),
     async execute(_id, p, _signal, _update, ctx) {
+      // Reject bad selections before recording a decision or preparing a worktree.
+      // Only the reused Pi knows its current selection for a partial override.
+      if (p.model !== undefined && p.thinking !== undefined) resolveSelection(ctx, { model: p.model, thinking: p.thinking });
+      else {
+        check(p.reuse, "Choose both model and thinking for a fresh thread.");
+        if (p.model !== undefined) exactModel(ctx, p.model);
+      }
       const m = await member(ctx);
       check(m.pane, "Start the coordinator in tmux");
+      const selection = { model: p.model, thinking: p.thinking };
       if (p.isolation === "worktree") {
         const job = await createWorktree(m, p, directive(m, p.review), _signal);
         const tree = m.db.worktree(job.thread)!;
-        const details = { id: job.id, thread: job.thread, state: job.state, isolation: p.isolation,
+        const details = { id: job.id, thread: job.thread, state: job.state, ...selection, isolation: p.isolation,
           source: tree.source, destination: tree.destination, base: tree.base, detached: true, phase: tree.phase, error: tree.error };
-        return { ...result(`${job.id} ${job.state} · session ${job.thread}. ${worktreeStatus(tree)} Dirty, untracked and ignored files stay behind.`, details),
+        return { ...result(`${job.id} ${job.state} · session ${job.thread} · ${job.model} ${job.thinking}. ${worktreeStatus(tree)} Dirty, untracked and ignored files stay behind.`, details),
           isError: tree.phase !== "ready" };
       }
       const dest = location(resolve(ctx.cwd, p.cwd));
       const job = await m.decide((db, parent) => create(db, parent, { ...p, ...dest }), directive(m, p.review));
-      const details = { id: job.id, thread: job.thread, state: job.state };
+      const details = { id: job.id, thread: job.thread, state: job.state, ...selection };
       const next = job.state === "planned" ? "Prepare with thread_start or cancel; tentative work cannot wake you."
         : "Queued work can start now. End your turn to wait or release a shared checkout.";
       return result(`${JSON.stringify(details)}. ${next}`, details);

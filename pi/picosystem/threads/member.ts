@@ -195,6 +195,23 @@ export class Member {
     this.timer.unref();
   }
 
+  // A reused Pi may already be open. Apply overrides once, as Pi starts the
+  // first brief, not on process launch or on subsequent turns after /model.
+  async prepareBrief(apply: (job: Assignment) => Promise<void>) {
+    if (!this.queued) return;
+    try {
+      const job = await this.guard(() => this.current(), this.ctx.signal);
+      if (!job || job.admitted || (!job.model && !job.thinking)) return;
+      this.validate(job, this.version);
+      await apply(job);
+    } catch (error) {
+      // Throwing from before_agent_start alone would let Pi continue.
+      this.failure = `Thread model selection failed: ${error}`;
+      this.ctx.abort();
+      this.warn(this.failure);
+    }
+  }
+
   private instructions(current: ExtensionContext) {
     const db = this.db;
     const job = this.current();
@@ -202,6 +219,10 @@ export class Member {
     check(!this.refused && (!this.version || (job && this.version === stamp(job))), "Assignment changed before request");
     if (!job) return;
     if (!job.admitted && job.state !== "running") return;
+    if (!job.admitted) {
+      check(!this.failure && (!job.model || job.model === `${current.model?.provider}/${current.model?.id}`) &&
+        (!job.thinking || job.thinking === current.thinkingLevel), "Thread selection changed before the first request");
+    }
     const branch = !job.admitted || db.pending(job.id).some(m => !m.receipt && automatic(m))
       ? current.sessionManager.getBranch() : undefined;
     if (branch) {

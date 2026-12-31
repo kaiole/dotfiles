@@ -3,7 +3,8 @@ import { join } from "node:path";
 import { getAgentDir, SessionManager, type AgentToolUpdateCallback, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import type { WorkerBinding, WorkerLink } from "../workers.ts";
-import { discoverAgents, resolveLoadout, select, THINKING_LEVELS, writable, type Selection } from "./src/agents.ts";
+import { discoverAgents, resolveLoadout, writable } from "./src/agents.ts";
+import { model, modelGuidance, select, thinking, type Selection } from "./src/selection.ts";
 import { pruneWorkers, WorkerFiles } from "./src/retention.ts";
 import { describe, selectionDetails, Runner, type Outcome, type Task } from "./src/run.ts";
 
@@ -228,8 +229,6 @@ export default function delegate(pi: ExtensionAPI) {
   });
 
   const background = Type.Optional(Type.Boolean({ description: "Return immediately only if you have independent work. When ready to wait, use subagent_wait or end your turn in a thread." }));
-  const model = Type.String({ description: "Exact provider/model ID" });
-  const thinking = Type.String({ enum: THINKING_LEVELS, description: "Reasoning effort supported by this model" });
 
   function registerSubagent(profiles: string) {
     // Never executionMode "sequential": that would serialize the whole turn.
@@ -240,10 +239,7 @@ export default function delegate(pi: ExtensionAPI) {
       description: [
         "Run a headless worker that cannot delegate. Prefer thread_create if the agent could use its own subagents or needs to collaborate with you or the user.",
         "Choose the least access needed.", profiles,
-        "Choose model and thinking independently of access. Prioritize quality. Prefer Astra when a worker's judgment will drive your decision or mistakes are hard to detect.",
-        "openai-codex/gpt-6-luna: low for mechanical tasks, high for focused repository exploration, xhigh for exhaustive searches across code or documents.",
-        "openai-codex/gpt-6.2-sol: medium for routine implementation and debugging; high for tracing interactions between components, gathering sources and routine fact-checking.",
-        "openai-codex/gpt-6.3-astra: high for routine independent reviews; xhigh for substantial reviews, complex implementation, architecture, difficult reasoning, consequential research or weighing conflicting evidence. Escalate to max for exceptionally difficult problems that remain unresolved.",
+        "Choose model and thinking independently of access.", modelGuidance,
         "For an independent review, start a fresh worker without the implementer's conclusions.",
         "Give it a self-contained task; it does not see your conversation. By default the call waits and returns the worker's final answer; several calls in one turn run in parallel.",
         "Use background: true only when you have independent work to do. Results arrive between tool calls or wake you when idle. When you need a result, call subagent_wait or end your turn in a thread; don't sleep, poll or redo the worker's task.",

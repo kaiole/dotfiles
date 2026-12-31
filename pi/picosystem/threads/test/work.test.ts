@@ -4,6 +4,20 @@ import { canClose, nextBatch, pendingWork, settle } from "../mail.ts";
 import { busy, cancel, checkAction, control, finish, held, interrupt, pause, permit, post, scope, start, takeOver, touch, wait } from "../work.ts";
 import { fixture } from "./fixture.ts";
 
+test("a planned selection survives dispatch and a decision key cannot change it", t => {
+  const { db, parent, child, reserve, attach } = fixture(t);
+  const selection = { model: "test/one", thinking: "high" };
+  const job = child(parent, "selected", { ...selection, planned: true });
+  assert.equal(child(parent, "selected", selection).id, job.id);
+  for (const other of [{ ...selection, model: "test/two" }, { ...selection, thinking: "low" }, {}]) {
+    assert.throws(() => child(parent, "selected", other), /already taken/);
+  }
+  start(db, parent, job.id, "prepared");
+  const live = attach(reserve()!);
+  assert.equal(live.model, selection.model);
+  assert.equal(live.thinking, selection.thinking);
+});
+
 test("nested delegation at capacity 1: questions and reports release and reacquire a slot", t => {
   const { db, parent, run, child, reserve, attach, receive, done } = fixture(t);
   const lead = run();

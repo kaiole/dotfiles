@@ -824,6 +824,25 @@ class ThreadsTUI(unittest.TestCase):
         self.send(self.coordinator, f"/threads show {self.assignment}")
         self.check_background_stopped()
 
+    def test_thread_selection(self):
+        parent, _ = self.start_coordinator("SELECTION_ROOT")
+        self.wait("first thread closed", lambda: "Reopen the saved thread?" in self.screen(parent)
+                  and self.panes() == {parent})
+        self.send(parent, "yes")
+        child, = self.wait("reopened thread", lambda: self.panes() - {parent})
+        self.wait("pin reused thread", lambda: "Pin this reused window?" in self.screen(child))
+        self.send(child, "yes")
+        self.wait("live reuse reviewed", lambda: "All selections reviewed." in self.screen(parent))
+        events = self.events.read_text().splitlines()
+        self.assertEqual([e.split(" selection ")[1] for e in events if " selection " in e],
+                         ["reason high"] * 5 + ["reason low"] * 2 + ["second low"] * 2)
+        self.assertEqual(sum(" startup " in e for e in events), 3)  # parent, first child, reopen
+        with sqlite3.connect(self.agent / "threads.db") as db:
+            rows = db.execute("SELECT thread, model, thinking FROM assignments WHERE parent IS NOT NULL ORDER BY rowid").fetchall()
+        self.assertEqual(len({row[0] for row in rows}), 1)
+        self.assertEqual([row[1:] for row in rows],
+                         [("threads-test/reason", "high"), (None, None), (None, "low"), ("threads-test/second", None)])
+
     def test_managed_worktree(self):
         source = self.parent / "snapshot.txt"
         source.write_text("committed snapshot\n")

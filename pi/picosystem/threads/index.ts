@@ -2,8 +2,10 @@ import { existsSync, readFileSync, realpathSync, writeSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { getAgentDir, getPackageDir, stripFrontmatter, type ExtensionAPI, type ExtensionContext, type SessionEntry } from "@earendil-works/pi-coding-agent";
+import { resolveSelection } from "../delegate/src/selection.ts";
 import type { WorkerLink } from "../workers.ts";
 import { Conversation } from "./conversation.ts";
+import { MAIL } from "./mail.ts";
 import { database, Member } from "./member.ts";
 import { canPruneWorkers, check, retryBusy, Store } from "./store.ts";
 import { registerTools } from "./tools.ts";
@@ -133,9 +135,19 @@ export default function threads(pi: ExtensionAPI) {
         ? event.text : undefined);
     }
   });
-  pi.on("before_agent_start", event => {
+  pi.on("before_agent_start", async (event, ctx) => {
     conversation.start(event.messageType === "user" ? event.prompt : undefined,
       () => stripFrontmatter(readFileSync(new URL("../../prompts/go.md", import.meta.url), "utf8")));
+    if (event.messageType !== "custom" || event.message.customType !== MAIL) return;
+    await current?.prepareBrief(async job => {
+      const active = ctx.model && `${ctx.model.provider}/${ctx.model.id}`;
+      const model = job.model ?? active;
+      check(model, "No model to reuse");
+      // Switching models can reset effort. Resolve both before changing either.
+      const selected = resolveSelection(ctx, { model, thinking: job.thinking ?? pi.getThinkingLevel() });
+      if (model !== active) check(await pi.setModel(selected.model), `No credentials for ${model}`);
+      pi.setThinkingLevel(selected.thinking);
+    });
   });
   pi.on("user_bash", async (_event, ctx) => {
     await attach(ctx);

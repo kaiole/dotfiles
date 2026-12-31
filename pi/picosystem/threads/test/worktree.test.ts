@@ -89,6 +89,8 @@ test("only the inserter prepares; committed bytes, private paths and actual inde
   assert.equal((await prepare()).id, first.id);
   assert.notEqual(git(cwd, "rev-parse", "HEAD"), tree.base);
   await assert.rejects(prepare({ brief: "different" }), /already taken/);
+  await assert.rejects(prepare({ model: "test/other" }), /already taken/);
+  await assert.rejects(prepare({ thinking: "high" }), /already taken/);
   await assert.rejects(prepare({ cwd: dest }), /already taken/);
   assert.throws(() => child(parent, "one", { cwd: dest, brief: "test" }), /already taken/);
   assert.throws(() => child(parent, "reuse", { cwd: dest, reuse: first.thread }), /cannot be reused/);
@@ -271,6 +273,7 @@ test("stale link fails before launch; substitution fails claim; detached commits
 test("v4 refuses maintenance until upgraded; migration preserves active assignments", t => {
   const { path, parent } = fixture(t);
   const old = new DatabaseSync(path);
+  old.exec("ALTER TABLE assignments DROP COLUMN model; ALTER TABLE assignments DROP COLUMN thinking");
   old.exec("DROP TABLE worktrees; PRAGMA user_version=4");
   old.close();
   assert(!canPruneWorkers(path, "unused", []));

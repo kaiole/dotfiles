@@ -93,6 +93,14 @@ CREATE TABLE worktrees (
 ) STRICT;
 PRAGMA user_version=5;`;
 
+// Per assignment, not per session: reuse can override either saved value.
+// Old decisions and new coordinator roots have no requested selection.
+const selectionSchema = `
+ALTER TABLE assignments ADD COLUMN model TEXT;
+ALTER TABLE assignments ADD COLUMN thinking TEXT;
+PRAGMA user_version=6;`;
+const migrations = [schema, pauseSchema, admissionSchema, workerSchema, worktreeSchema, selectionSchema];
+
 export interface Worktree {
   thread: string; intent: string; source: string; commonDir: string; base: string;
   destination: string; owner: string; revision: number;
@@ -112,6 +120,7 @@ export interface Thread {
 }
 export interface Assignment {
   id: string; thread: string; parent: string | null; root: string; decision: string | null; cause: string | null;
+  model: string | null; thinking: string | null;
   brief: string; constraintsText: string; source: string; localScope: string | null; revision: number;
   state: "planned" | "queued" | "running" | "waiting" | "interrupted" | "cancelled" | "completed" | "failed";
   wait: "user" | "parent" | "children" | "paused" | null; outcome: string | null; priority: number; parallel: number;
@@ -189,7 +198,7 @@ export function canPruneWorkers(path: string, thread: string, workers: WorkerHis
   if (!stat.isFile()) return false;
   const db = new DatabaseSync(path, { readOnly: true });
   try {
-    if (db.prepare("PRAGMA user_version").get()?.user_version !== 5) return false;
+    if (db.prepare("PRAGMA user_version").get()?.user_version !== migrations.length) return false;
     if (db.prepare(`SELECT 1 FROM runtimes WHERE thread=?
       UNION ALL SELECT 1 FROM assignments WHERE thread=? AND state NOT IN ('completed','failed','cancelled')
       UNION ALL SELECT 1 FROM workers w JOIN assignments a ON w.assignment=a.id
@@ -226,14 +235,11 @@ export class Store {
     try {
       this.db.exec("PRAGMA busy_timeout=250; PRAGMA foreign_keys=ON");
       const version = () => this.get<{ user_version: number }>("PRAGMA user_version")!.user_version;
-      if (version() < 5) this.write(() => {
-        if (!version()) this.db.exec(schema);
-        if (version() === 1) this.db.exec(pauseSchema);
-        if (version() === 2) this.db.exec(admissionSchema);
-        if (version() === 3) this.db.exec(workerSchema);
-        if (version() === 4) this.db.exec(worktreeSchema);
+      if (version() < migrations.length) this.write(() => {
+        // Another writer may have already upgraded while we waited.
+        for (const sql of migrations.slice(version())) this.db.exec(sql);
       });
-      check(version() === 5, "Unsupported threads.db version");
+      check(version() === migrations.length, "Unsupported threads.db version");
     } catch (error) { this.close(); throw error; }
   }
 

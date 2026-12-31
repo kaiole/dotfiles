@@ -29,11 +29,13 @@ function row(db: Store, job: Assignment) {
   const r = db.runtime(t.id);
   const runtime = !r ? "offline" : r.pid ? "online" : r.stalled ? "starting (check trust)" : "starting";
   const holds = db.pauses(job.id);
+  const selection = [job.model, job.thinking].filter(Boolean).join(" ");
   const flags = [job.wait, job.detached && "detached", t.pinned && "pinned", t.diverged && "branch changed",
     job.paused && "user pause", job.subtree && "user tree pause",
     holds.length ? `starts paused by ${holds.map(h => h.issuer).join(", ")}` : active(job) && draining(db, job) && "starts paused above",
   ].filter(Boolean);
-  return `${job.id} ${t.name} · ${job.state} ${flags.join(" ")} · ${runtime} ${r && paneOf(r)?.pane || ""} · ${t.cwd}`;
+  return `${job.id} ${t.name} · ${job.state} ${flags.join(" ")} · ${runtime} ${r && paneOf(r)?.pane || ""}` +
+    (selection ? ` · requested ${selection}` : "") + ` · ${t.cwd}`;
 }
 
 // Show each invocation (including continued workers), not just the latest

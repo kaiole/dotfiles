@@ -2,8 +2,9 @@
 
 Ask Pi to delegate work to an interactive thread:
 
-> Use a fresh thread to investigate the failure in ../client. Review the
-> findings before starting a fix. Run offline tests only. Don't push.
+> Use a fresh thread with Astra at high thinking to investigate the failure
+> in ../client. Review the findings before starting a fix. Run offline tests
+> only. Don't push.
 
 A coordinator prepares a brief and can keep working. Each child is a
 full interactive Pi in the background. Its windows live in the reserved
@@ -32,11 +33,31 @@ For example, a thread can implement a change, ask a [background subagent](#headl
 for an independent review and address the findings before reporting back.
 If one agent can do the work independently, prefer a headless subagent.
 
+## Model and thinking
+
+For a fresh `thread_create`, choose **both** an exact `model` (for example
+`openai-codex/gpt-6.3-astra`) and a supported `thinking` level (for example
+`high`). Threads and subagents share [selection guidance and validation](../delegate/src/selection.ts).
+The coordinator checks the pair before queueing work or preparing a worktree.
+`thread_start` keeps the planned choice. Retrying a decision key with a
+different selection is an error.
+
+With `reuse`, omit either or both fields to keep that session's current or
+restored values. The child checks the combination before its first request,
+even in an already open window. If it can't apply the choice, it interrupts
+rather than silently changing models or clamping the level. Inspect the
+reason with `/threads show ID` and use a new decision for a different pair.
+
+`thread_status` and `/threads` show the requested overrides, not live settings.
+Pi saves changes in the child's transcript, not as global defaults. After the
+first brief, `/model` and `/thinking` work normally. Reopening an existing
+assignment doesn't reapply its original choices.
+
 ## Enable and start
 
 Threads is enabled in [settings](../../config/settings.json) with capacity 3.
 Start a fresh Node Pi in tmux. Finish running work before upgrading all
-participants together; opening the ledger upgrades it to v5 in place.
+participants together; opening the ledger upgrades it to v6 in place.
 Use the same agent directory in all windows. Load Threads **before** Notifi
 so a failed settlement can override a normal stop, and **before** any extension
 that transforms `input`: Pi keeps the source tag after a rewrite and doesn't
@@ -452,7 +473,8 @@ From this directory, `node --experimental-strip-types --test test/*.test.ts`
 runs ledger, lifecycle and disposable tmux tests. [`pi-check`](../../docs/features/setup.md#verify)
 also runs [the real TUI suite](test/tui.py) with a scripted provider, temporary
 checkouts, a private tmux server and notification stubs. Run just that suite
-with `python3 test/tui.py`. Use `-k background` for the combined Delegate and
+with `python3 test/tui.py`. Use `-k thread_selection` to check model and effort
+on fresh, reopened and live sessions, or `-k background` for the combined Delegate and
 Threads cases, including local MCP, pause, interruption, reload, fork,
 compaction and process loss.
 The navigation case uses the existing release

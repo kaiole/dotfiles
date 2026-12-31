@@ -339,6 +339,29 @@ test("planned and unadmitted reuse can't expose or execute a new brief", async t
   }
 });
 
+test("a failed model switch interrupts before admission rather than using a fallback", async t => {
+  const { member, db, job, parent, child, done, reserve, tick, activity, sent, branch, projection } = setup(t, true);
+  done(job);
+  const next = child(parent, "new", { reuse: job.thread, model: "test/missing", thinking: "high" });
+  reserve();
+  tick();
+  await member.prepareBrief(async request => {
+    assert.equal(request.id, next.id);
+    throw new Error("model unavailable");
+  });
+  assert.equal(activity[0], "abort");
+  member.begin();
+  branch.push({ ...sent[0] as object, type: "custom_message", id: "received", parentId: null,
+    timestamp: "now" } as SessionEntry);
+  assert.equal(await projection(), undefined);
+  member.settled(true);
+  const failed = db.job(next.id);
+  assert.equal(failed.state, "interrupted");
+  assert.match(failed.outcome!, /model unavailable/);
+  assert.equal(failed.admitted, 0);
+  assert.equal(failed.slot, 0);
+});
+
 test("first context requires the queued brief and a still-authorized coordinator", async t => {
   const { member, db, job, parent, child, done, reserve, tick, projection, branch, activity, sent } = setup(t, true);
   done(job);

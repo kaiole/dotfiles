@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import type { Selection } from "../delegate/src/selection.ts";
 import { bind, check, verifyFile, type Assignment, type Mail, type Store } from "./store.ts";
 
 // These operations run in the caller's Store.write transaction, including
@@ -9,7 +10,7 @@ export const coordinator = (job: Assignment) => job.detached ? null : job.parent
 export const automatic = (mail: Mail) => mail.kind !== "progress" && mail.kind !== "intervention";
 
 export interface Location { cwd: string; checkout: string }
-export interface Brief extends Location {
+export interface Brief extends Location, Partial<Selection> {
   key: string; name: string; brief: string; constraints?: string; reuse?: string;
   planned?: boolean; parallel?: boolean; priority?: number;
 }
@@ -23,10 +24,15 @@ export function root(db: Store, thread: string, directive: string, source: strin
   return db.job(id);
 }
 
+export function sameSelection(job: Assignment, request: Partial<Selection>) {
+  return job.model === (request.model ?? null) && job.thinking === (request.thinking ?? null);
+}
+
 export function create(db: Store, parent: Assignment, spec: Brief) {
   const existing = db.get<Assignment>("SELECT * FROM assignments WHERE parent=? AND decision=?", parent.id, spec.key);
   if (existing) {
-    check(!db.worktree(existing.thread) && existing.brief === spec.brief && existing.constraintsText === (spec.constraints ?? "") &&
+    check(!db.worktree(existing.thread) && sameSelection(existing, spec) &&
+      existing.brief === spec.brief && existing.constraintsText === (spec.constraints ?? "") &&
       db.thread(existing.thread)?.cwd === spec.cwd && (!spec.reuse || existing.thread === spec.reuse),
     "Decision key already taken. Inspect thread_status before revising the plan.");
     return existing;
@@ -47,9 +53,10 @@ export function create(db: Store, parent: Assignment, spec: Brief) {
   }
   const id = short();
   const cause = db.pending(parent.id).filter(m => m.receipt).map(m => m.id).join(",");
-  db.run(`INSERT INTO assignments(id,thread,parent,root,decision,cause,brief,constraintsText,source,state,priority,parallel,capacity)
-    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`, id, thread, parent.id, parent.root, spec.key, cause, spec.brief, spec.constraints ?? "",
-    `brief from ${parent.id} r${parent.revision}`, spec.planned ? "planned" : "queued", spec.priority ?? 0, Number(!!spec.parallel), parent.capacity);
+  db.run(`INSERT INTO assignments(id,thread,parent,root,decision,cause,brief,constraintsText,source,state,priority,parallel,capacity,model,thinking)
+    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, id, thread, parent.id, parent.root, spec.key, cause, spec.brief, spec.constraints ?? "",
+    `brief from ${parent.id} r${parent.revision}`, spec.planned ? "planned" : "queued", spec.priority ?? 0, Number(!!spec.parallel), parent.capacity,
+    spec.model ?? null, spec.thinking ?? null);
   return db.job(id);
 }
 

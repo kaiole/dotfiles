@@ -20,7 +20,8 @@ user, or must keep working after the parent closes.
 
 For each `subagent` task choose a capability profile, an exact `provider/model`
 and a supported thinking level. The [tool description](index.ts) lists discovered
-profiles and quality-first Luna/Sol/Astra guidance. Bundled profiles:
+profiles. Workers and [interactive threads](../threads/README.md#model-and-thinking)
+share [model validation and Luna/Sol/Astra guidance](src/selection.ts). Bundled profiles:
 
 - [readonly](agents/readonly.md): local search and Git status, diff, log and show.
 - [workspace](agents/workspace.md): local search, edits and shell commands.

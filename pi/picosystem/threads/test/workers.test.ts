@@ -62,6 +62,7 @@ test("retention waits for the owner, assignment, worker and delivery to settle",
 test("a v3 ledger upgrades in place without changing existing assignments", t => {
   const { db, path, parent } = fixture(t);
   const old = new DatabaseSync(path);
+  old.exec("ALTER TABLE assignments DROP COLUMN model; ALTER TABLE assignments DROP COLUMN thinking");
   old.exec("DROP TABLE worktrees; DROP TABLE workers; ALTER TABLE assignments DROP COLUMN workerLimit; PRAGMA user_version=3");
   old.close();
   const upgraded = new Store(path);

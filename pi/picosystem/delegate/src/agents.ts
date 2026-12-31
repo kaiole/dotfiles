@@ -2,8 +2,8 @@ import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "n
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { getSupportedThinkingLevels } from "@earendil-works/pi-ai";
 import { getAgentDir, parseFrontmatter, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { select, type Selection } from "./selection.ts";
 import { resolvePreloadedSkills, type PreloadedSkill } from "./skills.ts";
 
 export interface Agent {
@@ -14,21 +14,6 @@ export interface Agent {
   skills: string[];
   systemPrompt: string;
   source: string;
-}
-
-export interface Selection { model: string; thinking: string }
-
-// The CLI accepts fuzzy model matches and clamps unsupported levels. Don't
-// silently run a different selection than the one shown to the parent.
-export function select(ctx: ExtensionContext, { model, thinking }: Selection): Selection {
-  const slash = model?.indexOf("/");
-  const found = slash > 0 && ctx.modelRegistry.find(model.slice(0, slash), model.slice(slash + 1));
-  if (!found) throw new Error(`Expected an exact provider/model, got '${model}'.`);
-  const levels = getSupportedThinkingLevels(found);
-  if (!levels.some((level) => level === thinking)) {
-    throw new Error(`Choose a thinking level for ${model}: ${levels.join(", ")}.`);
-  }
-  return { model, thinking };
 }
 
 /** Snapshot capabilities once. Only the selection may change on continuation. */
@@ -52,7 +37,6 @@ export function writable(loadout: Loadout) {
 
 export const NAME = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$/;
 const KEYS = new Set(["name", "description", "tools", "extensions", "skills"]);
-export const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 const BUILTIN_TOOLS = new Set(["read", "bash", "edit", "write", "grep", "find", "ls", "powershell"]);
 const bundledDir = fileURLToPath(new URL("../agents/", import.meta.url));
 const expandHome = (path: string) => (path.startsWith("~/") ? join(homedir(), path.slice(2)) : path);

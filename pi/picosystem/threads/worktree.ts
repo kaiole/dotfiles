@@ -5,7 +5,7 @@ import { git, options } from "../git.ts";
 import type { Directive } from "./conversation.ts";
 import type { Member } from "./member.ts";
 import { check, type Assignment, type Store, type Worktree } from "./store.ts";
-import { canDispatch, create, held, type Brief } from "./work.ts";
+import { canDispatch, create, held, sameSelection, type Brief } from "./work.ts";
 
 // Only trusted, local, ordinary Git checkouts. Ignore machine defaults and
 // refuse repository settings that could run programs or change with cwd.
@@ -117,9 +117,9 @@ export function worktreeStatus(tree: Worktree) {
 
 type Request = Omit<Brief, "checkout">;
 
-function prior(db: Store, parent: Assignment, key: string, intent: string) {
-  const job = db.get<Assignment>("SELECT * FROM assignments WHERE parent=? AND decision=?", parent.id, key);
-  if (job) check(db.worktree(job.thread)?.intent === intent, "Decision key already taken. Inspect thread_status.");
+function prior(db: Store, parent: Assignment, request: Request, intent: string) {
+  const job = db.get<Assignment>("SELECT * FROM assignments WHERE parent=? AND decision=?", parent.id, request.key);
+  if (job) check(db.worktree(job.thread)?.intent === intent && sameSelection(job, request), "Decision key already taken. Inspect thread_status.");
   return job;
 }
 
@@ -139,14 +139,14 @@ export async function createWorktree(m: Member, request: Request, directive?: Di
   // Look up the original request before inspecting a potentially changed or
   // missing source. The unique parent/key decision below is authoritative.
   if (m.current()) {
-    const job = await m.decide((db, parent) => prior(db, parent, request.key, intent));
+    const job = await m.decide((db, parent) => prior(db, parent, request, intent));
     if (job) return job;
   }
   const plan = await preflight(path, m.agentDir, signal);
   const { destination, source, commonDir, base } = plan;
   const { job, inserted } = await m.decide((db, parent) => {
     signal?.throwIfAborted();
-    const existing = prior(db, parent, request.key, intent);
+    const existing = prior(db, parent, request, intent);
     if (existing) return { job: existing, inserted: false };
     const job = create(db, parent, { ...request, cwd: destination, checkout: destination, planned: true });
     db.run(`INSERT INTO worktrees(thread,intent,source,commonDir,base,destination,owner,revision,phase)

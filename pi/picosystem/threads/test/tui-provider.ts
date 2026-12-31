@@ -26,6 +26,9 @@ function text({ content }: Message) {
 function respond(messages: Message[]): ToolCall | string {
 	function call(name: string, args: ToolCall["arguments"]): ToolCall {
 		assert(getCurrentTools(messages).some(tool => tool.name === name), `Missing tool: ${name}`);
+		if (name === "thread_create" && !args.reuse && !users.includes("SELECTION_ROOT")) {
+			args = { model: "threads-test/mock", thinking: "off", ...args };
+		}
 		return { type: "toolCall", id: randomUUID(), name, arguments: args };
 	}
 	const users = messages.filter(m => m.role === "user").map(text).join("\n");
@@ -247,6 +250,43 @@ function respond(messages: Message[]): ToolCall | string {
 		if (!result) return call("thread_create", { key: "editor", name: "editor", cwd: ".", brief: "LEDGER_CHILD" });
 		assert(!result.isError && !users.includes("Interrupted:"), users);
 		return users.includes("Applied once.") ? "Reviewed once." : "Waiting for edit.";
+	}
+	if (users.includes("SELECTION_CHILD")) {
+		const n = users.split("SELECTION_CHILD").length - 1;
+		if (result) assert(!result.isError, text(result));
+		if (results.filter(r => r.toolName === "thread_complete").length === n) return "Selection checked.";
+		if (n === 2 && result?.toolName !== "thread_block") {
+			return call("thread_block", { on: "user", question: "Pin this reused window?" });
+		}
+		return call("thread_complete", { summary: "Selection confirmed.", changes: "None", verification: "Provider trace", issues: "None" });
+	}
+	if (users.includes("SELECTION_ROOT")) {
+		const spec = { name: "selected", cwd: ".", brief: "SELECTION_CHILD" };
+		const bad = [
+			{ thinking: "high" }, { model: "threads-test/reason" },
+			{ model: "threads-test/rea", thinking: "high" }, { model: "threads-test/mock", thinking: "high" },
+		];
+		if (result && results.length <= bad.length) {
+			assert(result.isError);
+			assert.match(text(result), /both model and thinking|exact provider\/model|thinking level/);
+		}
+		if (results.length < bad.length) return call("thread_create", { key: "bad", ...spec, ...bad[results.length] });
+		const created = results.filter(r => r.toolName === "thread_create" && !r.isError);
+		const n = users.split("Selection confirmed.").length - 1;
+		if (!created.length) {
+			assert.equal(results.length, bad.length);
+			return call("thread_create", { key: "first", ...spec, model: "threads-test/reason", thinking: "high" });
+		}
+		assert(result && !result.isError);
+		if (n === 4) return "All selections reviewed.";
+		if (created.length > n) return "Waiting for selection.";
+		if (n === 1 && result.toolName !== "thread_block") {
+			return call("thread_block", { on: "user", question: "Reopen the saved thread?" });
+		}
+		const reuse = text(created[0]).match(/"thread":"([\w-]+)"/)?.[1];
+		assert(reuse);
+		const override = n === 2 ? { thinking: "low" } : n === 3 ? { model: "threads-test/second" } : {};
+		return call("thread_create", { key: "reuse-" + n, ...spec, reuse, ...override });
 	}
 	if (users.includes("WORKTREE_CHILD")) {
 		assert(process.cwd().startsWith(join(root, "agent", "thread-worktrees") + "/"));
@@ -491,7 +531,9 @@ export default function (pi: ExtensionAPI) {
 	pi.on("agent_settled", (_event, ctx) => trace(ctx.isIdle() ? "settled" : "busy"));
 	pi.registerProvider("threads-test", {
 		api: "threads-test-api", apiKey: "fixture", baseUrl: "https://unused.invalid",
-		models: [{ id: "mock", name: "mock", reasoning: false, input: ["text"], cost, contextWindow: 128000, maxTokens: 2048 }],
+		models: ["mock", "reason", "second"].map(id => ({
+			id, name: id, reasoning: id !== "mock", input: ["text"], cost, contextWindow: 128000, maxTokens: 2048,
+		})),
 		streamSimple(model, context, options) {
 			const stream = createAssistantMessageEventStream();
 			const output: AssistantMessage = {
@@ -520,6 +562,9 @@ export default function (pi: ExtensionAPI) {
 						options?.signal?.throwIfAborted();
 						await delay(30);
 					}
+				}
+				if (messages.some(m => m.role === "user" && text(m).includes("SELECTION_CHILD"))) {
+					trace(`selection ${model.id} ${options?.reasoning}`);
 				}
 				const answer = respond(messages);
 				if (worker) Object.assign(output.usage, { input: 10, output: 2, totalTokens: 12 });
