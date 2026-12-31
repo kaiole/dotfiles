@@ -36,7 +36,7 @@ If one agent can do the work independently, prefer a headless subagent.
 
 Threads is enabled in [settings](../../config/settings.json) with capacity 3.
 Start a fresh Node Pi in tmux. Finish running work before upgrading all
-participants together; opening the ledger upgrades it to v4 in place.
+participants together; opening the ledger upgrades it to v5 in place.
 Use the same agent directory in all windows. Load Threads **before** Notifi
 so a failed settlement can override a normal stop, and **before** any extension
 that transforms `input`: Pi keeps the source tag after a rewrite and doesn't
@@ -62,6 +62,55 @@ A busy coordinator counts as an editor of its checkout. End the turn to
 release it and wait. For decisions that still depend on another task, use
 `planned: true` and prepare a fresh brief with `thread_start` later. Don't
 rely on time to change or withdraw a queued brief.
+
+## Managed Git worktrees
+
+> Give the parser change its own worktree from this checkout's committed
+> HEAD. Run the offline tests there and report the commit ID for review.
+> Leave integration to me.
+
+Normally `thread_create` works directly in the supplied `cwd`. For a **trusted
+local Git repository**, set `isolation: "worktree"` and point `cwd` at the
+checkout root (including a linked checkout). This prepares a new detached
+worktree **during the tool call**, before waiting for thread capacity.
+The child uses the normal slot limit but has its own checkout. Don't combine it with
+`parallel`, `reuse` or `planned`. For tentative work, issue a ready request
+later or use a manually prepared directory with ordinary planning.
+
+- [Preparation](worktree.ts) pins the commit, **not your working files**.
+  Staged edits, unstaged changes, untracked or ignored files (including local
+  dependencies and secrets) and initialized submodules stay behind. Anything
+  committed is included, even secrets. No setup command,
+  environment copy or separate project provisioning. Put reusable build and
+  test instructions in tracked project AGENTS.md or supply them in the brief.
+  Use a prepared `cwd` when you need those files, another ref, filters, sparse
+  checkouts, LFS, custom Git settings or a specific environment.
+- The checkout lives under private `<agent-dir>/thread-worktrees/<uuid>`.
+  The Git operation ignores system/global config and Git environment overrides,
+  disables hooks, network protocols and submodule recursion, and rejects
+  unsupported repository settings (including filters and includes). This is
+  **not a sandbox**. Objects, refs and repository config are shared. Don't
+  change repository configuration, move paths or run maintenance during
+  preparation. The child is an ordinary interactive Pi with normal tmux
+  environment, project discovery and trust checks. Remove Git overrides
+  such as `GIT_DIR` from tmux before launching. Its own later commands
+  don't inherit preparation's Git safeguards.
+- Use the same decision key on retry. `thread_status` and `/threads show ID`
+  show the source, destination, original base and preparation result. A
+  matching retry returns the original decision, even after HEAD moves.
+  `preparing` is not a runnable plan. A stop, owner loss or error can leave
+  a held or incomplete record and partial Git state. Inspect the location,
+  processes and `git worktree list` before cancelling. Don't replay the effect
+  or trust a partial checkout. Delegate again with a **new key** if needed.
+  Even cancellation before first admission can leave files and registration.
+- **Leave HEAD detached.** Review the reported commits and any remaining
+  changes. Preserve wanted commits with a named ref or integrate them before
+  removing the worktree; detached commits can later be garbage-collected.
+  Nothing merges, pushes or cleans up automatically. After all work has
+  stopped and you no longer need to reopen the session, manually run
+  `git worktree remove <destination>` from the source for a verified clean
+  checkout. Don't force removal. Missing or replaced checkouts and changed
+  registrations prevent reopening; a new session should use a fresh key.
 
 ## Side conversations
 
@@ -342,7 +391,7 @@ A window closing is **not** a completion signal.
 
 - **Interactive children survive their coordinator; its headless workers
   don't.** Closing, reloading or replacing an owner stops its workers. The
-  [v4 ledger](store.ts) records a reservation and process identity before a
+  [ledger](store.ts) records a reservation and process identity before a
   [launch gate](../delegate/src/guard.mjs) lets the worker enter Pi. If the
   owner dies, its pipe closes and the worker signals its process group.
   A stuck process can delay cleanup. Check any orphan PID and partial edits;

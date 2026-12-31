@@ -248,6 +248,28 @@ function respond(messages: Message[]): ToolCall | string {
 		assert(!result.isError && !users.includes("Interrupted:"), users);
 		return users.includes("Applied once.") ? "Reviewed once." : "Waiting for edit.";
 	}
+	if (users.includes("WORKTREE_CHILD")) {
+		assert(process.cwd().startsWith(join(root, "agent", "thread-worktrees") + "/"));
+		assert.match(users, /report commit IDs/);
+		if (!result) return call("read", { path: "snapshot.txt" });
+		assert(!result.isError, text(result));
+		if (result.toolName === "read") {
+			assert.equal(text(result).trim(), "committed snapshot");
+			return call("thread_complete", {
+				summary: "Snapshot verified.", changes: "None", verification: "Read file", issues: "None",
+			});
+		}
+		return "Checked committed state.";
+	}
+	if (users.includes("WORKTREE_ROOT")) {
+		if (!result) return call("thread_create", {
+			key: "snapshot", name: "snapshot", cwd: ".", isolation: "worktree", brief: "WORKTREE_CHILD",
+		});
+		assert(!result.isError, text(result));
+		assert.match(text(result), /Worktree ready:/);
+		if (result.toolName === "thread_create") return call("thread_status", {});
+		return users.includes("Snapshot verified.") ? "Reviewed isolated work." : "Waiting for snapshot.";
+	}
 	if (users.includes("DISPATCH_CHILD")) {
 		if (!result) return call("thread_complete", {
 			summary: "Dispatched.", changes: "None", verification: "Checked", issues: "None",

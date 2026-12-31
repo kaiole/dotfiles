@@ -26,7 +26,7 @@ export function root(db: Store, thread: string, directive: string, source: strin
 export function create(db: Store, parent: Assignment, spec: Brief) {
   const existing = db.get<Assignment>("SELECT * FROM assignments WHERE parent=? AND decision=?", parent.id, spec.key);
   if (existing) {
-    check(existing.brief === spec.brief && existing.constraintsText === (spec.constraints ?? "") &&
+    check(!db.worktree(existing.thread) && existing.brief === spec.brief && existing.constraintsText === (spec.constraints ?? "") &&
       db.thread(existing.thread)?.cwd === spec.cwd && (!spec.reuse || existing.thread === spec.reuse),
     "Decision key already taken. Inspect thread_status before revising the plan.");
     return existing;
@@ -35,6 +35,7 @@ export function create(db: Store, parent: Assignment, spec: Brief) {
   check(spec.key.trim() && spec.name.trim() && spec.brief.trim(), "Provide a key, name and brief");
   const thread = spec.reuse ?? randomUUID();
   if (spec.reuse) {
+    check(!db.worktree(thread), "Managed worktree sessions cannot be reused; supply a prepared cwd instead");
     const known = db.thread(thread);
     check(known?.saved && known.cwd === spec.cwd && !known.diverged && !db.current(thread),
       "Reuse needs an idle, saved thread in this cwd with a reconciled branch");
@@ -56,6 +57,8 @@ export function start(db: Store, parent: Assignment, id: string, brief: string) 
   const job = db.job(id);
   check(!draining(db, job), "Starts paused; leave this assignment planned until resumed");
   check(brief.trim() && coordinator(job) === parent.id && job.state === "planned", "Prepare one of your own planned assignments");
+  const tree = db.worktree(job.thread);
+  check(!tree || tree.phase === "ready", "Worktree not prepared. Inspect, cancel and use a fresh decision key.");
   // Preparing the brief doesn't change who supplied constraintsText.
   db.run("UPDATE assignments SET state='queued',brief=?,revision=revision+1 WHERE id=?", brief, id);
 }
@@ -235,7 +238,10 @@ export function cancel(db: Store, job: Assignment, tree: boolean, issuer?: Assig
   for (const child of children) cancel(db, child, true);
   // Reservations aren't admission. Interrupted legacy launches can be uncertain.
   const unstarted = !job.admitted && (!job.attempt || job.state !== "interrupted");
-  const outcome = unstarted ? "Never started" : "Abandoned; check for in-flight changes";
+  const managed = db.worktree(job.thread);
+  db.holdWorktree(job.thread, "Cancelled during preparation");
+  const outcome = managed ? `Abandoned; inspect retained worktree and possible in-flight Git changes: ${managed.destination}`
+    : unstarted ? "Never started" : "Abandoned; check for in-flight changes";
   finish(db, job, "cancelled", outcome, !issuer || !unstarted);
   return outcome;
 }
@@ -274,6 +280,9 @@ function invalidateDescendants(db: Store, id: string) {
 }
 
 export function yieldReservations(db: Store, job: Assignment, tree: boolean) {
+  // Fence a preparation even if a pause is lifted before Git returns.
+  db.run(`UPDATE worktrees SET phase='held',error='Preparation interrupted; inspect Git state'
+    WHERE phase='preparing' AND thread IN (SELECT thread FROM assignments WHERE id=? OR parent=?)`, job.id, job.id);
   // A window may still be starting or sitting at project trust. Its first
   // delivery must reacquire capacity after the pause, just like a reply.
   db.run("UPDATE assignments SET slot=0 WHERE state='queued' AND (id=? OR parent=?)", job.id, job.id);
@@ -311,10 +320,15 @@ export function resumePause(db: Store, issuer: Assignment, ticket: ReturnType<ty
 }
 
 function replan(db: Store, job: Assignment) {
+  db.holdWorktree(job.thread, "Scope or admission changed during preparation");
   // A reserved pane can stay open, but its undelivered brief is obsolete.
   db.run("UPDATE messages SET handled=1 WHERE recipient=? AND kind IN ('brief','recovery')", job.id);
   db.run("UPDATE assignments SET state='planned',attempt=0,slot=0,outcome=NULL,revision=revision+1 WHERE id=?", job.id);
-  if (job.state !== "planned") inform(db, job, "Stopped before admission. Prepare a fresh brief with thread_start or cancel.");
+  if (job.state !== "planned") {
+    const tree = db.worktree(job.thread);
+    inform(db, job, tree && tree.phase !== "ready" ? "Unverified worktree. Inspect and cancel; Git may have run."
+      : "Stopped before admission. Prepare a fresh brief with thread_start or cancel.");
+  }
 }
 
 // A human resume can clear several independent stops. Bind the dialog

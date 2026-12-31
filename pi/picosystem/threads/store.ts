@@ -81,6 +81,24 @@ CREATE INDEX assignment_workers ON workers(assignment,state);
 CREATE INDEX executing_workers ON workers(state,checkout) WHERE state IN ('starting','running');
 PRAGMA user_version=4;`;
 
+// One-shot external effect. Only the creator can transition preparing to
+// ready. Missing evidence (including a lost creator) never permits replay.
+const worktreeSchema = `
+CREATE TABLE worktrees (
+  thread TEXT PRIMARY KEY REFERENCES threads, intent TEXT NOT NULL,
+  source TEXT NOT NULL, commonDir TEXT NOT NULL, base TEXT NOT NULL,
+  destination TEXT NOT NULL UNIQUE, owner TEXT NOT NULL, revision INTEGER NOT NULL,
+  phase TEXT NOT NULL CHECK(phase IN ('preparing','held','ready')),
+  identity TEXT, error TEXT
+) STRICT;
+PRAGMA user_version=5;`;
+
+export interface Worktree {
+  thread: string; intent: string; source: string; commonDir: string; base: string;
+  destination: string; owner: string; revision: number;
+  phase: "preparing" | "held" | "ready"; identity: string | null; error: string | null;
+}
+
 export interface Worker {
   id: string; assignment: string; revision: number; owner: string; name: string; session: string; agent: string;
   cwd: string; checkout: string; writable: number; parallel: number; background: number;
@@ -171,7 +189,7 @@ export function canPruneWorkers(path: string, thread: string, workers: WorkerHis
   if (!stat.isFile()) return false;
   const db = new DatabaseSync(path, { readOnly: true });
   try {
-    if (db.prepare("PRAGMA user_version").get()?.user_version !== 4) return false;
+    if (db.prepare("PRAGMA user_version").get()?.user_version !== 5) return false;
     if (db.prepare(`SELECT 1 FROM runtimes WHERE thread=?
       UNION ALL SELECT 1 FROM assignments WHERE thread=? AND state NOT IN ('completed','failed','cancelled')
       UNION ALL SELECT 1 FROM workers w JOIN assignments a ON w.assignment=a.id
@@ -208,13 +226,14 @@ export class Store {
     try {
       this.db.exec("PRAGMA busy_timeout=250; PRAGMA foreign_keys=ON");
       const version = () => this.get<{ user_version: number }>("PRAGMA user_version")!.user_version;
-      if (version() < 4) this.write(() => {
+      if (version() < 5) this.write(() => {
         if (!version()) this.db.exec(schema);
         if (version() === 1) this.db.exec(pauseSchema);
         if (version() === 2) this.db.exec(admissionSchema);
         if (version() === 3) this.db.exec(workerSchema);
+        if (version() === 4) this.db.exec(worktreeSchema);
       });
-      check(version() === 4, "Unsupported threads.db version");
+      check(version() === 5, "Unsupported threads.db version");
     } catch (error) { this.close(); throw error; }
   }
 
@@ -238,6 +257,10 @@ export class Store {
   }
 
   thread(id: string) { return this.get<Thread>("SELECT * FROM threads WHERE id=?", id); }
+  worktree(thread: string) { return this.get<Worktree>("SELECT * FROM worktrees WHERE thread=?", thread); }
+  holdWorktree(thread: string, reason: string) {
+    this.run("UPDATE worktrees SET phase='held',error=? WHERE thread=? AND phase='preparing'", reason, thread);
+  }
   runtime(id: string) { return this.get<Runtime>("SELECT * FROM runtimes WHERE thread=?", id); }
   job(id: string) {
     const job = this.get<Assignment>("SELECT * FROM assignments WHERE id=?", id);

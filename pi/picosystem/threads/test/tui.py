@@ -817,6 +817,20 @@ class ThreadsTUI(unittest.TestCase):
         self.send(self.coordinator, f"/threads show {self.assignment}")
         self.check_background_stopped()
 
+    def test_managed_worktree(self):
+        source = self.parent / "snapshot.txt"
+        source.write_text("committed snapshot\n")
+        for args in (["add", "snapshot.txt"], ["commit", "-qm", "snapshot"]):
+            subprocess.run(["git", "-c", "user.name=test", "-c", "user.email=test@example.org",
+                            "-c", "core.hooksPath=/dev/null", *args], cwd=self.parent, env=self.env, check=True)
+        source.write_text("not committed\n")
+        parent, _ = self.start_coordinator("WORKTREE_ROOT")
+        self.wait("managed report", lambda: "Reviewed isolated work." in self.screen(parent)
+                  and self.panes() == {parent})
+        tree, = (self.agent / "thread-worktrees").iterdir()
+        self.assertEqual((tree / "snapshot.txt").read_text(), "committed snapshot\n")
+        self.assertEqual(source.read_text(), "not committed\n")
+
     def test_busy_dispatch(self):
         parent, _ = self.start_coordinator("DISPATCH_ROOT", threads={"capacity": 1}, wait_idle=False)
         self.wait("coordinator executing", lambda: f"{parent} busy-coordinator" in self.events.read_text())

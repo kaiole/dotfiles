@@ -1,6 +1,7 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { Member } from "./member.ts";
 import { observe } from "./mail.ts";
+import { worktreeStatus } from "./worktree.ts";
 import { reconcile } from "./runtime.ts";
 import { check, paneOf, type Assignment, type Store, type Worker } from "./store.ts";
 import { active, automatic, control, coordinator, draining, resumeSnapshot, root, scope, type Control } from "./work.ts";
@@ -54,12 +55,16 @@ function workerRows(db: Store, job: Assignment, indent: string) {
 export function describe(db: Store, job: Assignment, human: boolean) {
   const t = db.thread(job.thread)!;
   const children = db.all<Assignment>("SELECT * FROM assignments WHERE parent=? ORDER BY rowid DESC", job.id);
+  const managed = (a: Assignment) => {
+    const tree = db.worktree(a.thread);
+    return tree && worktreeStatus(tree);
+  };
   // Model-facing status shows workerRows, never a second copy of answers
   // that would bypass a delivery hold or survive revocation in a tool result.
   const inbox = db.pending(job.id).filter(m => human || m.kind !== "worker");
-  return [row(db, job), `Session ${job.thread} · origin ${t.origin ?? "none"}`, human && (t.saved ? t.file : "Not yet persisted"),
+  return [row(db, job), managed(job), `Session ${job.thread} · origin ${t.origin ?? "none"}`, human && (t.saved ? t.file : "Not yet persisted"),
     human && scope(db, job), job.outcome, ...workerRows(db, job, "  "), ...inbox.map(m => `${m.kind} ${m.id} from ${m.sender} (${m.receipt ? "received" : automatic(m) ? "unread" : "passive"}): ${m.content}`),
-    ...children.flatMap(a => [`${a.decision}: ${row(db, a)} · session ${a.thread}\n${a.outcome ?? a.brief}`, ...workerRows(db, a, "  ")]),
+    ...children.flatMap(a => [`${a.decision}: ${row(db, a)} · session ${a.thread}`, managed(a), a.outcome ?? a.brief, ...workerRows(db, a, "  ")]),
   ].filter(Boolean).join("\n");
 }
 

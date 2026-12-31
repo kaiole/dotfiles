@@ -38,7 +38,7 @@ export class Member {
   closed = false;
   stage?: Outcome;
   handoff?: { summary: string; next: string };
-  private agentDir: string;
+  readonly agentDir: string;
   private version?: string;
   private submitting = false;
   private refused = false;

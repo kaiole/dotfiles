@@ -8,6 +8,7 @@ import { location } from "./runtime.ts";
 import { check } from "./store.ts";
 import { pendingWork } from "./mail.ts";
 import { actionKey, busy, cancel, coordinator, create, draining, inform, parked, pause, pauseTicket, permit, post, resumePause, scope, start, takeOver, touch, wait } from "./work.ts";
+import { createWorktree, worktreeStatus } from "./worktree.ts";
 import { describe } from "./ui.ts";
 
 const required = (description: string, maxLength = 4000) => Type.String({ description, minLength: 1, maxLength });
@@ -43,7 +44,9 @@ export function registerTools(pi: ExtensionAPI, member: (ctx: ExtensionContext) 
     parameters: Type.Object({
       review,
       key: required("Stable unique decision key; retry with the same key", 128), name: required("Display name", 80),
-      cwd: required("Working directory"), brief,
+      cwd: required("Working directory; source checkout root for worktree isolation"), brief,
+      isolation: Type.Optional(StringEnum(["worktree"] as const, { description:
+        "Opt in only for a trusted local Git root. Prepare retained detached HEAD now (committed files only; no dirty files or setup). No planned/reuse/parallel. Integrate and clean up manually." })),
       constraints: Type.Optional(required("Additional limits only; no approvals")),
       planned: Type.Optional(Type.Boolean({ description: "Tentative. Do not dispatch until thread_start prepares it." })),
       reuse: Type.Optional(required("Saved idle thread's session ID in this tree (inherits old context, not authority)")),
@@ -53,6 +56,14 @@ export function registerTools(pi: ExtensionAPI, member: (ctx: ExtensionContext) 
     async execute(_id, p, _signal, _update, ctx) {
       const m = await member(ctx);
       check(m.pane, "Start the coordinator in tmux");
+      if (p.isolation === "worktree") {
+        const job = await createWorktree(m, p, directive(m, p.review), _signal);
+        const tree = m.db.worktree(job.thread)!;
+        const details = { id: job.id, thread: job.thread, state: job.state, isolation: p.isolation,
+          source: tree.source, destination: tree.destination, base: tree.base, detached: true, phase: tree.phase, error: tree.error };
+        return { ...result(`${job.id} ${job.state} · session ${job.thread}. ${worktreeStatus(tree)} Dirty, untracked and ignored files stay behind.`, details),
+          isError: tree.phase !== "ready" };
+      }
       const dest = location(resolve(ctx.cwd, p.cwd));
       const job = await m.decide((db, parent) => create(db, parent, { ...p, ...dest }), directive(m, p.review));
       const details = { id: job.id, thread: job.thread, state: job.state };

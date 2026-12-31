@@ -13,7 +13,8 @@
   ask a read-only question, check progress, reopen and
   [save a reviewed note](../../picosystem/threads/README.md#send-a-reviewed-note-back).
 - [Interactive threads](../../picosystem/threads/README.md) — coordinate work,
-  track nested activity, delegate to background tmux windows, review inherited
+  track nested activity, delegate to background tmux windows or
+  [managed worktrees](../../picosystem/threads/README.md#managed-git-worktrees), review inherited
   constraints, pause new starts, pick a thread, answer blockers, recover
   assignments and refresh context.
 - [Headless subagents](../../picosystem/delegate/README.md) — choose access

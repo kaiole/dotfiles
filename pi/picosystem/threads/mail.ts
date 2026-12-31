@@ -3,6 +3,7 @@ import type { ContextWithSystemEvent, SessionEntry } from "@earendil-works/pi-co
 import { processIdentity } from "./tmux.ts";
 import { bind, check, verifyFile, type Assignment, type Mail, type Store } from "./store.ts";
 import { automatic, busy, canDispatch, coordinator, draining, finish, held, interrupt, parked, post, room, wait, type Outcome } from "./work.ts";
+import { verifyWorktree } from "./worktree.ts";
 
 export const MAIL = "thread-mail";
 
@@ -121,8 +122,10 @@ export function nextBatch(db: Store, job: Assignment, limit: number,
   if (job.state === "queued" && !liveCoordinator(db, job, parentToken)) return;
   // A live reused window doesn't pass through reserve() again.
   const thread = db.thread(job.thread)!;
-  try { if (thread.saved) verifyFile(thread); }
-  catch (error) { interrupt(db, job, `Cannot verify transcript: ${error}`); return; }
+  try {
+    verifyWorktree(db, thread.id);
+    if (thread.saved) verifyFile(thread);
+  } catch (error) { interrupt(db, job, `Cannot verify transcript or worktree: ${error}`); return; }
   if (ready === "resume") {
     const id = post(db, job, job.id, "update", "User lifted the pause. Inspect thread_status before proceeding.");
     ready = db.pending(job.id).filter(m => m.id === id);
@@ -209,6 +212,7 @@ export function admit(db: Store, job: Assignment, branch: SessionEntry[], parent
     "First delivery stopped; inspect the assignment and coordinator");
   const thread = db.thread(job.thread)!;
   if (thread.saved) verifyFile(thread);
+  verifyWorktree(db, thread.id);
   const brief = db.pending(job.id).find(m => m.kind === "brief");
   check(brief && branchReceipts(job, branch).has(brief.id), "Missing first brief");
   db.run("UPDATE assignments SET admitted=1 WHERE id=?", job.id);
@@ -255,6 +259,10 @@ export function stoppedEarly(db: Store, job: Assignment) {
   const children = db.children(job.id);
   if (job.wait !== "parent" && children.length && children.every(child => child.state === "planned") &&
       !db.working(job.id) && !incoming(db, job) && !children.every(child => held(db, child))) {
+    for (const child of children) {
+      const tree = db.worktree(child.thread);
+      if (tree && tree.phase !== "ready") return `Worktree ${child.id} not prepared; Git may have run. Inspect and cancel.`;
+    }
     return "Only tentative assignments left; prepare or cancel them";
   }
 }

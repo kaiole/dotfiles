@@ -149,7 +149,7 @@ test("version two cannot turn an interrupted reservation resumed as waiting into
   wait(db, job, null);
   post(db, job, job.id, "recovery", "obsolete recovery");
   const old = new DatabaseSync(path);
-  old.exec("DROP TABLE workers; ALTER TABLE assignments DROP COLUMN workerLimit; ALTER TABLE assignments DROP COLUMN admitted; ALTER TABLE assignments DROP COLUMN pauseGeneration; PRAGMA user_version=2");
+  old.exec("DROP TABLE worktrees; DROP TABLE workers; ALTER TABLE assignments DROP COLUMN workerLimit; ALTER TABLE assignments DROP COLUMN admitted; ALTER TABLE assignments DROP COLUMN pauseGeneration; PRAGMA user_version=2");
   old.close();
   const upgraded = new Store(path);
   try {
@@ -166,7 +166,7 @@ test("version one upgrades without losing existing human pauses or scope", t => 
   const { db, path, parent } = fixture(t);
   control(db, parent, "pause", true);
   const old = new DatabaseSync(path);
-  old.exec("DROP TABLE workers; ALTER TABLE assignments DROP COLUMN workerLimit; ALTER TABLE assignments DROP COLUMN admitted; ALTER TABLE assignments DROP COLUMN pauseGeneration; DROP TABLE pauses; PRAGMA user_version=1");
+  old.exec("DROP TABLE worktrees; DROP TABLE workers; ALTER TABLE assignments DROP COLUMN workerLimit; ALTER TABLE assignments DROP COLUMN admitted; ALTER TABLE assignments DROP COLUMN pauseGeneration; DROP TABLE pauses; PRAGMA user_version=1");
   old.close();
   const reopened = new Store(path);
   try {
