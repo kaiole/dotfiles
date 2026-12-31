@@ -251,7 +251,7 @@ export default function delegate(pi: ExtensionAPI) {
       ].join(" "),
       parameters: Type.Object({
         agent: Type.String({ description: "Capability profile name" }),
-        task: Type.String({ description: "Complete, self-contained instructions; the parent conversation is not copied" }),
+        task: Type.String({ description: "Task, rationale, references and limits (shared limits supplied only within thread assignments). Request decisive evidence, not raw logs." }),
         model,
         thinking,
         name: Type.Optional(Type.String({ description: "Task name, unique in this session; default <agent>-<n>" })),

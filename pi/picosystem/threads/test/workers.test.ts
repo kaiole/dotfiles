@@ -6,7 +6,7 @@ import { test, type TestContext } from "node:test";
 import { canClose, delivery, nextBatch, pendingWork, projectMail, runningBatch, settle } from "../mail.ts";
 import { reconcile, release } from "../runtime.ts";
 import { canPruneWorkers, Store, type Assignment, type Worker } from "../store.ts";
-import { describe } from "../ui.ts";
+import { describe, nestedCounts } from "../ui.ts";
 import { busy, cancel, control, pause, pauseTicket, resumePause, room, wait } from "../work.ts";
 import { Workers } from "../workers.ts";
 import { fixture } from "./fixture.ts";
@@ -308,7 +308,10 @@ test("cancelled nested workers still bar completion and issue a final drain upda
   const leaf = run(top, "writer", { parallel: true });
   const lease = await pool(leaf).binding(leaf).enqueue(spec);
   assert.ok(lease.admit());
+  assert.deepEqual(nestedCounts(db, parent.id), ["1 nested", "↳ 1 worker"]);
+  assert.deepEqual(nestedCounts(db, leaf.id), []); // local, not nested
   cancel(db, top, true);
+  assert.deepEqual(nestedCounts(db, parent.id), ["↳ 1 worker"]);
   wait(db, parent, "children");
   const report = receive(parent);
   assert.match(report.content, /cancelled/);
@@ -316,6 +319,7 @@ test("cancelled nested workers still bar completion and issue a final drain upda
   settle(db, db.job(parent.id));
   assert.equal(db.job(parent.id).state, "waiting");
   assert.equal(await lease.finish("cancelled", "abandoned"), false);
+  assert.deepEqual(nestedCounts(db, parent.id), []);
   assert.match(receive(parent).content, /workers have stopped/);
   settle(db, db.job(parent.id));
   assert.equal(db.job(parent.id).state, "completed");

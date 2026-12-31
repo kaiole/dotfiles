@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import type { AgentBeforeSettleEvent, ExtensionAPI, ExtensionContext, SessionEntry, TurnEndEvent } from "@earendil-works/pi-coding-agent";
 import type { WorkerLink } from "../workers.ts";
+import { nestedCounts } from "./ui.ts";
 import { Workers } from "./workers.ts";
 import type { Directive } from "./conversation.ts";
 import { admit, canClose, delivery, nextBatch, observe, pendingWork, probeParent, projectMail, projectTree, runningBatch, settle, stoppedEarly, unresolved } from "./mail.ts";
@@ -217,10 +218,19 @@ export class Member {
     }
     const pending = pendingWork(db, job, branch);
     const interrupted = db.children(job.id).filter(c => c.state === "interrupted");
-    return scope(db, job) + (db.working(job.id) ? "\nHeadless workers still outstanding. Results arrive as thread mail." : "") + (pending
-      ? "\nChildren, workers or mail still pending. Do not announce completion. Answer blockers and resolve unpaused tentative plans. " +
-        "End your turn to wait; don't poll."
-      : "") + (interrupted.length ? "\n" + recoveryNotice(db, interrupted) : "");
+    // Keep integration guidance through the last report, even after all
+    // children settle. A specialist or handoff alone doesn't need it.
+    const coordinating = db.get(`SELECT 1 FROM assignments WHERE parent=?
+      UNION ALL SELECT 1 FROM workers WHERE assignment=? LIMIT 1`, job.id, job.id);
+    return [
+      scope(db, job),
+      coordinating && "Own integration decisions and acceptance for your assignment. Inspect decisive evidence, " +
+        "resolve disagreements and close gaps. Make small fixes as needed rather than redoing delegated work.",
+      db.working(job.id) && "Headless workers still outstanding. Results arrive as thread mail.",
+      pending && "Children, workers or mail still pending. Do not announce completion. Answer blockers and resolve unpaused tentative plans. " +
+        "End your turn to wait; don't poll.",
+      interrupted.length && recoveryNotice(db, interrupted),
+    ].filter(Boolean).join("\n");
   }
 
   current() { return this.db.current(this.id); }
@@ -682,7 +692,7 @@ export class Member {
       }
       const state = job.state === "interrupted" ? "interrupted" : held(this.db, job) ? "paused" :
         draining(this.db, job) ? "starts paused" : job.wait === "children" ? undefined : job.wait;
-      const parts = [...childCounts(this.db, children), unread && `${unread} unread`, state].filter(Boolean);
+      const parts = [...childCounts(this.db, children), unread && `${unread} unread`, state, ...nestedCounts(this.db, job.id)].filter(Boolean);
       if (parts.length) text = ` ${parts.join(" · ")}`;
     }
     if (this.status !== text) this.ctx.ui.setStatus("threads", this.status = text);

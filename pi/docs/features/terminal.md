@@ -62,7 +62,9 @@ For [interactive threads](../../picosystem/threads/README.md),
 ` 1 running · 2 queued · 1 unread` counts unfinished direct children by
 state and messages still to deliver. A received report awaiting settlement
 isn't unread. Passive progress and intervention notices don't count. Look
-for `blocked` or `interrupted` if work stops. The section disappears when
+for `blocked` or `interrupted` if work stops. `2 nested · ↳ 3 workers` adds
+two deeper threads and three headless calls queued or executing below you,
+not your own subagents. The section disappears when
 there’s nothing outstanding. The spinner covers local work. Use `/threads`
 for the whole tree, including offline work.
 

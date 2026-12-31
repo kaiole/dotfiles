@@ -11,6 +11,7 @@ import { actionKey, busy, cancel, coordinator, create, draining, inform, parked,
 import { describe } from "./ui.ts";
 
 const required = (description: string, maxLength = 4000) => Type.String({ description, minLength: 1, maxLength });
+const brief = required("Task and why, relevant decisions, references and risks, deliverable, verification and evidence to return (including dissent)", 16000);
 const id = required("Assignment ID from thread_status", 128);
 const review = Type.Optional(Type.Object({
   include: Type.Array(required("Whole interactive input ID from thread_status relevant to this task", 128)),
@@ -31,17 +32,18 @@ export function registerTools(pi: ExtensionAPI, member: (ctx: ExtensionContext) 
     ...serial, name: "thread_create", label: "Create thread",
     description: [
       "Queue a durable, interactive Pi in another tmux window. A thread can delegate to subagents or other threads, coordinate decisions with you and ask the user directly.",
-      "Give a self-contained brief; the child gets inherited scope, not the full conversation. Ready work starts as capacity and checkout rules allow, even while you work. Results arrive automatically; end your turn when waiting, never poll. Requires a saved interactive tmux session.",
+      "Don't repeat the inherited directive and shared limits in the brief. The child doesn't get your conversation, local overrides or old approvals. Add narrower limits in constraints. Ready work starts as capacity and checkout rules allow, even while you work. Results arrive automatically; end your turn when waiting, never poll. Requires a saved interactive tmux session.",
     ].join(" "),
     promptGuidelines: [
-      "Both thread_create and subagent can handle substantial implementation. Prefer thread_create when the agent could benefit from delegating work (such as an independent review) or discussing decisions with you or the user.",
-      "If you plan to use both, call thread_create before launching standalone background subagents. In a thread, background results arrive as mail; end the turn to wait. Reuse a worker only within the same assignment and revision.",
+      "If you already know the actionable answer to a user's request, give it before lengthy setup or delegation, not just a promise to answer. Keep exploratory discussion separate from execution unless asked to act.",
+      "For large tasks, the main session owns the plan, decomposition, architecture, integration decisions and final quality. As coordinator, delegate broad reading, heavy implementation, lengthy integration and verification, and log analysis via thread_create or subagent. Handle small tasks directly.",
+      "If planning both thread_create and subagent, create threads before launching standalone background workers. In a thread, background results arrive as mail; end the turn to wait. Reuse a worker only within the same assignment and revision.",
       "Before the first thread_create or thread_handoff in a multi-prompt conversation, use thread_status to review prior user directions. Carry forward every applicable limit, not past approvals.",
     ],
     parameters: Type.Object({
       review,
       key: required("Stable unique decision key; retry with the same key", 128), name: required("Display name", 80),
-      cwd: required("Working directory"), brief: required("Goal, decisions, references, constraints, verification and what to report", 16000),
+      cwd: required("Working directory"), brief,
       constraints: Type.Optional(required("Additional limits only; no approvals")),
       planned: Type.Optional(Type.Boolean({ description: "Tentative. Do not dispatch until thread_start prepares it." })),
       reuse: Type.Optional(required("Saved idle thread's session ID in this tree (inherits old context, not authority)")),
@@ -62,7 +64,7 @@ export function registerTools(pi: ExtensionAPI, member: (ctx: ExtensionContext) 
   pi.registerTool({
     ...serial, name: "thread_start", label: "Prepare assignment",
     description: "Supply a current complete brief for your planned assignment and queue it for dispatch.",
-    parameters: Type.Object({ id, brief: required("Current self-contained assignment", 16000) }),
+    parameters: Type.Object({ id, brief }),
     async execute(_id, p, _signal, _update, ctx) {
       const m = await member(ctx);
       await m.decide((db, parent) => start(db, parent, p.id, p.brief));
@@ -135,8 +137,8 @@ export function registerTools(pi: ExtensionAPI, member: (ctx: ExtensionContext) 
   pi.registerTool({
     ...serial, name: "thread_complete", label: "Report assignment",
     description: "Stage your final child assignment report. Resolve all workers and children first. Then finish with a normal final reply and no further tool calls. Only successful settlement publishes the report.",
-    parameters: Type.Object({ summary: required("Result"), changes: required("Files and other changes"), verification: required("Checks and results"),
-      issues: required("Unresolved issues, or none"), failed: Type.Optional(Type.Boolean({ description: "Report failure rather than success" })) }),
+    parameters: Type.Object({ summary: required("Result"), changes: required("Files and other changes"), verification: required("Checks, results and decisive evidence, not raw logs"),
+      issues: required("Unresolved issues, risks or dissent, or none"), failed: Type.Optional(Type.Boolean({ description: "Report failure rather than success" })) }),
     async execute(_id, p, _signal, _update, ctx) {
       const m = await member(ctx);
       await m.decide((db, job) => {

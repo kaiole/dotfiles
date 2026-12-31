@@ -5,6 +5,9 @@ including substantial implementation and testing. Workers can't delegate.
 Each task runs in a separate Pi process with its own conversation. Workers
 share the checkout, not the parent's transcript. Give each worker a
 self-contained task and assign non-overlapping files to concurrent editors.
+Include the rationale, relevant limits and what evidence to return, not raw
+logs. Only [within a thread assignment](../threads/README.md#headless-workers)
+are shared limits supplied automatically.
 
 Use `/subagents` to see status, model changes and the command to open each
 worker's session. Use `/subagents cancel <name>` to stop one. **Reloading or

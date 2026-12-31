@@ -13,6 +13,18 @@ with the first worker and disappears with the last. You can visit a child,
 close the coordinator and come back later. Reports reach a busy coordinator
 between tool batches or wake it when idle.
 
+Your main conversation coordinates the work. No separate manager or mode
+is required. The [tool guidance](tools.ts) asks Pi to give known, actionable
+answers before lengthy setup and to handle small tasks directly. For larger
+tasks it keeps the plan, architecture, integration decisions and final
+quality with the coordinator. Pi can delegate broad reading, heavy
+implementation, lengthy integration, verification and log analysis. When
+an assignment delegates to a thread or worker, [its prompt](member.ts)
+reminds the coordinator to check decisive evidence and resolve disagreements
+rather than replaying the work.
+This is guidance, not enforcement. Use [a side](#side-conversations) to
+explore ideas without steering the work.
+
 Both threads and [headless subagents](../delegate/README.md) can implement
 and test substantial changes. Prefer a thread when the agent could benefit
 from delegating work or discussing decisions with you or the coordinator.
@@ -192,7 +204,11 @@ name or window index. Use `.` for the active assignment in this Pi. Or run
 back from the actions to the list. The same checks and confirmations apply.
 
 The [footer](../../docs/features/terminal.md) counts unfinished direct children
-by state, not by occupied slots. `unread` counts automatic mail without a
+by state, not by occupied slots. `2 nested` adds two unfinished threads below
+those children. `↳ 3 workers` counts queued, starting and running headless
+calls anywhere below you, including workers still stopping after cancellation.
+Neither includes detached branches. Local workers have their own indicator.
+`unread` counts automatic mail to **you** without a
 receipt, not passive updates or reports already in the active conversation.
 `/threads show ID` keeps received reports visible until settlement.
 `/threads` and `/threads show ID` list each worker invocation, its revision,
@@ -262,7 +278,11 @@ returns unstarted work to planning. A local override isn't forwarded.
 Current assignment ancestry, not conversation origin, supplies limits on
 each request, including after refresh or restart.
 
-- [`thread_create`](tools.ts) queues a self-contained brief in a cwd. Reuse
+- [`thread_create`](tools.ts) queues a focused brief in a cwd. Explain the
+  task and why it matters, key decisions, references, risks, deliverable
+  and what evidence to return, including disagreements. Don't repeat the
+  shared directive and limits; use `constraints` for additional limits.
+  Children don't get your full conversation or local overrides. Reuse
   a stable decision key on retry. A tentative plan needs `thread_start` with
   a current brief. Reuse an idle, saved session in this tree for continuity
   or start fresh for an independent review.

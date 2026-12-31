@@ -84,6 +84,51 @@ test("footer separates child states from unread mail", t => {
   assert.equal(ui.status, " 1 queued · 1 unread");
 });
 
+test("footer separates deeper assignments and descendant workers without relaying their mail", async t => {
+  const { ui, tick, db, dir, run, child, activity } = setup(t);
+  ui.pending = true;
+  const lead = run();
+  const sub = child(lead, "sub");
+  child(sub, "plan", { planned: true });
+  const binding = new Workers(db, lead.thread, db.runtime(lead.thread)!.token, assert.fail).binding(lead);
+  const spec = { agent: "readonly", cwd: dir, background: true, writable: false };
+  const first = await binding.enqueue({ ...spec, name: "first", sessionId: "a" });
+  assert.ok(first.admit());
+  const next = await binding.enqueue({ ...spec, name: "next", sessionId: "b" });
+  tick();
+  assert.equal(ui.status, " 1 running · 2 nested · ↳ 2 workers");
+  await first.finish("done", "for lead only");
+  tick();
+  assert.equal(ui.status, " 1 running · 2 nested · ↳ 1 worker");
+  assert.deepEqual(activity, []);
+  control(db, lead, "detach", false);
+  tick();
+  assert.doesNotMatch(ui.status!, /nested|worker/);
+  await next.finish("cancelled", "");
+});
+
+test("a specialist gets integration guidance once it delegates to a thread", async t => {
+  const { job, child, member, projection } = setup(t, true);
+  member.begin();
+  const instructions = async () => (await projection()).messages[0].sections.threads;
+  assert.doesNotMatch(await instructions(), /Own integration decisions/);
+  child(job, "analysis");
+  assert.match(await instructions(), /Own integration decisions.*acceptance.*decisive evidence/);
+});
+
+test("integration guidance persists after a worker-only result", async t => {
+  const { member, projection, dir } = setup(t);
+  member.begin();
+  const lease = await member.binding()!.enqueue({
+    name: "reader", agent: "test", cwd: dir, sessionId: "worker", background: true, writable: false,
+  });
+  assert.ok(lease.admit());
+  await lease.finish("done", "evidence");
+  const instructions = (await projection()).messages[0].sections.threads;
+  assert.match(instructions, /Own integration decisions/);
+  assert.doesNotMatch(instructions, /Headless workers still outstanding/);
+});
+
 test("busy dispatch obeys checkout exclusion, capacity, holds, input and admission", t => {
   const { member, db, parent, pane, run, done, child, tick, ui, sent } = setup(t);
   member.pane = pane;
@@ -427,6 +472,7 @@ test("a busy coordinator reads reports between tools and drains late batches bef
   branch.push({ ...late.entries[0], id: "late" });
   member.begin();
   assert.doesNotMatch(await instructions(), /Do not announce completion/);
+  assert.match(await instructions(), /Own integration decisions/);
   tick();
   assert.equal(ui.status, undefined);
   assert.equal(db.pending(parent.id).length, 5); // received, but not yet processed

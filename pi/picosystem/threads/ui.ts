@@ -5,6 +5,24 @@ import { reconcile } from "./runtime.ts";
 import { check, paneOf, type Assignment, type Store, type Worker } from "./store.ts";
 import { active, automatic, control, coordinator, draining, resumeSnapshot, root, scope, type Control } from "./work.ts";
 
+// One indexed walk on the status tick, not per render or model request.
+// Skip detached branches. Cancelled assignments don't count as threads,
+// but their processes can still be draining. Local workers have their own status.
+export function nestedCounts(db: Store, parent: string) {
+  const { nested, workers } = db.get<{ nested: number; workers: number }>(`
+    WITH RECURSIVE below(id,state,depth) AS (
+      SELECT id,state,1 FROM assignments WHERE parent=? AND detached=0 AND state NOT IN ('completed','failed')
+      UNION ALL
+      SELECT a.id,a.state,b.depth+1 FROM assignments a JOIN below b ON a.parent=b.id
+        WHERE a.detached=0 AND a.state NOT IN ('completed','failed')
+    )
+    SELECT count(*) FILTER (WHERE depth>1 AND state<>'cancelled') nested,
+      total((SELECT count(*) FROM workers w WHERE w.assignment=below.id
+        AND w.state IN ('queued','starting','running'))) workers
+    FROM below`, parent)!;
+  return [nested && `${nested} nested`, workers && `↳ ${workers} worker${workers === 1 ? "" : "s"}`].filter(Boolean);
+}
+
 function row(db: Store, job: Assignment) {
   const t = db.thread(job.thread)!;
   const r = db.runtime(t.id);
