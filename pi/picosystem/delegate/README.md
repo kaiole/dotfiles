@@ -97,7 +97,6 @@ and any stderr (`stderr.log`). Large answers are truncated for the parent,
 not on disk. For a truncated assignment result the message links to a
 separate copy so a continuation can't overwrite it. After a crash, inspect
 any unverified worker before starting fresh; don't replay its edits.
-Task directories are not automatically deleted.
 
 A zero exit code alone does not mean success. Check the JSON events for a
 nonempty final assistant reply, its stop reason and a non-aborted
@@ -111,6 +110,31 @@ the shell exits or the worker dies, even if Pi can't run its signal handler.
 Don't launch persistent services this way. This targets Pi 1.12's local
 shell backend, not arbitrary daemons that start another session. Recheck
 the spawn signature and the combined TUI tests on Pi upgrades.
+
+## Worker retention
+
+The global [settings](../../config/settings.json) keep worker files for **90
+idle days**. Set `subagents.retentionDays` to a positive whole number; zero
+or omission disables cleanup. Project settings can't shorten retention.
+To keep one group indefinitely, put a `.keep` file in
+`<agent-dir>/subagents/<parent-session-id>/`.
+
+On interactive session start, [Delegate](src/retention.ts) periodically checks
+this profile in the background (daily cooldown). It retires a parent's workers
+together, only after all are finished and idle. This includes orphaned workers
+and those from unsaved chats: a missing parent is not proof of abandonment.
+Opening the parent or a worker in Pi with Delegate refreshes the group.
+Active, queued, unverified and unrecognized groups are skipped. Threads must
+also confirm that no assignment, runtime or outstanding delivery needs them.
+A worker registered as a thread keeps its transcript. After an owner crash,
+a stale running status can expire only if Threads verified the worker's loss
+and the assignment has since closed.
+
+Cleanup never deletes normal Pi sessions or the Threads ledger. You can still
+open the parent and read its recorded results, but can't continue an expired
+worker or open its full-result files. See [retention tests](test/retention.test.ts).
+
+## Verify
 
 Run [`pi-check`](../../AGENTS.md#verify) offline. The [delegate tests](test/delegate.test.ts)
 exercise real Pi processes with a mock provider, including queue order,

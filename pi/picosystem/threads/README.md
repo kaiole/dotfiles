@@ -102,7 +102,9 @@ receipt, not passive updates or reports already in the active conversation.
 `/threads` and `/threads show ID` list each worker invocation, its revision,
 cwd, execution state and delivery (unread, received, processed or discarded).
 Use `/subagents` in the owner window for its files and session command, or
-`/subagents cancel NAME` to stop just one worker.
+`/subagents cancel NAME` to stop just one worker. [Worker retention](../delegate/README.md#worker-retention)
+waits for settlement, including delivery and offline assignments. The ledger
+and interactive transcripts do not expire with the worker files.
 
 | Command | Effect |
 | --- | --- |

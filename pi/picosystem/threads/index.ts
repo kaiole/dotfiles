@@ -5,7 +5,7 @@ import { getAgentDir, getPackageDir, stripFrontmatter, type ExtensionAPI, type E
 import type { WorkerLink } from "../workers.ts";
 import { Conversation } from "./conversation.ts";
 import { database, Member } from "./member.ts";
-import { check, retryBusy, Store } from "./store.ts";
+import { canPruneWorkers, check, retryBusy, Store } from "./store.ts";
 import { registerTools } from "./tools.ts";
 import { registerCommand } from "./ui.ts";
 
@@ -181,6 +181,7 @@ export default function threads(pi: ExtensionAPI) {
   const disconnect = pi.events.on("delegate:connect", data => {
     link = data as WorkerLink;
     link.binding = () => current?.binding();
+    link.canPrune = (thread, workers) => canPruneWorkers(path, thread, workers);
     link.closing = () => current?.stopWorkers();
     if (current) current.link = link;
   });

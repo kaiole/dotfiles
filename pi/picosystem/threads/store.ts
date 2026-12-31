@@ -1,6 +1,7 @@
-import { closeSync, constants, existsSync, fstatSync, openSync, readSync, realpathSync, statSync } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readSync, realpathSync, statSync } from "node:fs";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
+import type { WorkerHistory } from "../workers.ts";
 import type { Pane } from "./tmux.ts";
 
 // One local ledger per agent directory. The session JSONL is still the only
@@ -160,6 +161,37 @@ export async function retryBusy<T>(fn: () => T, signal?: AbortSignal) {
       await delay(backoff + Math.random() * 80, undefined, { signal });
     }
   }
+}
+
+// A maintenance pass must never create, migrate or repair a ledger. A failed
+// read (including SQLITE_BUSY) leaves the whole group for another day.
+export function canPruneWorkers(path: string, thread: string, workers: WorkerHistory[]) {
+  const stat = lstatSync(path, { throwIfNoEntry: false });
+  if (!stat) return workers.every(w => !w.owner && !w.unverified);
+  if (!stat.isFile()) return false;
+  const db = new DatabaseSync(path, { readOnly: true });
+  try {
+    if (db.prepare("PRAGMA user_version").get()?.user_version !== 4) return false;
+    if (db.prepare(`SELECT 1 FROM runtimes WHERE thread=?
+      UNION ALL SELECT 1 FROM assignments WHERE thread=? AND state NOT IN ('completed','failed','cancelled')
+      UNION ALL SELECT 1 FROM workers w JOIN assignments a ON w.assignment=a.id
+        LEFT JOIN messages m ON m.id=w.message WHERE a.thread=? AND
+        (w.state IN ('queued','starting','running') OR (w.discarded=0 AND
+          ((w.background=0 AND w.foregroundSettled=0) OR m.handled=0))) LIMIT 1`).get(thread, thread, thread)) return false;
+    const known = db.prepare("SELECT 1 FROM assignments WHERE thread=? AND id=? AND revision>=?");
+    const registered = db.prepare("SELECT 1 FROM threads WHERE id=?");
+    const last = db.prepare(`SELECT state FROM workers WHERE assignment=? AND revision=? AND session=?
+      ORDER BY rowid DESC LIMIT 1`);
+    return workers.every(({ sessionId, owner, unverified }) => {
+      // Opening the worker directly can turn its JSONL into a thread's only transcript.
+      if (registered.get(sessionId)) return false;
+      if (!owner) return !unverified;
+      if (!known.get(thread, owner.assignment, owner.revision)) return false;
+      // An owner crash leaves stale running/queued metadata. Only a reconciled
+      // loss of that same invocation can override it, after assignment closure.
+      return !unverified || last.get(owner.assignment, owner.revision, sessionId)?.state === "lost";
+    });
+  } finally { db.close(); }
 }
 
 export class Store {

@@ -5,7 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 import { test, type TestContext } from "node:test";
 import { canClose, delivery, nextBatch, pendingWork, projectMail, runningBatch, settle } from "../mail.ts";
 import { reconcile, release } from "../runtime.ts";
-import { Store, type Assignment, type Worker } from "../store.ts";
+import { canPruneWorkers, Store, type Assignment, type Worker } from "../store.ts";
 import { describe } from "../ui.ts";
 import { busy, cancel, control, pause, pauseTicket, resumePause, room, wait } from "../work.ts";
 import { Workers } from "../workers.ts";
@@ -22,6 +22,42 @@ function setup(t: TestContext) {
   const rows = () => db.all<Worker>("SELECT * FROM workers ORDER BY rowid");
   return { ...f, pool, workers, binding, spec, rows };
 }
+
+test("retention waits for the owner, assignment, worker and delivery to settle", async t => {
+  const { db, path, parent, binding, spec, receive } = setup(t);
+  const worker = { owner: binding.owner, sessionId: spec.sessionId, unverified: false };
+  const eligible = () => canPruneWorkers(path, parent.thread, [worker]);
+  assert.equal(canPruneWorkers(path + ".missing", parent.thread, [worker]), false);
+  assert.equal(canPruneWorkers(path, "unregistered", []), true);
+  const lease = await binding.enqueue(spec);
+  assert.ok(lease.admit());
+  settle(db, db.job(parent.id));
+  await lease.finish("done", "ready");
+  assert.equal(eligible(), false);
+  receive(parent);
+  settle(db, db.job(parent.id));
+  assert.equal(db.job(parent.id).state, "completed");
+  assert.equal(eligible(), false); // still open
+  release(db, db.runtime(parent.thread)!, "closed");
+  assert.equal(eligible(), true);
+  assert.equal(canPruneWorkers(path, parent.thread, [{ ...worker, owner: { assignment: "unknown", revision: 1 } }]), false);
+  assert.equal(canPruneWorkers(path, "other", [{ sessionId: parent.thread, unverified: false }]), false);
+  db.run("UPDATE messages SET handled=0 WHERE kind='worker'");
+  assert.equal(eligible(), false);
+  db.run("UPDATE messages SET handled=1");
+  db.run("UPDATE workers SET state='running'");
+  assert.equal(eligible(), false);
+  worker.unverified = true;
+  db.run("UPDATE workers SET state='done'");
+  assert.equal(eligible(), false);
+  db.run("UPDATE workers SET state='lost',discarded=1");
+  assert.equal(eligible(), true);
+  worker.sessionId = "other";
+  assert.equal(eligible(), false);
+  worker.sessionId = spec.sessionId;
+  db.run("UPDATE assignments SET state='interrupted'");
+  assert.equal(eligible(), false);
+});
 
 test("a v3 ledger upgrades in place without changing existing assignments", t => {
   const { db, path, parent } = fixture(t);

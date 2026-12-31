@@ -80,7 +80,7 @@ function setup(settings: Record<string, unknown> = {}, sessionId = `parent-${++s
     modelRegistry: { find: (provider: string, id: string) =>
       provider === "subagent-test" && ["mock", "second"].includes(id) ? { reasoning: true } : undefined },
     ui: { setStatus: (_key: string, text?: string) => statuses.push(text), notify: (message: string) => notifications.push(message) },
-    sessionManager: { getSessionId: () => sessionId, getEntries: () => [] },
+    sessionManager: { getSessionId: () => sessionId, getSessionFile: () => undefined, getEntries: () => [] },
   };
   handlers.get("session_start")?.({ type: "session_start" }, ctx);
   const list = async () => {

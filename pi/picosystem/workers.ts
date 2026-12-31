@@ -1,6 +1,7 @@
 // The two Pi extensions can be installed independently. Only the owning
 // interactive Pi talks to Threads; JSON workers never get a ledger handle.
 export interface WorkerOwner { assignment: string; revision: number }
+export interface WorkerHistory { sessionId: string; owner?: WorkerOwner; unverified: boolean }
 export interface WorkerSpec {
   name: string;
   sessionId: string;
@@ -32,6 +33,8 @@ export interface WorkerBinding {
 // resolved again at execution, not cached across turns or session changes.
 export interface WorkerLink {
   binding?: () => WorkerBinding | undefined;
+  // An offline assignment may still own finished results or need recovery.
+  canPrune?: (thread: string, workers: WorkerHistory[]) => boolean;
   closing?: () => void;
   shutdown(): Promise<void>;
   pending(): boolean;

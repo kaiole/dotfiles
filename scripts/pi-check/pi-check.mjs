@@ -80,7 +80,8 @@ function schemas(dir, settings) {
     const schema = json(join(dir, 'schemas', `${name}.schema.json`));
     if (name === 'settings') {
       schema.properties.subagents = { type: 'object', additionalProperties: false, required: ['concurrency'],
-        properties: { concurrency: { const: 32 }, inactivityTimeout: { type: 'number', exclusiveMinimum: 0 } } };
+        properties: { concurrency: { const: 32 }, inactivityTimeout: { type: 'number', exclusiveMinimum: 0 },
+          retentionDays: { type: 'integer', minimum: 0 } } };
       assert.ok(data.subagents, 'missing subagents settings');
       const capacity = { type: 'integer', minimum: 1 };
       schema.properties.threads = { type: 'object', additionalProperties: false, required: ['capacity'],

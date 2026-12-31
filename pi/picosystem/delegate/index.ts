@@ -4,6 +4,7 @@ import { getAgentDir, SessionManager, type AgentToolUpdateCallback, type Extensi
 import { Type } from "typebox";
 import type { WorkerBinding, WorkerLink } from "../workers.ts";
 import { discoverAgents, resolveLoadout, select, THINKING_LEVELS, writable, type Selection } from "./src/agents.ts";
+import { pruneWorkers, WorkerFiles } from "./src/retention.ts";
 import { describe, selectionDetails, Runner, type Outcome, type Task } from "./src/run.ts";
 
 interface Settings { subagents?: { concurrency?: unknown; inactivityTimeout?: unknown } }
@@ -13,6 +14,7 @@ export default function delegate(pi: ExtensionAPI) {
   // Depth guard: a worker whose profile loads this extension anyway gets no subagent tools.
   if (process.env.PI_SUBAGENT === "1") return;
   let runner: Runner | undefined;
+  const files = new WorkerFiles();
   const wake = new EventEmitter();
   // One steering message per turn by default. Position each notice rather
   // than counting task names: one worker can have two undelivered results.
@@ -160,8 +162,9 @@ export default function delegate(pi: ExtensionAPI) {
     pi.events.emit("delegate:activity", managed ? { active, queued, managed } : { active, queued });
   }
 
-  function runnerFor(ctx: ExtensionContext): Runner {
+  function runnerFor(ctx: ExtensionContext, create = false): Runner {
     const root = join(getAgentDir(), "subagents", ctx.sessionManager.getSessionId());
+    files.open(root, create);
     if (runner?.root === root) return runner;
     if (runner) void closeRunner();
     const settings = (pi.getSettings() as Settings).subagents ?? {};
@@ -221,7 +224,7 @@ export default function delegate(pi: ExtensionAPI) {
     // Teardown cancels work; don't signal a normal drain to activity
     // watchers that haven't received session_shutdown yet.
     ctx.ui.setStatus("subagents", undefined);
-    await closing;
+    try { await closing; } finally { files.close(); }
   });
 
   const background = Type.Optional(Type.Boolean({ description: "Return immediately only if you have independent work. When ready to wait, use subagent_wait or end your turn in a thread." }));
@@ -261,9 +264,10 @@ export default function delegate(pi: ExtensionAPI) {
         if (!agent) {
           throw new Error(`Unknown profile '${params.agent}'. Available: ${agents.map((a) => a.name).join(", ") || "none"}.${warnings.length ? `\nBroken profiles:\n${warnings.join("\n")}` : ""}`);
         }
-        const r = runnerFor(ctx);
+        const loadout = resolveLoadout(agent, pi, ctx, params);
+        const r = runnerFor(ctx, true);
         const binding = link.binding?.();
-        const task = r.create(params.name, resolveLoadout(agent, pi, ctx, params), binding?.owner);
+        const task = r.create(params.name, loadout, binding?.owner);
         return run(r, binding, task, params.task, params.background, signal, onUpdate);
       },
     });
@@ -275,6 +279,13 @@ export default function delegate(pi: ExtensionAPI) {
   pi.on("session_start", (_event, ctx) => {
     link.pending = () => pending(ctx);
     pi.events.emit("delegate:connect", link);
+    const agent = getAgentDir();
+    const id = ctx.sessionManager.getSessionId();
+    try { files.resume(join(agent, "subagents"), id, ctx.sessionManager.getSessionFile()); }
+    catch (error) { ctx.ui.notify(`Cannot protect open worker files: ${error}`, "warning"); }
+    if (ctx.mode === "tui") {
+      void pruneWorkers(agent, id, link.canPrune).catch(() => { /* optional, retry next session */ });
+    }
     const { agents } = discoverAgents(ctx.cwd, ctx.isProjectTrusted());
     registerSubagent("Profiles: " + (agents.map((a) => `${a.name}: ${a.description}`).join(" ") || "none available."));
   });

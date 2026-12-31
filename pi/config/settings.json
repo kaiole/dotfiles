@@ -50,6 +50,7 @@
     "capacity": 3
   },
   "subagents": {
-    "concurrency": 32
+    "concurrency": 32,
+    "retentionDays": 90
   }
 }
