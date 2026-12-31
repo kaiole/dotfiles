@@ -236,9 +236,9 @@ export default function delegate(pi: ExtensionAPI) {
     pi.registerTool({
       name: "subagent",
       label: "Subagent",
-      promptGuidelines: ["Use codemode for programmatic batches and subagent for bounded tasks that benefit from independent reasoning."],
+      promptGuidelines: ["Use codemode for programmatic batches. Prefer subagent when one agent can complete the work independently."],
       description: [
-        "Run a headless worker for a bounded task with a clear deliverable. Consider thread_create instead for sustained ownership, ongoing collaboration or direct user interaction.",
+        "Run a headless worker that cannot delegate. Prefer thread_create if the agent could use its own subagents or needs to collaborate with you or the user.",
         "Choose the least access needed.", profiles,
         "Choose model and thinking independently of access. Prioritize quality. Prefer Astra when a worker's judgment will drive your decision or mistakes are hard to detect.",
         "openai-codex/gpt-6-luna: low for mechanical tasks, high for focused repository exploration, xhigh for exhaustive searches across code or documents.",
@@ -247,7 +247,7 @@ export default function delegate(pi: ExtensionAPI) {
         "For an independent review, start a fresh worker without the implementer's conclusions.",
         "Give it a self-contained task; it does not see your conversation. By default the call waits and returns the worker's final answer; several calls in one turn run in parallel.",
         "Use background: true only when you have independent work to do. Results arrive between tool calls or wake you when idle. When you need a result, call subagent_wait or end your turn in a thread; don't sleep, poll or redo the worker's task.",
-        "A blocked worker says what it needs; answer with subagent_continue. Workers cannot spawn workers.",
+        "A blocked worker says what it needs; answer with subagent_continue.",
       ].join(" "),
       parameters: Type.Object({
         agent: Type.String({ description: "Capability profile name" }),

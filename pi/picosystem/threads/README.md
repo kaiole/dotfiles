@@ -1,6 +1,6 @@
 # Interactive Pi threads
 
-Ask Pi to use threads for work that deserves its own conversation:
+Ask Pi to delegate work to an interactive thread:
 
 > Use a fresh thread to investigate the failure in ../client. Review the
 > findings before starting a fix. Run offline tests only. Don't push.
@@ -13,11 +13,12 @@ with the first worker and disappears with the last. You can visit a child,
 close the coordinator and come back later. Reports reach a busy coordinator
 between tool batches or wake it when idle.
 
-A thread can own a subsystem through implementation, verification and
-refinement while the coordinator integrates the pieces. For a bounded task
-with a clear deliverable, consider a [headless subagent](../delegate/README.md)
-instead, even if the task takes a while. Coordinators and children can both
-[run subagents in the background](#headless-workers).
+Both threads and [headless subagents](../delegate/README.md) can implement
+and test substantial changes. Prefer a thread when the agent could benefit
+from delegating work or discussing decisions with you or the coordinator.
+For example, a thread can implement a change, ask a [background subagent](#headless-workers)
+for an independent review and address the findings before reporting back.
+If one agent can do the work independently, prefer a headless subagent.
 
 ## Enable and start
 
@@ -52,7 +53,7 @@ rely on time to change or withdraw a queued brief.
 
 ## Headless workers
 
-Use `subagent` or `subagent_continue` for bounded work. Choose
+Use `subagent` to start a worker or `subagent_continue` to resume one. Choose
 [readonly, web or workspace](../delegate/README.md#tasks-and-profiles)
 and set `background: true` if there's independent work to do. For example:
 

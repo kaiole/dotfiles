@@ -30,12 +30,12 @@ export function registerTools(pi: ExtensionAPI, member: (ctx: ExtensionContext) 
   pi.registerTool({
     ...serial, name: "thread_create", label: "Create thread",
     description: [
-      "Queue a durable, interactive Pi in another tmux window. Use threads for sustained ownership, ongoing collaboration or direct user interaction. Use a headless subagent for a bounded task with a clear deliverable.",
+      "Queue a durable, interactive Pi in another tmux window. A thread can delegate to subagents or other threads, coordinate decisions with you and ask the user directly.",
       "Give a self-contained brief; the child gets inherited scope, not the full conversation. Ready work starts as capacity and checkout rules allow, even while you work. Results arrive automatically; end your turn when waiting, never poll. Requires a saved interactive tmux session.",
     ].join(" "),
     promptGuidelines: [
-      "On large projects, consider using thread_create for independent workstreams. A thread can own a subsystem through implementation, verification and refinement while you coordinate and integrate.",
-      "Use background subagents for bounded work alongside your own. In a thread, results arrive as thread mail; end the turn to wait. Reuse a worker only within the same assignment and revision.",
+      "Both thread_create and subagent can handle substantial implementation. Prefer thread_create when the agent could benefit from delegating work (such as an independent review) or discussing decisions with you or the user.",
+      "If you plan to use both, call thread_create before launching standalone background subagents. In a thread, background results arrive as mail; end the turn to wait. Reuse a worker only within the same assignment and revision.",
       "Before the first thread_create or thread_handoff in a multi-prompt conversation, use thread_status to review prior user directions. Carry forward every applicable limit, not past approvals.",
     ],
     parameters: Type.Object({
