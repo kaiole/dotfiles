@@ -36,17 +36,25 @@ export default function threads(pi: ExtensionAPI) {
   const conversation = new Conversation();
   let standaloneWorkers = false;
   let link: WorkerLink | undefined;
+  let jobsPending: (() => boolean) | undefined;
+  let started = false;
+  let admitting = 0;
   let disabled = false;
   let inherited = false;
   let unavailable = false;
   const dir = getAgentDir();
   const path = database(dir);
 
+  function checkJobs() {
+    check(!jobsPending?.(), "Finish or cancel standalone jobs and receive their results before using Threads.");
+  }
+
   function member(ctx: ExtensionContext) {
     check(!unavailable, "Thread ledger unavailable. Repair it before retrying in a fresh Pi.");
     check(!disabled && ctx.mode === "tui" && ctx.sessionManager.getSessionFile(),
       "Threads require interactive Pi with a saved session. Run /immortalize in qpi.");
     if (!current) {
+      checkJobs(); // Also covers a side note claiming its first writer.
       const db = new Store(path);
       try { current = new Member(pi, ctx, db, dir); }
       catch (error) { db.close(); throw error; }
@@ -66,11 +74,13 @@ export default function threads(pi: ExtensionAPI) {
     // A fork has a new session ID, but copies invocation IDs verbatim. It
     // needs the projection hooks even before it gets its own assignment.
     let coordinated = !!token || inherited;
+    admitting++;
     try {
       const ledger = db = await retryBusy(() => new Store(path));
       const id = ctx.sessionManager.getSessionId();
       coordinated ||= !!await retryBusy(() => ledger.thread(id));
       if (!coordinated) return;
+      checkJobs();
       check(ctx.mode === "tui", "Registered thread sessions require interactive Pi; use /threads open.");
       // A pane can start while its owner is retrying the registration write.
       if (token) for (let tries = 0; tries < 180; tries++) {
@@ -106,7 +116,10 @@ export default function threads(pi: ExtensionAPI) {
       }
       // Pi itself writes to the open file. Don't leave a second TUI running.
       ctx.shutdown();
-    } finally { if (!current) db?.close(); }
+    } finally {
+      admitting--;
+      if (!current) db?.close();
+    }
   }
   pi.on("session_start", async (_event, ctx) => {
     if (sideHistory(dir, ctx.sessionManager)) {
@@ -121,6 +134,7 @@ export default function threads(pi: ExtensionAPI) {
     delete process.env.PI_THREADS_TOKEN;
     inherited = !!ctx.sessionManager.getHeader()?.parentSession && ctx.sessionManager.getEntries().some(threadHistory);
     await attach(ctx, token);
+    started = true;
     if (inherited && !disabled && !current?.current()) {
       ctx.ui.notify("Fork has no thread authority. Set a new directive with /threads scope before delegating.", "warning");
     }
@@ -224,6 +238,13 @@ export default function threads(pi: ExtensionAPI) {
       return { block: true, reason: String(error), terminate: true };
     }
   });
+  // Jobs have no assignment lease. Registration itself (even between
+  // assignments) and retries before the claim commits both exclude them.
+  const disconnectJobs = pi.events.on("jobs:connect", data => {
+    const jobs = data as { pending(): boolean; bind(allowed: () => boolean): void };
+    jobsPending = jobs.pending;
+    jobs.bind(() => started && !disabled && !unavailable && !inherited && !current && !admitting);
+  });
   const disconnect = pi.events.on("delegate:connect", data => {
     link = data as WorkerLink;
     link.binding = () => current?.binding();
@@ -239,11 +260,16 @@ export default function threads(pi: ExtensionAPI) {
   pi.on("session_shutdown", () => {
     disabled = true;
     off();
+    disconnectJobs();
     disconnect();
     return current?.shutdown();
   });
   // The first thread command/tool also claims an ordinary Pi session.
-  const acquire = (ctx: ExtensionContext) => retryBusy(() => member(ctx), ctx.signal);
+  async function acquire(ctx: ExtensionContext) {
+    admitting++;
+    try { return await retryBusy(() => member(ctx), ctx.signal); }
+    finally { admitting--; }
+  }
   registerTools(pi, acquire, conversation);
   registerCommand(pi, acquire);
   registerSides(pi, dir, () => {

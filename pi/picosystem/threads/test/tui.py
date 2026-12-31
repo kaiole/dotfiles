@@ -596,6 +596,46 @@ class ThreadsTUI(unittest.TestCase):
         self.wait("separate assignment", lambda: "Fresh scope verified." in self.screen(parent))
         self.assertEqual(self.events.read_text().count(" call thread_complete"), 2)
 
+    def test_job_exclusion(self):
+        # Jobs starts first. Its session_start must still reach the Threads factory listener.
+        parent, session = self.start_coordinator("JOB_GUARD", defaultTools=["+codemode"],
+            packages=[str(THREADS.parent / "jobs"), str(THREADS), str(THREADS.parent / "notifi")])
+        self.wait("creation and handoff denied", lambda: "Threads denied." in self.screen(parent))
+        denials = self.screen(parent).count("standalone jobs")
+        self.send(parent, "/threads scope")
+        self.wait("scope denied", lambda: self.screen(parent).count("standalone jobs") > denials)
+        path = self.agent / "threads.db"
+        self.assertFalse(path.exists())
+        self.send(parent, "/jobs cancel pending")
+        self.wait("cancellation delivered", lambda: "pending · cancelled" in self.screen(parent))
+
+        # Between a nested job's preflight and execution, contend the very first
+        # registration. No Member or assignment yet, but admission is reserved.
+        self.send(parent, "TRY_JOB")
+        self.wait("job preflight", lambda: "job preflight" in self.events.read_text())
+        path.touch(mode=0o600)
+        db = sqlite3.connect(path)
+        self.addCleanup(db.close)
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            self.send(parent, "/threads scope")
+            self.tmux("send-keys", "-t", parent, "NEXT_DRAFT")
+            self.wait("scope submitted", lambda: "NEXT_DRAFT" in self.screen(parent))
+            (self.root / "allow-job").touch()
+            self.wait("denied during retry", lambda: "Job 1 denied." in self.screen(parent))
+            self.tmux("send-keys", "-t", parent, "C-u")
+        self.wait("scope admitted", lambda: "User directive for this coordination tree" in self.screen(parent))
+        self.send(parent, "Scope for this test")
+        self.wait("assigned", lambda: db.execute("SELECT 1 FROM assignments").fetchone())
+        self.send(parent, "TRY_JOB")
+        self.wait("denied while assigned", lambda: "Job 2 denied." in self.screen(parent) and db.execute(
+            "SELECT state FROM assignments").fetchall() == [("completed",)])
+        self.send(parent, "/reload")
+        self.wait("reloaded", lambda: f"{parent} reload {session}" in self.events.read_text()
+                  and "Reloaded keybindings" in self.screen(parent))
+        self.send(parent, "TRY_JOB")
+        self.wait("denied between assignments", lambda: "Job 3 denied." in self.screen(parent))
+
     def test_contended_settlement(self):
         changes = self.parent / "changes.txt"
         changes.write_text("END\n")

@@ -49,6 +49,7 @@ function harness(entries: unknown[] = []) {
 	return {
 		ui, ctx, fire,
 		workers: (active: number, queued = 0) => bus.emit("delegate:activity", { active, queued }),
+		jobs: (active: number) => bus.emit("jobs:activity", { active }),
 		thread: (data: unknown) => bus.emit("threads:activity", data),
 		end: (stopReason = "stop") => fire("agent_end", { messages: [{ role: "assistant", stopReason }] }),
 		command: (args: string) => command(args, ctx),
@@ -227,6 +228,28 @@ test("worker drain waits for result delivery, including a slow before_agent_star
 	h.ctx.idle = true;
 	await h.fire("agent_settled");
 	assert.deepEqual(calls(), [start, show("error")]);
+});
+
+test("jobs and workers drain independently even after an interrupted turn", async () => {
+	const h = harness();
+	await h.fire("agent_start");
+	h.jobs(2);
+	h.workers(1);
+	await h.fire("agent_settled", { aborted: true });
+	h.workers(0);
+	await tick();
+	h.jobs(1);
+	await tick();
+	await h.fire("agent_start");
+	h.workers(1);
+	h.jobs(0);
+	await tick();
+	await h.end();
+	await h.fire("agent_settled");
+	h.workers(0);
+	await tick();
+	await h.fire("session_shutdown");
+	assert.deepEqual(calls(), [start, show("finished"), dismiss]);
 });
 
 test("a cancelled worker without a new turn drains; shutdown cancels a pending drain", async () => {

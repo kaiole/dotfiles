@@ -18,6 +18,8 @@
   [managed worktrees](../../picosystem/threads/README.md#managed-git-worktrees), review inherited
   constraints, pause new starts, pick a thread, answer blockers, recover
   assignments and refresh context.
+- [Background jobs](../../picosystem/jobs/README.md) — run a long shell command
+  in standalone Pi, follow its log and cancel it with `/jobs`.
 - [Headless subagents](../../picosystem/delegate/README.md) — choose access
   and model, run tasks in parallel, continue or cancel them, diagnose failures
   and [control worker retention](../../picosystem/delegate/README.md#worker-retention).
@@ -34,6 +36,6 @@
 
 Notifications and sleep share [activity.ts](../../picosystem/activity.ts).
 It tracks blocking UI prompts, compaction, shutdown and active **and queued**
-workers via `delegate:activity`. `agent_end` records an attempt, not completion:
+workers via `delegate:activity`, plus shell jobs and their pending results. `agent_end` records an attempt, not completion:
 wait for final `agent_settled` and worker delivery before reporting idle.
 [Run the offline checks](../../AGENTS.md#verify) to exercise both together.

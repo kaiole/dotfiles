@@ -84,7 +84,7 @@ if command -v node >/dev/null &&
     node -e 'const [major, minor] = process.versions.node.split(".").map(Number);
              if (major < 22 || major === 22 && minor < 19) process.exit(1)'; then
     echo 'Pi: isolated TypeScript tests (no installed Pi or provider)'
-    for pkg in browse dev-memory footer notifi woke split-editor threads; do
+    for pkg in browse dev-memory footer jobs notifi woke split-editor threads; do
         dir=pi/picosystem/$pkg
         if [[ $pkg == split-editor && ! -e $dir/.git ]]; then continue; fi
         echo "  $pkg"

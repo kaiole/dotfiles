@@ -77,6 +77,22 @@ function respond(messages: Message[]): ToolCall | string {
 		assert.match(text(result).trim(), /^[a-f0-9-]+$/);
 		return `Worker answer:${text(result).trim()}`;
 	}
+	if (users.includes("JOB_GUARD")) {
+		if (!result) return call("job", { name: "pending", command: "node -e 'setTimeout(() => {}, 45000)'", timeout: 50 });
+		if (results.length === 1) {
+			assert.match(text(result), /Started job pending/);
+			return call("thread_create", { key: "blocked", name: "blocked", cwd: ".", planned: true, brief: "Do not start" });
+		}
+		if (results.length <= 3) {
+			assert(result.isError && /standalone jobs/.test(text(result)), text(result));
+			if (results.length === 2) return call("thread_handoff", { summary: "Too early", next: "Do not start" });
+		} else assert.match(text(result), /standalone session/);
+		const attempt = users.split("TRY_JOB").length - 1;
+		if (results.length < 3 + attempt) return call("codemode", {
+			code: `return await tools.job({ name: "probe${attempt}", command: "echo unexpected" })`,
+		});
+		return attempt ? `Job ${attempt} denied.` : "Threads denied.";
+	}
 	if (users.includes("PROFILE_ROOT")) {
 		if (!result) return call("thread_create", { key: "later", name: "later", cwd: ".", brief: "DISPATCH_CHILD" });
 		const profiles = ["workspace", "readonly", "web"];
@@ -572,6 +588,11 @@ export default function (pi: ExtensionAPI) {
 	});
 	if (worker) pi.on("tool_execution_update", () => trace("streaming"));
 	pi.on("tool_call", async (event, ctx) => {
+		if (event.toolName === "job" && event.input.name === "probe1") {
+			assert(event.parentToolCallId);
+			trace("job preflight");
+			while (!existsSync(join(root, "allow-job"))) await delay(25);
+		}
 		if (event.toolName === "read" && event.input.path === "switch.txt") {
 			assert(await pi.setModel(ctx.modelRegistry.find("threads-test", "router")!));
 			trace("switched");

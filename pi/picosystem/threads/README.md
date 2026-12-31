@@ -78,6 +78,12 @@ normal package discovery and project trust. Use
 `qpi` first. Launch from the host, not a container or a tmux session routed
 through a custom `default-command` (including ROS).
 
+[Background jobs](../jobs/README.md) are for standalone sessions. Finish or
+cancel them and receive their results before using Threads. Even `/threads`,
+`thread_status` or receiving a [side note](#send-a-reviewed-note-back) can
+register this session as a Threads writer. Once registered, use `bash` or
+start jobs in a separate session, even between assignments or after reload.
+
 Optional top-level settings: `"threads": { "capacity": 3, "global": 6, "workers": 32 }`.
 The default is three executing interactive children per tree with no agent-wide
 cap. Set `global` to limit those children across trees. Reservations count,
@@ -505,7 +511,8 @@ checkouts, a private tmux server and notification stubs. Run just that suite
 with `python3 test/tui.py`. Use `-k thread_selection` to check model and effort
 on fresh, reopened and live sessions, or `-k background` for the combined Delegate and
 Threads cases, including local MCP, pause, interruption, reload, fork,
-compaction and process loss.
+compaction and process loss. `-k job_exclusion` checks standalone jobs against
+first registration, including a nested call during a ledger retry.
 The navigation case uses the existing release
 notifi binary in isolated SSH mode, or skips without it or `script`. No live
 provider or desktop delivery is needed.
