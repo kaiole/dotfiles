@@ -4,8 +4,9 @@
 
 - [Defaults, commands and tools](setup.md) — model and thinking, `/go`,
   skills, Exa sign-in, Roblox Studio and loading extensions.
-- [Terminal and sessions](terminal.md) — edit a draft in nvim, browse and
-  copy the transcript, switch projects, read usage or save a `qpi` chat.
+- [Terminal and sessions](terminal.md) — edit a draft in nvim, [browse, search
+  and copy the transcript](terminal.md#browse-the-transcript), switch projects,
+  read usage or save a `qpi` chat.
 - [Private memory and idea completion](memory.md) — what the model sees,
   when Pi syncs and how `@` picks notes alongside files.
 - [Interactive threads](../../picosystem/threads/README.md) — delegate to

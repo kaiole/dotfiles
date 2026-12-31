@@ -11,10 +11,39 @@ these shortcuts:
   replaces the draft, `:cq` keeps the original.
 - `ctrl+f` opens [tmux-sessionizer](../../../scripts/tmux-sessionizer/tmux-sessionizer)
   from [inside tmux](../../picosystem/tmux-sessionizer/index.ts).
-- `ctrl+b` [browses the fullscreen transcript](../../picosystem/browse/index.ts)
-  with Vim motions. `/` searches, `n/N` repeat, `v/V` select, `y` copies,
-  `G` resumes following output and `q` returns to the draft. See
-  [clipboard routing](../../../docs/features/clipboard.md) for where copies go.
+- `ctrl+b` [browses the fullscreen transcript](#browse-the-transcript).
+
+## Browse the transcript
+
+Press **Ctrl+B** to pause following output. [Browse](../../picosystem/browse/index.ts)
+works on rendered rows, including wraps. `q` returns to the draft; `Esc` or
+`Ctrl+C` cancels a pending command, search or selection without quitting.
+
+| Keys | Action |
+| --- | --- |
+| `h j k l`, `0 ^ $` | Move by character or row; go to the start, first nonblank or end of the row |
+| `w b e`, `W B E` | Move by word; uppercase treats paths and other nonblank runs as one word |
+| `f F`, `t T`, then a character | Find forward/backward on this row, or stop just short; `;` repeats, `,` reverses |
+| `{ }`, `Ctrl+U` / `Ctrl+D` | Jump by paragraph or half a page |
+| `gg`, `G`, `42G` | Jump to the start, resume following at the end, or go to row 42 |
+| `zt zz zb` | Put the cursor row at the top, middle or bottom of the view |
+| `/`, `?` | Preview a literal search forward or backward. Uppercase in the query makes it case-sensitive. Enter accepts |
+| `*`, `#`, `n`, `N` | Find the word under the cursor forward/backward; repeat the last search in the same/opposite direction |
+
+**Fuzzy search:** press **Ctrl+P** in browse mode and type part of a line.
+The [picker](../../picosystem/browse/picker.ts) ranks nonblank rows, newest
+first on ties. Move with ↑/↓ or Ctrl+P/Ctrl+N; Enter jumps to the selected
+row, Esc cancels. This keeps the previous `n`/`N` search. Reopen the picker
+to include new output.
+
+**Copy:** `yy` copies one row, `3yy` copies three. Combine `y` with a motion
+(`yw`, `y$`, `yG`) or use `v` / `V` to select characters / rows, `o` to
+swap ends and `y` to copy. Counts work with motions too, e.g. `2f:`.
+[Text objects](../../picosystem/browse/objects.ts) work after `y` or in a
+selection: `yiw` copies a word, `yiW` a nonblank run, `yi"` the contents of
+quotes and `ya(` a pair of parentheses with its contents. Use `i` for inside
+or `a` for around words, single/double quotes, backticks and `() [] {} <>`.
+See [clipboard routing](../../../docs/features/clipboard.md) for where copies go.
 
 Keep private Pi TUI dependencies in [viewport.ts](../../picosystem/browse/viewport.ts).
 After Pi upgrades, use the [fullscreen probe](../../../scripts/pi-check/probe.ts)

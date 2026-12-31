@@ -222,7 +222,7 @@ async function main() {
       assert.ok(host.tools.includes(name), `missing ${name}`);
     }
   });
-  await check('fullscreen scroll, selection and copy', () => assert.ifError(host.browseError));
+  await check('fullscreen scroll, selection, copy and fuzzy picker', () => assert.ifError(host.browseError));
   await check('extension types against installed Pi', () => types(host.dir));
   await check('RPC: handoff, ephemeral → saved session, compaction, notifications', session);
   for (const name of [...packages, 'immortalize']) {

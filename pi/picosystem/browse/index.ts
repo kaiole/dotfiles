@@ -1,22 +1,26 @@
 import type { ExtensionAPI, ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
 import {
 	type Component,
-	decodeKittyPrintable,
+	decodePrintableKey,
+	getKeybindings,
 	isKeyRelease,
 	matchesKey,
+	type OverlayHandle,
 	stripTerminalSequences,
 	type TUI,
 	truncateToWidth,
 	visibleWidth,
 } from "@earendil-works/pi-tui";
 import { Browser, type Key, type Range } from "./browser.ts";
-import { cellAt, Doc, firstNonBlank, type Pos } from "./motions.ts";
+import { cellAt, Doc, firstNonBlank, type Pos, segmenter } from "./motions.ts";
+import { linePicker } from "./picker.ts";
 import { Viewport } from "./viewport.ts";
 
 const PASTE_START = "\x1b[200~";
 const PASTE_END = "\x1b[201~";
 
 interface Session {
+	picker?: OverlayHandle;
 	readonly viewport: Viewport;
 	browser: Browser;
 	/** Component focused on entry; input passes through while something else has focus. */
@@ -41,10 +45,10 @@ function decode(data: string): Key[] {
 	if (matchesKey(data, "ctrl+d")) return [{ type: "ctrlD" }];
 	if (matchesKey(data, "enter")) return [{ type: "enter" }];
 	if (matchesKey(data, "backspace")) return [{ type: "backspace" }];
-	const printable = decodeKittyPrintable(data);
+	const printable = decodePrintableKey(data);
 	if (printable !== undefined) return [{ type: "char", char: printable }];
 	if (/[\x00-\x1f\x7f]/.test(data)) return [];
-	return Array.from(data, (char) => ({ type: "char", char }));
+	return Array.from(segmenter.segment(data), ({ segment }) => ({ type: "char", char: segment }));
 }
 
 /** Initial cursor: the last one if still on screen, else the last visible non-empty row. */
@@ -71,14 +75,15 @@ export default function browse(pi: ExtensionAPI): void {
 			const { browser, viewport } = session;
 			const search = browser.searching;
 			let left: string;
-			if (search) left = theme.fg("accent", `/${search.query}`) + theme.inverse(" ");
+			if (search) left = theme.fg("accent", `${search.forward ? "/" : "?"}${search.query}`) + theme.inverse(" ");
 			else {
 				const mode = { normal: "BROWSE", visual: "VISUAL", visualLine: "VISUAL LINE" }[browser.mode];
 				left = theme.bold(theme.fg("accent", `-- ${mode} --`));
 				if (browser.message) left += `  ${theme.fg("warning", browser.message)}`;
 			}
 			const rows = viewport.lines().length;
-			const right = theme.fg("dim", `${browser.pending}  ${browser.cursor.row + 1}/${rows}  q quit`);
+			const hint = width >= 56 && !search ? "  ^P find line" : "";
+			const right = theme.fg("dim", `${browser.pending}  ${browser.cursor.row + 1}/${rows}${hint}  q quit`);
 			const gap = Math.max(1, width - visibleWidth(left) - visibleWidth(right));
 			return [truncateToWidth(left + " ".repeat(gap) + right, width)];
 		},
@@ -99,6 +104,7 @@ export default function browse(pi: ExtensionAPI): void {
 	function exit(): void {
 		if (!session) return;
 		const { viewport, browser } = session;
+		session.picker?.hide();
 		lastCursor = browser.cursor;
 		session = undefined;
 		viewport.clearSelection();
@@ -126,22 +132,40 @@ export default function browse(pi: ExtensionAPI): void {
 		show(viewport, doc, session.browser.selection());
 	}
 
-	function step(current: Session, key: Key): void {
+	function step(current: Session, key: Key, doc = toDoc(current.viewport.lines())): void {
 		const { viewport, browser } = current;
-		const frame = { doc: toDoc(viewport.lines()), top: viewport.top, height: viewport.height };
+		const frame = { doc, top: viewport.top, height: viewport.height };
 		if (frame.doc.rows === 0) return;
 		const result = browser.handle(key, frame);
 		if (result.exit) {
 			exit();
 			return;
 		}
-		if (result.yank) {
-			show(viewport, frame.doc, result.yank);
-			void viewport.copySelection();
-		}
+		if (result.yank) void viewport.copyText(doc.selectedText(result.yank));
 		if (result.follow) viewport.scrollTo(result.top ?? frame.top, true);
 		else if (result.top !== undefined && result.top !== frame.top) viewport.scrollTo(result.top, false);
 		show(viewport, frame.doc, browser.selection());
+	}
+
+	// Own the overlay synchronously: Enter and a following yy may arrive in
+	// one input batch. Both focus and cursor must change before the next key.
+	function pick(current: Session): void {
+		if (!tui || !theme) return;
+		const { viewport, browser } = current;
+		const snapshot = toDoc(viewport.lines());
+		const picker = linePicker(snapshot, tui, theme, getKeybindings(), (row) => {
+			current.picker?.hide();
+			current.picker = undefined;
+			if (session !== current || row === undefined) return;
+			const doc = toDoc(viewport.lines());
+			if (doc.text(row) !== snapshot.text(row)) {
+				browser.message = "Transcript changed; reopen the line picker";
+				viewport.requestRender();
+				return;
+			}
+			step(current, { type: "jump", row }, doc);
+		});
+		current.picker = tui.showOverlay(picker, { width: "100%" });
 	}
 
 	function onInput(data: string): { consume: boolean } | undefined {
@@ -150,6 +174,10 @@ export default function browse(pi: ExtensionAPI): void {
 		const { viewport } = current;
 		if (viewport.hasOverlay() || viewport.focused() !== current.focus) return undefined;
 		if (isKeyRelease(data)) return { consume: true };
+		if (matchesKey(data, "ctrl+p") && !current.browser.searching && !current.browser.pending) {
+			pick(current);
+			return { consume: true };
+		}
 		for (const key of decode(data)) {
 			if (session !== current) break;
 			step(current, key);

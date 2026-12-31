@@ -1,7 +1,7 @@
 /**
- * The three things browse needs from the fullscreen viewport that pi-tui keeps
- * private: the transcript's content lines, setting the text selection, and
- * scrolling without follow. On stock pi these are reached through TuiAltScreen
+ * Browse needs the transcript's content lines, setting the selection,
+ * scrolling without follow, and copying text without trimming selected spaces.
+ * On stock pi these are reached through TuiAltScreen
  * internals, so this file is the only one that breaks if they change.
  */
 import { type Component, isViewportTUI, type ScrollView, type TUI } from "@earendil-works/pi-tui";
@@ -19,14 +19,14 @@ interface Box {
 	readonly scrollContentLines?: readonly string[];
 }
 
-/** TuiAltScreen as of pi 1.10.0, including the private members browse reads. */
+/** TuiAltScreen as of pi 1.12.0, including the private members browse reads. */
 interface AltScreen extends TUI {
 	currentLayout?: { readonly root: Box };
 	selectionAnchor?: SelectionPoint;
 	selectionFocus?: SelectionPoint;
 	getPrimaryScrollView(): ScrollView;
 	getFocusedComponent(): Component | null;
-	copyActiveSelectionToClipboard(): Promise<boolean>;
+	copyTextToClipboard(text: string): Promise<boolean>;
 	resetTextSelection(): void;
 }
 
@@ -36,7 +36,7 @@ function isAltScreen(tui: TUI): tui is AltScreen {
 		"currentLayout" in tui &&
 		"selectionAnchor" in tui &&
 		typeof Reflect.get(tui, "getPrimaryScrollView") === "function" &&
-		typeof Reflect.get(tui, "copyActiveSelectionToClipboard") === "function"
+		typeof Reflect.get(tui, "copyTextToClipboard") === "function"
 	);
 }
 
@@ -101,9 +101,9 @@ export class Viewport {
 		this.#tui.requestRender();
 	}
 
-	/** Copies the current selection; the text is taken before this returns. */
-	copySelection(): Promise<boolean> {
-		return this.#tui.copyActiveSelectionToClipboard();
+	/** Same clipboard routing and feedback as mouse selection, without trimEnd(). */
+	copyText(text: string): Promise<boolean> {
+		return this.#tui.copyTextToClipboard(text);
 	}
 
 	focused(): Component | null {
