@@ -29,7 +29,7 @@ apps. [`./check`](docs/checks.md) runs offline without applying the config.
 | `ghostty/` | [Ghostty](https://ghostty.org/) | both |
 | `yazi/` | [Yazi](https://github.com/sxyazi/yazi) | both |
 | `sioyek/` | [Sioyek](https://sioyek.info/) (PDF reader) | both |
-| `pz/` | PDF sync and picker | both |
+| `kat/` | kat PDF and EPUB reader settings | both |
 | `git/` | Global Git config and ignores | both |
 | `fastfetch/`, `btop/` | fastfetch, btop (theme only) | both |
 | `ruff/` | ruff (fallback Python format settings) | both |

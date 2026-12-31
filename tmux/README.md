@@ -35,7 +35,10 @@ window/split binds through [ros-tmux](../scripts/tmux-sessionizer/ros-tmux).
   `~/mem`) opens shell, vim and agent with vim focused. The default is
   [zsh](../scripts/tmux-sessionizer/presets/zsh); books and papers use
   [read](../scripts/tmux-sessionizer/presets/read), media folders
-  [yazi](../scripts/tmux-sessionizer/presets/yazi).
+  [yazi](../scripts/tmux-sessionizer/presets/yazi). The `read` preset opens
+  the first top-level PDF in a `kat` window and focuses vim. It uses
+  `~/personal/vibes/kat/reader/build/release/desktop/kat` on Linux and
+  `build/mac/desktop/kat` in the same checkout on macOS.
   [agent](../scripts/tmux-sessionizer/presets/agent) (vibes, dotfiles, prod,
   cfc) gives one shell named agent, not an automatic model call.
 

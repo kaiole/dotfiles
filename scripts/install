@@ -50,7 +50,7 @@ links=(
   'all    yazi                              .config/yazi'
   'all    git                               .config/git'
   'all    ruff                              .config/ruff'
-  'all    pz                                .config/pz'
+  'all    kat                               .config/kat'
   'all    sioyek                            .config/sioyek'
   'all    fastfetch                         .config/fastfetch'
   'all    btop/themes                       .config/btop/themes'
