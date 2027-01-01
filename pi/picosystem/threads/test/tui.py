@@ -596,6 +596,23 @@ class ThreadsTUI(unittest.TestCase):
         self.wait("separate assignment", lambda: "Fresh scope verified." in self.screen(parent))
         self.assertEqual(self.events.read_text().count(" call thread_complete"), 2)
 
+    def test_job_exclusion_status_preview(self):
+        parent, session = self.start_coordinator("JOB_PREVIEW",
+            packages=[str(THREADS), str(THREADS.parent / "jobs"), str(THREADS.parent / "notifi")])
+        self.send(parent, "CHECK_AGAIN")
+        self.wait("review while running", lambda: "Reviewed during job." in self.screen(parent))
+        self.send(parent, "/jobs cancel after-status")
+        self.wait("cancellation delivered", lambda: "after-status · cancelled" in self.screen(parent))
+        self.assertFalse((self.agent / "threads.db").exists())
+
+        # A standalone review in the copied transcript isn't thread history.
+        transcript, = (self.agent / "sessions").rglob(f"*_{session}.jsonl")
+        fork = self.open("--fork", transcript)
+        self.wait("fork ready", lambda: f"{fork} register-pi" in self.events.read_text() and "mock" in self.screen(fork))
+        self.send(fork, "FORK_JOB")
+        self.wait("job in standalone fork", lambda: f"{fork} reply Fork job started." in self.events.read_text())
+        self.assertFalse((self.agent / "threads.db").exists())
+
     def test_job_exclusion(self):
         # Jobs starts first. Its session_start must still reach the Threads factory listener.
         parent, session = self.start_coordinator("JOB_GUARD", defaultTools=["+codemode"],

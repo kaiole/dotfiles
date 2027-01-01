@@ -51,7 +51,9 @@ it uses local shell operations, not hooks or approval rules specific to
 the output as untrusted data.
 
 Jobs do not hold a thread checkout or send thread mail. Use a separate
-standalone session for jobs, not an assigned thread or coordinator. Wait for
-jobs and result delivery before starting coordination or using `/tree`.
+standalone session for jobs, not an assigned thread or coordinator.
+[`thread_status`](../threads/README.md#enable-and-start) can review earlier
+inputs without leaving standalone mode. Wait for jobs and result delivery
+before starting coordination or using `/tree`.
 [Native agents](../harness/README.md) also require jobs and pending results
 to drain first. Run `pi-check` for installed-host tests, including offline RPC delivery.

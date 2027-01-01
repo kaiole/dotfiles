@@ -27,7 +27,11 @@ function standalone() {
 function threadHistory(entry: SessionEntry) {
   if (entry.type === "custom_message") return entry.customType === "thread-mail" || entry.customType === "thread-next";
   if (entry.type !== "message" || entry.message.role !== "toolResult") return false;
-  return entry.message.toolName.startsWith("thread_") || !!(entry.message.details as { threadWorker?: string })?.threadWorker;
+  const { toolName, details } = entry.message;
+  // Only a known standalone preview is safe to ignore on fork. Keep legacy
+  // and coordinated status results subject to the normal ownership checks.
+  if (toolName === "thread_status" && (details as { standaloneReview?: boolean })?.standaloneReview === true) return false;
+  return toolName.startsWith("thread_") || !!(details as { threadWorker?: string })?.threadWorker;
 }
 
 export default function threads(pi: ExtensionAPI) {
@@ -51,19 +55,23 @@ export default function threads(pi: ExtensionAPI) {
     check(!jobsPending?.(), "Finish or cancel standalone jobs and receive their results before using Threads.");
   }
 
-  function member(ctx: ExtensionContext) {
+  function registered(ctx: ExtensionContext) {
     check(!unavailable, "Thread ledger unavailable. Repair it before retrying in a fresh Pi.");
     check(!disabled && ctx.mode === "tui" && ctx.sessionManager.getSessionFile(),
       "Threads require interactive Pi with a saved session. Run /immortalize in qpi.");
-    if (!current) {
-      checkJobs(); // Also covers a side note claiming its first writer.
-      check(ctx.model?.provider !== "harness", "Select a regular Pi model before registering with Threads.");
-      const db = new Store(path);
-      try { current = new Member(pi, ctx, db, dir); }
-      catch (error) { db.close(); throw error; }
-      current.standaloneWorkers = standaloneWorkers;
-      current.link = link;
-    }
+    return current;
+  }
+
+  function member(ctx: ExtensionContext) {
+    const existing = registered(ctx);
+    if (existing) return existing;
+    checkJobs(); // Also covers a side note claiming its first writer.
+    check(ctx.model?.provider !== "harness", "Select a regular Pi model before registering with Threads.");
+    const db = new Store(path);
+    try { current = new Member(pi, ctx, db, dir); }
+    catch (error) { db.close(); throw error; }
+    current.standaloneWorkers = standaloneWorkers;
+    current.link = link;
     return current;
   }
 
@@ -293,13 +301,13 @@ export default function threads(pi: ExtensionAPI) {
     disconnect();
     return current?.shutdown();
   });
-  // The first thread command/tool also claims an ordinary Pi session.
+  // Only registration needs to reserve admission against standalone jobs.
   async function acquire(ctx: ExtensionContext) {
     admitting++;
     try { return await retryBusy(() => member(ctx), ctx.signal); }
     finally { admitting--; }
   }
-  registerTools(pi, acquire, conversation);
+  registerTools(pi, acquire, registered, conversation);
   registerCommand(pi, acquire);
   registerSides(pi, dir, () => {
     check(!disabled, "No session ownership");

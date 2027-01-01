@@ -25,7 +25,8 @@ function result<T>(text: string, details: T, terminate = false) {
   return { content: [{ type: "text" as const, text: content + (truncated ? "\n[Truncated; inspect /threads for details]" : "") }], details, terminate };
 }
 
-export function registerTools(pi: ExtensionAPI, member: (ctx: ExtensionContext) => Promise<Member>, conversation: Conversation) {
+export function registerTools(pi: ExtensionAPI, member: (ctx: ExtensionContext) => Promise<Member>,
+  registered: (ctx: ExtensionContext) => Member | undefined, conversation: Conversation) {
   function directive(m: Member, review?: Review) {
     if (!m.current() && !m.assigned) return conversation.directive(m.ctx.sessionManager, m.db.thread(m.id)!.anchor, review);
   }
@@ -100,7 +101,8 @@ export function registerTools(pi: ExtensionAPI, member: (ctx: ExtensionContext) 
     description: "Inspect this assignment, authority, inbox and child decisions (50 KB/2000 lines). Before first delegation or handoff, review earlier directions for the assignment. Do not poll.",
     parameters: Type.Object({ offset: Type.Optional(Type.Integer({ minimum: 0, description: "Next conversation review offset if provided" })) }),
     async execute(_id, p, _signal, _update, ctx) {
-      const m = await member(ctx);
+      const m = registered(ctx);
+      if (!m) return result(conversation.preview(ctx.sessionManager, null, p.offset), { standaloneReview: true });
       const job = m.current();
       if (!job) return result(conversation.preview(ctx.sessionManager, m.db.thread(m.id)!.anchor, p.offset), {});
       if (!job.admitted) return result("No admitted assignment.", {});

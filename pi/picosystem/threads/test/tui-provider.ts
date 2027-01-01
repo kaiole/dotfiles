@@ -77,6 +77,23 @@ function respond(messages: Message[]): ToolCall | string {
 		assert.match(text(result).trim(), /^[a-f0-9-]+$/);
 		return `Worker answer:${text(result).trim()}`;
 	}
+	if (users.includes("JOB_PREVIEW")) {
+		if (!result) return call("thread_status", {});
+		assert(!result.isError, text(result));
+		if (users.includes("FORK_JOB")) {
+			return result.toolName === "job" ? "Fork job started." : call("job", { name: "fork", command: "echo ok" });
+		}
+		if (results.length === 1) {
+			assert.match(text(result), /No admitted assignment/);
+			return call("job", { name: "after-status", command: "node -e 'setTimeout(() => {}, 45000)'", timeout: 50 });
+		}
+		if (result.toolName === "job") {
+			assert.match(text(result), /Started job after-status/);
+			return users.includes("CHECK_AGAIN") ? call("thread_status", {}) : "Job running.";
+		}
+		assert.match(text(result), /"id":"[^"]+","text":"JOB_PREVIEW"/);
+		return "Reviewed during job.";
+	}
 	if (users.includes("JOB_GUARD")) {
 		if (!result) return call("job", { name: "pending", command: "node -e 'setTimeout(() => {}, 45000)'", timeout: 50 });
 		if (results.length === 1) {
