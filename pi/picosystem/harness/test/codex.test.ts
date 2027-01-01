@@ -3,7 +3,7 @@ import test from "node:test";
 import { setImmediate as tick } from "node:timers/promises";
 import type { Run } from "../child.ts";
 import { codex } from "../codex.ts";
-import { Failure, type Turn } from "../turn.ts";
+import { Failure, type CodexInfo, type Turn } from "../turn.ts";
 
 const threadId = "thread-1", turnId = "turn-2", cwd = "/fixture", text = " --latest \n💡 literal text \n";
 const ids = { threadId, turnId }, startedAtMs = 1_700_000_000_000;
@@ -315,6 +315,48 @@ test("Codex: progress and native context wait for exact IDs, stay out of transcr
   assert.equal(f.status.length, 2);
   assert.ok(!f.status.join("").includes("private"));
   assert.deepEqual(f.output, [answer.text]);
+});
+
+test("Codex: live footer binds to the exact turn and keeps only numeric main quota windows", async () => {
+  const frames: CodexInfo[] = [];
+  const f = fixture({ onCodexInfo(info) { frames.push(info); } });
+  const limits = (rateLimits: unknown) => f.send({ method: "account/rateLimits/updated", params: { rateLimits } });
+  const primary = { usedPercent: 13, resetsAt: 2000000000, windowDurationMins: 300 };
+  const secondary = { ...primary, usedPercent: 37, windowDurationMins: 10080 };
+  limits({ primary });
+  const id = await f.prompt();
+  f.event("thread/tokenUsage/updated", { tokenUsage: { last: { totalTokens: 17 }, modelContextWindow: 100000 } });
+  assert.deepEqual(frames, []);
+  f.send({ id, result: started });
+  await tick();
+  assert.deepEqual(frames, [readback, { ...readback, last: 17, window: 100000 }]);
+  f.event("thread/tokenUsage/updated", { turnId: "stale", tokenUsage: {} });
+  f.event("thread/settings/updated", { threadId: "other", threadSettings: { ...updated, effort: "low" } });
+  limits({ limitId: "other", primary });
+  limits({ primary: { ...primary, resetsAt: "never" }, secondary: { ...secondary, usedPercent: -5 } });
+  assert.equal(frames.length, 2);
+  limits({ limitId: "codex", primary: { ...primary, private: "secret" }, credits: "secret" });
+  limits({ primary: null, secondary });
+  f.event("thread/settings/updated", { threadSettings: { ...updated, effort: "persistent" } });
+  const expected = { ...readback, last: 17, window: 100000, effort: "persistent", limits: { primary, secondary } };
+  assert.deepEqual(frames.at(-1), expected);
+  assert.deepEqual((await f.success()).codex, expected);
+  limits({ primary: secondary });
+  assert.equal(frames.length, 5);
+});
+
+test("Codex: a default model reroute updates only the live identity, not the resume checkpoint", async () => {
+  const frames: CodexInfo[] = [];
+  const f = fixture({ onCodexInfo(info) { frames.push(info); } });
+  await f.start();
+  f.event("model/rerouted", { toModel: "other", turnId: "previous" });
+  f.event("model/rerouted", { toModel: "invalid id" });
+  assert.deepEqual(frames, [readback]);
+  f.event("model/rerouted", { fromModel: ready.model, toModel: "alternate" });
+  assert.equal(frames.at(-1)?.model, "alternate");
+  f.event("thread/tokenUsage/updated", { tokenUsage: { last: { totalTokens: 8 } } });
+  assert.deepEqual(frames.at(-1), { ...readback, model: "alternate", last: 8 });
+  assert.deepEqual((await f.success()).codex, { ...readback, last: 8 });
 });
 
 test("Codex: never expose untrusted or stale settings in result", async () => {

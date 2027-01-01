@@ -61,6 +61,21 @@ function usage(value: unknown): Result["usage"] {
   }
 }
 
+// Sparse, unsolicited account updates have no thread/turn ID. Keep just
+// numeric windows for the main quota, never account, credit or plan data.
+function limits(info: CodexInfo, value: unknown) {
+  const data = fields(value);
+  if (data.limitId != null && data.limitId !== "codex") return;
+  for (const key of ["primary", "secondary"] as const) {
+    const { usedPercent, resetsAt, windowDurationMins } = fields(data[key]);
+    if (typeof usedPercent !== "number" || !Number.isInteger(usedPercent) || usedPercent < 0 || usedPercent > 100 ||
+        typeof resetsAt !== "number" || !Number.isSafeInteger(resetsAt) || resetsAt <= 0 || resetsAt > 8.64e12) continue;
+    const duration = typeof windowDurationMins === "number" && Number.isSafeInteger(windowDurationMins) && windowDurationMins > 0
+      ? windowDurationMins : undefined;
+    info.limits = { ...info.limits, [key]: { usedPercent, resetsAt, windowDurationMins: duration } };
+  }
+}
+
 export async function codex(turn: Turn, launch: Run = run): Promise<Result> {
   if ((turn.resume !== undefined && !validId(turn.resume)) || (turn.model !== undefined && !validId(turn.model))) {
     throw new Failure("Invalid Codex thread or model ID.");
@@ -74,6 +89,11 @@ export async function codex(turn: Turn, launch: Run = run): Promise<Result> {
     let threadId: string | undefined, turnId: string | undefined;
     let sending = false, finished = false, displayed = false, answered = false;
     const info: CodexInfo = {};
+    let rerouted: string | undefined;
+    function publish() {
+      // A per-turn route isn't the model setting for the next resume.
+      if (turnId && active()) turn.onCodexInfo?.(rerouted ? { ...info, model: rerouted } : { ...info });
+    }
     const progress = activity(turn, info);
     let loaded: { model: string; provider: string } | undefined;
     const preflight: [string, Fields][] = [];
@@ -100,6 +120,7 @@ export async function codex(turn: Turn, launch: Run = run): Promise<Result> {
       const settings = fields(p.threadSettings);
       verify(settings, fields(settings.sandboxPolicy), turn);
       configured(settings, settings.effort);
+      publish();
     }
 
     let reviewing: { itemId: string; requestId: string | number } | undefined;
@@ -165,12 +186,19 @@ export async function codex(turn: Turn, launch: Run = run): Promise<Result> {
           break;
         case "model/rerouted":
           if ((turn.model || loaded) && p.toModel !== (turn.model ?? loaded?.model)) throw new Failure("Codex rerouted the selected model.");
+          if (validId(p.toModel)) {
+            rerouted = p.toModel;
+            publish();
+          }
           break;
         case "turn/plan/updated":
         case "turn/diff/updated":
         case "thread/tokenUsage/updated":
-          if (method === "thread/tokenUsage/updated" && !turn.resume) tokens = usage(p.tokenUsage);
           progress(method, p);
+          if (method === "thread/tokenUsage/updated") {
+            if (!turn.resume) tokens = usage(p.tokenUsage);
+            publish();
+          }
           break;
         case "item/started":
         case "item/completed": {
@@ -210,6 +238,12 @@ export async function codex(turn: Turn, launch: Run = run): Promise<Result> {
       notify(method, params) {
         const p = fields(params);
         if (!active()) return;
+        if (method === "account/rateLimits/updated" && sending && p.threadId == null && p.turnId == null) {
+          const previous = info.limits;
+          limits(info, p.rateLimits);
+          if (previous !== info.limits) publish();
+          return;
+        }
         if (threadId && p.threadId !== threadId) {
           // An unidentifiable operation change cannot safely be treated as
           // belonging to a different thread during a permission review.
@@ -326,6 +360,7 @@ export async function codex(turn: Turn, launch: Run = run): Promise<Result> {
     })).turn);
     if (!validId(start.id) || start.status !== "inProgress" || start.error != null || !active()) throw incomplete();
     turnId = start.id;
+    publish();
     for (const [method, p] of early) consume(method, p);
     early.length = 0;
     await terminal;

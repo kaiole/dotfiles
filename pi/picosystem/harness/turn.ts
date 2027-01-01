@@ -2,8 +2,16 @@ export type Vendor = "codex" | "claude" | "antigravity";
 
 export type Speed = "fast" | "standard" | "ultrafast" | "flex";
 export interface CodexOptions { speed?: Speed; effort?: string }
-// Observations from a successful native turn, not claims about a billed tier.
-export interface CodexInfo { model?: string; effort?: string; serviceTier?: string; last?: number; window?: number }
+// Display observations only. The base tier is not a receipt for the turn.
+export interface CodexLimit { usedPercent: number; resetsAt: number; windowDurationMins?: number }
+export interface CodexInfo {
+  model?: string;
+  effort?: string;
+  serviceTier?: string;
+  last?: number;
+  window?: number;
+  limits?: Partial<Record<"primary" | "secondary", CodexLimit>>;
+}
 
 export interface Turn {
   codex?: Readonly<CodexOptions>;
@@ -16,6 +24,7 @@ export interface Turn {
   delta(text: string): void;
   status(label: string): void;
   confirm(title: string, details: string): Promise<boolean>;
+  onCodexInfo?(info: Readonly<CodexInfo>): void;
   onDisconnect?(): void;
 }
 
