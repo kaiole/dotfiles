@@ -15,6 +15,14 @@ List individual skill directories in settings; never discover the whole tree.
 See [agent instructions and skill exposure](../../../docs/features/agents.md)
 for commands and the split between Pi and Claude Code.
 
+## Native agents
+
+Use [native agents](../../picosystem/harness/README.md) with
+`/model harness/codex`, `/model harness/claude` or
+`/model harness/antigravity`. Optional official CLIs handle sign-in,
+permissions and tools independently. No change to the default provider.
+Use `/harness` for status and `/harness reset` to start a new native history.
+
 ## Exa sign-in
 
 Of Exa's tools, the [native MCP configuration](../../config/mcp.json) exposes
@@ -71,7 +79,8 @@ Run [`pi-check`](../../../scripts/pi-check/pi-check.mjs) from anywhere. It check
 links, binaries, installed schemas, the local model catalog, discovery,
 types against the installed host and package tests. It runs real Pi offline
 with a mock model, temporary sessions, a local MCP fixture, stub notifications
-and a fake terminal and clipboard. The [thread tests](../../picosystem/threads/README.md#verify)
+and a fake terminal and clipboard. The native-agent check runs the installed SDK
+against a fake CLI with a disposable home and PATH. The [thread tests](../../picosystem/threads/README.md#verify)
 also run interactive Pi on isolated tmux servers. The RPC probe can briefly
 take real idle locks. No automatic installs; failures exit nonzero, optional
 omissions warn. For native UI checks, try `ctrl+b`, `/notifi test`, `/woke` and `/immortalize` in `qpi`

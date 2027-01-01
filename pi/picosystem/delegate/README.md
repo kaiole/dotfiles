@@ -22,6 +22,7 @@ For each `subagent` task choose a capability profile, an exact `provider/model`
 and a supported thinking level. The [tool description](index.ts) lists discovered
 profiles. Workers and [interactive threads](../threads/README.md#model-and-thinking)
 share [model validation and Luna/Sol/Astra guidance](src/selection.ts).
+[Native agents](../harness/README.md) cannot be worker models.
 The first slash separates the provider from the model ID. A
 [worker check](src/worker-selection.ts) rejects a different provider, model
 or thinking level before the worker runs, even if the CLI found a fuzzy match.

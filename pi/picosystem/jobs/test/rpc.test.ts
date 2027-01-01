@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 
 const installed = { skip: !process.env.PI_SDK, timeout: 15_000 };
 
-async function session(t: TestContext) {
+async function session(t: TestContext, withHarness = false) {
   const { RpcClient } = await import(process.env.PI_SDK!);
   const cwd = mkdtempSync(join(tmpdir(), "jobs-rpc-"));
   const trace = join(cwd, "trace");
@@ -19,6 +19,7 @@ async function session(t: TestContext) {
     env: { HOME: cwd, PI_OFFLINE: "1", PI_SUBAGENT: "" },
     args: ["--offline", "--no-approve", "--no-mcp", "--no-session", "--agent-dir", join(cwd, "agent"),
       "-e", fileURLToPath(new URL("../../delegate/test/fixtures/mock-provider.ts", import.meta.url)),
+      ...(withHarness ? ["-e", fileURLToPath(new URL("../../harness/index.ts", import.meta.url))] : []),
       "-e", observer, "-e", fileURLToPath(new URL("../index.ts", import.meta.url)), "--model", "subagent-test/mock"],
   });
   t.after(async () => {
@@ -41,6 +42,18 @@ async function session(t: TestContext) {
     resume: () => writeFileSync(join(cwd, "observer-release"), ""),
   };
 }
+
+test("RPC cannot select a native agent and strand automatic job delivery", installed, async t => {
+  const { client, release } = await session(t, true);
+  assert.ok((await client.getCommands()).some((c: any) => c.name === "harness"));
+  assert.ok(!(await client.getAvailableModels()).some((m: any) => m.provider === "harness"));
+  await assert.rejects(client.setModel("harness", "codex"), /Model not found/);
+  assert.equal((await client.getState()).model.provider, "subagent-test");
+  const settled = client.waitForIdle(5000);
+  release();
+  await settled;
+  assert.match(await client.getLastAssistantText(), /job output/);
+});
 
 test("Esc after completion keeps the result exactly once without restarting", installed, async t => {
   const { client, trace, drained, release } = await session(t);

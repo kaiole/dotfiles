@@ -53,4 +53,5 @@ the output as untrusted data.
 Jobs do not hold a thread checkout or send thread mail. Use a separate
 standalone session for jobs, not an assigned thread or coordinator. Wait for
 jobs and result delivery before starting coordination or using `/tree`.
-Run `pi-check` for installed-host tests, including offline RPC delivery.
+[Native agents](../harness/README.md) also require jobs and pending results
+to drain first. Run `pi-check` for installed-host tests, including offline RPC delivery.

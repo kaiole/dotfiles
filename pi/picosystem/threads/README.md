@@ -39,6 +39,9 @@ For a fresh `thread_create`, choose **both** an exact `model` (for example
 `openai-codex/gpt-6.3-astra`) and a supported `thinking` level (for example
 `high`). Threads and subagents share [selection guidance and validation](../delegate/src/selection.ts).
 The first slash separates provider from model; model IDs may contain slashes.
+[Native agents](../harness/README.md) are standalone only: not for assignments,
+workers or side chats. Select a regular Pi model before registering with
+Threads. Registered sessions cannot switch into a native agent.
 The coordinator checks the pair before queueing work or preparing a worktree.
 `thread_start` keeps the planned choice. Retrying a decision key with a
 different selection is an error.

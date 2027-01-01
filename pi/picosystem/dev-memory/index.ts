@@ -155,6 +155,7 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.on("context_with_system", async ({ messages }, ctx) => {
+		if (ctx.model?.provider === "harness") return; // No Pi context goes to native agents.
 		const section = await (snapshot ??= refresh(ctx));
 		// Pi gives us a request-local copy. Older sessions may also have saved
 		// section updates (including removals) that would override the new index.

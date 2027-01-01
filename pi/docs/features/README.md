@@ -4,6 +4,8 @@
 
 - [Defaults, commands and tools](setup.md) — model and thinking, `/go`,
   skills, Exa sign-in, Roblox Studio and loading extensions.
+- [Native agents](../../picosystem/harness/README.md) — run Codex, Claude Code
+  or Google Antigravity from the Pi editor with separate CLI histories.
 - [Terminal and sessions](terminal.md) — edit a draft in nvim, [browse, search
   and copy the transcript](terminal.md#browse-the-transcript), switch projects,
   read usage or save a `qpi` chat.

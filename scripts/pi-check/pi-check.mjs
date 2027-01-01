@@ -18,7 +18,7 @@ const home = join(homedir(), '.pi/agent');
 const extensions = join(repo, 'pi/picosystem');
 const probe = join(import.meta.dirname, 'probe.ts');
 const mock = join(extensions, 'delegate/test/fixtures/mock-provider.ts');
-const packages = ['pdf-reader', 'split-editor', 'footer', 'threads', 'notifi', 'delegate', 'jobs', 'woke', 'browse', 'dev-memory'];
+const packages = ['pdf-reader', 'split-editor', 'footer', 'threads', 'harness', 'notifi', 'delegate', 'jobs', 'woke', 'browse', 'dev-memory'];
 const bare = ['immortalize', 'tmux-sessionizer'];
 const scratch = realpathSync(mkdtempSync(join(tmpdir(), 'pi-check-')));
 const agent = join(scratch, 'agent');
@@ -57,7 +57,7 @@ function links() {
 function discover(settings) {
   mkdirSync(agent);
   const paths = settings.packages;
-  const pathOf = p => resolve(p.replace(/^~\//, homedir() + '/'));
+  const pathOf = p => realpathSync(resolve(p.replace(/^~\//, homedir() + '/')));
   assert.deepEqual(paths.map(pathOf).sort(), packages.map(p => join(extensions, p)).sort(), 'unexpected package selection');
   for (const name of ['AGENTS.md', 'extensions', 'themes', 'keybindings.json', 'prompts']) {
     symlinkSync(join(home, name), join(agent, name));
@@ -141,7 +141,7 @@ Offline worker
   try {
     await client.start();
     const commands = (await client.getCommands()).map(c => c.name);
-    for (const name of ['immortalize', 'pdf-index', 'pdf-tools', 'subagents', 'jobs', 'threads', 'side', 'sides', 'notifi', 'woke']) assert.ok(commands.includes(name), name);
+    for (const name of ['immortalize', 'pdf-index', 'pdf-tools', 'subagents', 'jobs', 'threads', 'harness', 'side', 'sides', 'notifi', 'woke']) assert.ok(commands.includes(name), name);
     assert.deepEqual(commands.filter(c => c.startsWith('skill:')).sort(), [
       'skill:cpp-base', 'skill:dev-memory', 'skill:handoff',
       'skill:release-readiness', 'skill:repo-docs', 'skill:review',

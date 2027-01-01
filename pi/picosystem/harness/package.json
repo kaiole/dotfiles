@@ -1,0 +1,15 @@
+{
+  "name": "pi-harness",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Drive an installed native agent from interactive Pi.",
+  "type": "module",
+  "keywords": ["pi-package"],
+  "pi": { "extensions": ["./index.ts"] },
+  "scripts": { "test": "node --experimental-strip-types --test test/*.test.ts" },
+  "peerDependencies": {
+    "@earendil-works/pi-ai": "*",
+    "@earendil-works/pi-coding-agent": "*",
+    "@earendil-works/pi-tui": "*"
+  }
+}

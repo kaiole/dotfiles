@@ -48,6 +48,7 @@ export function registerSides(pi: ExtensionAPI, agent: string, current: () => Me
           side = matches[0];
         } else {
           check(ctx.model, "Select a model first");
+          check(ctx.model.provider !== "harness", "Choose a regular Pi model before opening a side chat.");
           const job = member && latest(member.db, member.id);
           const parent = origin(ctx.sessionManager, job && { id: job.id, revision: job.revision });
           check(parent.cwd === realpathSync(ctx.cwd), "Original session directory changed");
@@ -58,6 +59,7 @@ export function registerSides(pi: ExtensionAPI, agent: string, current: () => Me
           unpublished = side.file;
           addSide(db, side);
         }
+        check(side.provider !== "harness", "Native agents cannot run in a side chat.");
         const pane = openSide(db, side, question, token => launchSide(source, side.parent.cwd, realpathSync(agent),
           fileURLToPath(new URL("./side-run.ts", import.meta.url)), realpathSync(join(getPackageDir(), "dist/index.js")), token));
         return { side, pane };

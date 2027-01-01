@@ -24,6 +24,7 @@ export function exactModel(ctx: ExtensionContext, model: string) {
   if (!found || found.provider !== model.slice(0, slash) || found.id !== model.slice(slash + 1)) {
     throw new Error(`Expected an exact provider/model, got '${model}'.`);
   }
+  if (found.provider === "harness") throw new Error("Native agents require standalone interactive Pi.");
   return found;
 }
 

@@ -32,7 +32,8 @@ After Pi displays the submitted prompt, the first `context_with_system`
 hook of a run waits for `~/.local/bin/dev-sync --refresh`. Reuse this
 request-only snapshot across tool calls and retries; don't save it in the
 transcript. Final `agent_settled` starts `dev-sync` without waiting. The
-CLI owns locking, timeouts and the refresh window.
+CLI owns locking, timeouts and the refresh window. [Native agent](../../picosystem/harness/README.md)
+turns skip this lookup and sync; they don't take Pi's system prompt.
 
 `PI_OFFLINE=1` skips both sync hooks but permits the local index. Offline
 names may be stale. Busy or failed refreshes withhold names; unconfigured

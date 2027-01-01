@@ -37,6 +37,7 @@ export default function threads(pi: ExtensionAPI) {
   let standaloneWorkers = false;
   let link: WorkerLink | undefined;
   let jobsPending: (() => boolean) | undefined;
+  let nativeBusy: (() => boolean) | undefined;
   let started = false;
   let admitting = 0;
   let disabled = false;
@@ -46,6 +47,7 @@ export default function threads(pi: ExtensionAPI) {
   const path = database(dir);
 
   function checkJobs() {
+    check(!nativeBusy?.(), "Finish the native agent turn before using Threads.");
     check(!jobsPending?.(), "Finish or cancel standalone jobs and receive their results before using Threads.");
   }
 
@@ -55,6 +57,7 @@ export default function threads(pi: ExtensionAPI) {
       "Threads require interactive Pi with a saved session. Run /immortalize in qpi.");
     if (!current) {
       checkJobs(); // Also covers a side note claiming its first writer.
+      check(ctx.model?.provider !== "harness", "Select a regular Pi model before registering with Threads.");
       const db = new Store(path);
       try { current = new Member(pi, ctx, db, dir); }
       catch (error) { db.close(); throw error; }
@@ -140,8 +143,19 @@ export default function threads(pi: ExtensionAPI) {
     }
   });
   pi.on("input", async (event, ctx) => {
+    // Never let a delayed native steer escape to a regular model if the run
+    // is aborted or switched while opening the ledger.
+    if (ctx.model?.provider === "harness" && event.streamingBehavior) {
+      ctx.ui.notify("Native agents do not accept steering or follow-ups.", "warning");
+      return { action: "handled" };
+    }
     await attach(ctx);
     if (disabled) return { action: "handled" };
+    // Native turns never confer thread authority, even if input is refused.
+    if (ctx.model?.provider === "harness") {
+      conversation.input();
+      return;
+    }
     const m = current;
     if (m) {
       try {
@@ -178,6 +192,10 @@ export default function threads(pi: ExtensionAPI) {
   pi.on("user_bash", async (_event, ctx) => {
     await attach(ctx);
     if (disabled) return { result: { output: "No session ownership", exitCode: 1, cancelled: true, truncated: false } };
+    // Veto before the side receiver records a pending shell. Even a
+    // synthetic cancellation would append a deferred bash result and break
+    // the native turn's checkpoint.
+    if (nativeBusy?.()) throw new Error("Finish the native agent turn before running a shell command.");
     const m = current;
     try { await m?.input("shell"); }
     catch (error) { return { result: { output: String(error), exitCode: 1, cancelled: true, truncated: false } }; }
@@ -240,14 +258,24 @@ export default function threads(pi: ExtensionAPI) {
   });
   // Jobs have no assignment lease. Registration itself (even between
   // assignments) and retries before the claim commits both exclude them.
+  const standaloneReady = () => started && !disabled && !unavailable && !inherited && !current && !admitting;
+  const disconnectNative = pi.events.on("harness:connect", data => {
+    const native = data as { busy(): boolean; bind(allowed: () => boolean): void };
+    nativeBusy = native.busy;
+    native.bind(() => standaloneReady() && !standaloneWorkers && !link?.pending() && !jobsPending?.() &&
+      !pi.getAllTools().some(tool => (tool.name === "subagent" && !link) || (tool.name === "job" && !jobsPending)));
+  });
   const disconnectJobs = pi.events.on("jobs:connect", data => {
     const jobs = data as { pending(): boolean; bind(allowed: () => boolean): void };
     jobsPending = jobs.pending;
-    jobs.bind(() => started && !disabled && !unavailable && !inherited && !current && !admitting);
+    jobs.bind(() => standaloneReady() && !nativeBusy?.());
   });
   const disconnect = pi.events.on("delegate:connect", data => {
     link = data as WorkerLink;
-    link.binding = () => current?.binding();
+    link.binding = () => {
+      check(!nativeBusy?.(), "Finish the native agent turn before starting a worker.");
+      return current?.binding();
+    };
     link.canPrune = (thread, workers) => canPruneWorkers(path, thread, workers);
     link.closing = () => current?.stopWorkers();
     if (current) current.link = link;
@@ -260,6 +288,7 @@ export default function threads(pi: ExtensionAPI) {
   pi.on("session_shutdown", () => {
     disabled = true;
     off();
+    disconnectNative();
     disconnectJobs();
     disconnect();
     return current?.shutdown();
