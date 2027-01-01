@@ -1,9 +1,11 @@
 import { realpathSync } from "node:fs";
 import type { Api, Model, SimpleStreamOptions, TranscriptContext, Usage, UserMessage } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { commit, mark, scope, state, type Scope } from "./history.ts";
+import { discover, type Capability } from "./catalog.ts";
+import { commit, configure, mark, scope, state, type Scope, type State } from "./history.ts";
 import type { review } from "./review.ts";
-import { Failure, validId, type Vendor } from "./turn.ts";
+import { change, codexHelp, completions, summary } from "./settings.ts";
+import { Failure, validId, type CodexInfo, type Vendor } from "./turn.ts";
 
 export const api = "pi-native-agent";
 export const labels = { codex: "Codex", claude: "Claude Code", antigravity: "Antigravity" };
@@ -34,49 +36,87 @@ interface Permit {
   timestamp?: number;
   user?: UserMessage;
   ctx?: ExtensionContext;
-  success?: { spent: string; id: string; usage?: Usage };
+  admitted?: Readonly<State>;
+  success?: { spent: string; id: string; usage?: Usage; info?: CodexInfo };
 }
 
-export function admission(pi: ExtensionAPI, isSubmit: (data: string) => boolean, confirm: typeof review) {
+export function admission(pi: ExtensionAPI, isSubmit: (data: string) => boolean, confirm: typeof review,
+  isCancel: (data: string) => boolean = () => false, list = discover) {
   const confirmed = new Set<string>();
   const launched = !!process.env.PI_THREADS_TOKEN; // Threads consumes this at session_start.
   let allowed: (() => boolean) | undefined;
   let permit: Permit | undefined;
   let running: Promise<void> | undefined;
-  const busy = () => !!permit || !!running;
+  let configuring: AbortController | undefined, probing: Promise<Capability[]> | undefined;
+  let command: { text: string; at: number } | undefined;
+  let catalog: Capability[] = [], nativeCodex = false;
+  let observed: { id: string; info?: CodexInfo } | undefined;
+  const last = (current: State) => observed && observed.id === current.resume ? observed.info : undefined;
+  const busy = () => !!permit || !!running || !!configuring;
   let submitted: { text: string; vendor: Vendor; at: number; revoked?: boolean } | undefined;
   let dialog = false;
   let unsubscribe: (() => void) | undefined;
+  function refresh(ctx: ExtensionContext) {
+    if (ctx.mode !== "tui") return;
+    nativeCodex = selected(ctx.model) === "codex";
+    let text: string | undefined;
+    if (nativeCodex) {
+      try {
+        const current = state(ctx.sessionManager, scope(ctx.sessionManager, "codex", realpathSync(ctx.cwd)));
+        text = summary(current, last(current));
+      } catch { text = "Codex settings unavailable"; }
+    } else catalog = [];
+    ctx.ui.setStatus("harness.codex", text);
+  }
+  pi.on("session_tree", (_, ctx) => { command = undefined; refresh(ctx); });
   pi.on("ui_prompt_start", () => { dialog = true; });
   pi.on("ui_prompt_end", () => { dialog = false; });
   pi.on("session_start", (_, ctx) => {
-    pi.events.emit("harness:connect", { busy, bind(check: () => boolean) { allowed = check; } });
+    pi.events.emit("harness:connect", {
+      busy: () => busy() || !!submitted || !!command,
+      bind(check: () => boolean) { allowed = check; },
+    });
     // RPC exposes every available provider to set_model and cycle_model,
     // including while an automatic job-result turn is pending.
     if (ctx.mode === "rpc") pi.unregisterProvider("harness");
     if (ctx.mode !== "tui") return;
+    refresh(ctx);
     // Pi labels startup arguments (even expanded @files) "interactive" too.
     // Match the editor immediately before Pi trims and clears it on submit.
     let verifyDraft: (() => void) | undefined;
     unsubscribe = ctx.ui.onTerminalInput(data => {
       verifyDraft?.(); // another key in the same terminal batch, before the editor sees it
+      if (probing && !dialog && isCancel(data)) {
+        configuring?.abort();
+        return { consume: true };
+      }
       const vendor = selected(ctx.model);
       if (!vendor || dialog || !ctx.isIdle() || !isSubmit(data)) return;
       const text = ctx.ui.getEditorText().trim();
-      if (!text || /^[!/]/.test(text)) return;
+      if (command && performance.now() - command.at > 5000) command = undefined;
+      if (!text || text.startsWith("!")) return;
+      const slash = text.startsWith("/");
+      if (slash && (vendor !== "codex" || !/^\/(?:harness|fast)(?: |$)/.test(text))) return;
       // Pi can buffer more submissions while still "idle" in the first
       // prompt's async preflight. Keep the second one as an unsent draft.
-      if (submitted || busy()) {
-        ctx.ui.notify("Wait for the native turn to finish before submitting another prompt.", "warning");
+      if (submitted || command || busy()) {
+        ctx.ui.notify("Wait for the native turn or command to finish before submitting again.", "warning");
         return { consume: true };
       }
-      const capture = submitted = { vendor, text, at: performance.now() };
+      // Commands bypass "input" and have no source field. A slash capture
+      // can authorize a command only, never a native prompt.
+      const capture = { vendor, text, at: performance.now() };
+      if (slash) command = capture;
+      else submitted = capture;
       // Enter can also accept a completion, insert a line break, or belong
       // to a selector. A real editor submission clears the draft synchronously.
       const verify = () => {
         if (verifyDraft !== verify) return;
         verifyDraft = undefined;
-        if (submitted === capture && ctx.ui.getEditorText()) submitted = undefined;
+        if (ctx.ui.getEditorText()) {
+          if (submitted === capture) submitted = undefined;
+          if (command === capture) command = undefined;
+        }
       };
       verifyDraft = verify;
       queueMicrotask(verify);
@@ -84,6 +124,8 @@ export function admission(pi: ExtensionAPI, isSubmit: (data: string) => boolean,
   });
 
   function clear() {
+    command = undefined;
+    configuring?.abort();
     submitted = undefined;
     const p = permit;
     permit = undefined;
@@ -134,7 +176,7 @@ export function admission(pi: ExtensionAPI, isSubmit: (data: string) => boolean,
     // The model can change while Pi or an earlier input hook (e.g. Threads
     // opening the ledger) still has this submission. Never reroute it.
     if (editor && (editor.revoked || editor.vendor !== selected(ctx.model))) {
-      ctx.ui.notify("Submission cancelled: the model changed. Check /model and submit again.", "warning");
+      ctx.ui.notify("Submission cancelled: the model changed or a session switch was requested. Check /model and submit again.", "warning");
       return { action: "handled" };
     }
     if (ctx.model?.provider !== "harness") return;
@@ -152,6 +194,10 @@ export function admission(pi: ExtensionAPI, isSubmit: (data: string) => boolean,
         throw new Failure("Submit the exact prompt in the Pi editor. Startup and transformed prompts are not sent.");
       }
       const p: Permit = { scope: s, text: event.text, stage: "confirming", stop: new AbortController() };
+      const leaf = ctx.sessionManager.getLeafId();
+      if (vendor === "codex") {
+        p.admitted = Object.freeze(state(ctx.sessionManager, s));
+      }
       pending = permit = p;
       const key = `${vendor}:${s.cwd}`;
       if (!confirmed.has(key)) {
@@ -161,7 +207,8 @@ export function admission(pi: ExtensionAPI, isSubmit: (data: string) => boolean,
           policy[vendor], "Only your new text goes to the CLI; it can read files and resume its own history.",
           "Your prompt and its reply ARE shared with later Pi models in this transcript.",
         ].join("\n"), "Run agent", p.stop.signal);
-        if (!ok || permit !== p || !matches(p, ctx) || !ctx.isIdle()) throw new Failure("Native turn cancelled.");
+        if (!ok || permit !== p || !matches(p, ctx) || !ctx.isIdle() || ctx.sessionManager.getLeafId() !== leaf ||
+            check(ctx, vendor).cwd !== s.cwd) throw new Failure("Native turn cancelled.");
         confirmed.add(key);
       }
       p.stage = "input";
@@ -218,10 +265,17 @@ export function admission(pi: ExtensionAPI, isSubmit: (data: string) => boolean,
   });
   pi.on("agent_settled", ({ aborted }, ctx) => {
     const p = permit;
-    if (!p) return;
+    // An unsolicited continuation can invalidate a permit after spending.
+    if (!p) {
+      if (nativeCodex) refresh(ctx);
+      return;
+    }
     try {
       if (p.success && !aborted && !p.signal?.aborted && !p.stop.signal.aborted && selected(ctx.model) === p.scope.vendor) {
-        commit(pi, ctx.sessionManager, p.scope, p.success.spent, p.success.id);
+        commit(pi, ctx.sessionManager, p.scope, p.success.spent, p.success.id, {
+          loadedModel: p.success.info?.model, stickyEffort: p.admitted?.codex?.effort ? true : undefined,
+        });
+        if (p.scope.vendor === "codex") observed = { id: p.success.id, info: p.success.info };
         // Native usage describes a different history. Pi treats any nonzero
         // assistant usage as a measurement of its own transcript for compaction.
         if (p.success.usage) {
@@ -232,7 +286,7 @@ export function admission(pi: ExtensionAPI, isSubmit: (data: string) => boolean,
       }
     } catch {
       ctx.ui.notify("Could not save the native session. The next turn starts fresh.", "warning");
-    } finally { clear(); }
+    } finally { clear(); refresh(ctx); }
   });
   // Pi clamps thinking before model_select and has no pre-switch veto.
   // Restore both fields so pending deliveries still have a working model.
@@ -243,13 +297,16 @@ export function admission(pi: ExtensionAPI, isSubmit: (data: string) => boolean,
   pi.on("model_select", async ({ model, previousModel, source }, ctx) => {
     const previousLevel = clamped ?? ctx.thinkingLevel;
     clamped = undefined;
+    command = undefined;
+    configuring?.abort();
+    refresh(ctx);
     if (submitted) submitted.revoked = true;
     if (permit?.stage === "input" && ctx.isIdle()) {
       // During input/auth preflight Pi still reports idle; abort() would
       // do nothing. Keep the revoked grant until before_agent_start so
       // the new provider can't accidentally receive this submission.
       permit.stop.abort();
-    } else if (busy()) {
+    } else if (permit || running) {
       clear();
       if (!ctx.isIdle()) ctx.abort();
     }
@@ -265,7 +322,7 @@ export function admission(pi: ExtensionAPI, isSubmit: (data: string) => boolean,
       : "Native agents unavailable. Could not restore the previous model; select a regular Pi model.", "warning");
   });
   pi.on("session_before_tree", ({ preparation }, ctx) => {
-    if (!busy() && !(selected(ctx.model) && preparation.userWantsSummary)) return;
+    if (!busy() && !submitted && !command && !(selected(ctx.model) && preparation.userWantsSummary)) return;
     ctx.ui.notify("Finish the native turn and navigate without a summary, or select a regular Pi model.", "warning");
     return { cancel: true };
   });
@@ -275,31 +332,107 @@ export function admission(pi: ExtensionAPI, isSubmit: (data: string) => boolean,
     return { cancel: true };
   });
   pi.on("cache_warming_decision", (_, ctx) => selected(ctx.model) ? { action: "stop" } : undefined);
-  pi.on("session_before_switch", clear);
-  pi.on("session_before_fork", clear);
-  pi.on("session_shutdown", async () => {
+  function beforeTransition() {
+    // Another handler may veto the transition, or Pi may fail to open
+    // the target. Keep the rejection guard until this input is consumed,
+    // even if the user subsequently switches to a regular provider.
+    if (submitted || permit?.stage === "input") {
+      if (submitted) submitted.revoked = true;
+      permit?.stop.abort();
+      return { cancel: true };
+    }
+    clear();
+  }
+  pi.on("session_before_switch", beforeTransition);
+  pi.on("session_before_fork", beforeTransition);
+  pi.on("session_shutdown", async (_, ctx) => {
     unsubscribe?.();
     allowed = undefined;
     clear();
-    await running;
+    if (ctx.mode === "tui") ctx.ui.setStatus("harness.codex", undefined);
+    await Promise.allSettled([running, probing]);
   });
 
+  async function commandHandler(args: string, ctx: ExtensionContext, shortcut = false) {
+    const editor = command;
+    command = undefined;
+    const vendor = selected(ctx.model);
+    if (shortcut && vendor !== "codex") return ctx.ui.notify("Use /model harness/codex first. /fast only changes native Codex.", "info");
+    if (!vendor) return ctx.ui.notify(help, "info");
+    const sm = ctx.sessionManager;
+    const input = shortcut ? `fast ${args}`.trim() : args.trim();
+    let lock: AbortController | undefined;
+    try {
+      if (!input || input === "status" || input === "help") {
+        const current = state(sm, scope(sm, vendor, realpathSync(ctx.cwd)));
+        if (vendor === "codex") {
+          return ctx.ui.notify(`${busy() ? "Busy · " : ""}${summary(current, last(current), true)}\n${codexHelp}`, "info");
+        }
+        return ctx.ui.notify(`${labels[vendor]} · ${current.model ?? "CLI default"} · ${busy() ? "busy" : current.resume ? "resume" : "fresh"}\n${help}`, "info");
+      }
+      if (ctx.mode !== "tui" || busy() || submitted || !ctx.isIdle() || dialog) {
+        throw new Failure("Use /harness while idle in the terminal.");
+      }
+      if (!allowed?.()) throw new Failure(standalone);
+      if (vendor !== "codex") {
+        const [action, id, extra] = input.split(/\s+/);
+        if (extra || !(action === "reset" && !id || action === "model" && validId(id))) throw new Failure(help);
+        const s = scope(sm, vendor, realpathSync(ctx.cwd));
+        const model = action === "reset" ? state(sm, s).model : id === "default" ? undefined : id;
+        mark(pi, sm, s, "reset", model);
+        return ctx.ui.notify(`${labels[vendor]} · ${model ?? "CLI default"} · fresh next turn`, "info");
+      }
+      const s = check(ctx, vendor);
+      const typed = `/${shortcut ? "fast" : "harness"} ${args}`.trim();
+      if (!editor || editor.text !== typed || performance.now() - editor.at > 5000) {
+        throw new Failure("Submit the exact Codex command in the Pi editor. Startup commands cannot change settings.");
+      }
+      const current = state(sm, s), leaf = sm.getLeafId();
+      const stop = lock = configuring = new AbortController();
+      const verify = () => {
+        stop.signal.throwIfAborted();
+        if (configuring !== stop || submitted || permit || running || !ctx.isIdle() || selected(ctx.model) !== "codex" ||
+            sm.getSessionId() !== s.session || (sm.getSessionFile() ?? null) !== s.file || sm.getLeafId() !== leaf ||
+            check(ctx, "codex").cwd !== s.cwd) throw new Failure("Session or access changed. Open Codex settings again.");
+      };
+      const result = await change(current, input, {
+        ui: ctx.ui, signal: stop.signal, confirm, cwd: s.cwd, verify,
+        async probe() {
+          ctx.ui.setStatus("harness", "Reading Codex models · Esc cancels");
+          try {
+            const items = await (probing = list(s.cwd, stop.signal));
+            verify();
+            catalog = items;
+            return items;
+          } finally {
+            probing = undefined;
+            ctx.ui.setStatus("harness", undefined);
+          }
+        },
+      });
+      verify();
+      if (!result) return ctx.ui.notify("Codex settings unchanged.", "info");
+      try { configure(pi, sm, s, result.model, result.options, result.reset); }
+      finally { refresh(ctx); }
+      const next = state(sm, s);
+      const reason = current.stickyEffort && !result.options.effort && result.model === current.model
+        ? "\nStarting fresh to restore the CLI effort." : "";
+      ctx.ui.notify(`${summary(next, last(next), true)}${reason}`, "info");
+    } catch (error) {
+      if (!lock?.signal.aborted) ctx.ui.notify(error instanceof Failure ? error.message : "Could not verify Codex settings.", "warning");
+    } finally {
+      if (lock && configuring === lock) configuring = undefined;
+    }
+  }
   pi.registerCommand("harness", {
-    description: "Native agent status, reset or model selection",
-    async handler(args, ctx) {
-      const vendor = selected(ctx.model);
-      if (!vendor) return ctx.ui.notify(help, "info");
-      const s = scope(ctx.sessionManager, vendor, realpathSync(ctx.cwd));
-      const current = state(ctx.sessionManager, s);
-      if (!args.trim()) return ctx.ui.notify(`${labels[vendor]} · ${current.model ?? "CLI default"} · ${busy() ? "busy" : current.resume ? "resume" : "fresh"}\n${help}`, "info");
-      if (ctx.mode !== "tui" || busy() || !ctx.isIdle()) return ctx.ui.notify("Use /harness while idle in the terminal.", "warning");
-      if (!allowed?.()) return ctx.ui.notify(standalone, "warning");
-      const [action, id, extra] = args.trim().split(/\s+/);
-      if (extra || !(action === "reset" && !id || action === "model" && validId(id))) return ctx.ui.notify(help, "warning");
-      const model = action === "reset" ? current.model : id === "default" ? undefined : id;
-      mark(pi, ctx.sessionManager, s, "reset", model);
-      ctx.ui.notify(`${labels[vendor]} · ${model ?? "CLI default"} · fresh next turn`, "info");
-    },
+    description: "Native status, reset, model · Codex settings, effort and Fast",
+    getArgumentCompletions: prefix => completions(prefix, nativeCodex, catalog),
+    handler: commandHandler,
+  });
+  pi.registerCommand("fast", {
+    description: "Native Codex speed · on (may cost more), off (Standard), default (inherit)",
+    getArgumentCompletions: prefix => completions(prefix, nativeCodex, catalog, true),
+    handler: (args, ctx) => commandHandler(args, ctx, true),
   });
 
   // There is deliberately no fallback to "last user text". Even a direct
@@ -319,12 +452,16 @@ export function admission(pi: ExtensionAPI, isSubmit: (data: string) => boolean,
         signal.throwIfAborted();
         const s = p.scope;
         if (!matches(p, ctx) || check(ctx, s.vendor).cwd !== s.cwd) throw new Failure("Native agent access changed.");
-        const current = state(ctx.sessionManager, s);
+        const live = state(ctx.sessionManager, s);
+        const current = p.admitted ?? live;
+        if (current.model !== live.model || current.resume !== live.resume || current.loadedModel !== live.loadedModel ||
+            current.codex?.speed !== live.codex?.speed ||
+            current.codex?.effort !== live.codex?.effort) throw new Failure("Codex settings changed. Submit again.");
         const spent = mark(pi, ctx.sessionManager, s, "spent", current.model);
         if (current.fresh) ctx.ui.notify(`${labels[s.vendor]} starts fresh: ${current.fresh}.`, "info");
         return { ...current, spent };
       },
-      complete(spent: string, id: string, usage?: Usage) { p.success = { spent, id, usage }; },
+      complete(spent: string, id: string, usage?: Usage, info?: CodexInfo) { p.success = { spent, id, usage, info }; },
       track(work: Promise<void>) { running = work.finally(() => { running = undefined; }); },
     };
   };

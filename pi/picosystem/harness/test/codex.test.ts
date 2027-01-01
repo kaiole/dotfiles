@@ -9,7 +9,12 @@ const threadId = "thread-1", turnId = "turn-2", cwd = "/fixture", text = " --lat
 const ids = { threadId, turnId }, startedAtMs = 1_700_000_000_000;
 const settings = { cwd, sandbox: "read-only", approvalPolicy: "on-request", approvalsReviewer: "user" };
 const thread = { cwd, id: threadId, status: { type: "idle" }, ephemeral: false, turns: [] };
-const ready = { ...settings, thread, model: "model-1", sandbox: { type: "readOnly", networkAccess: false } };
+const ready = { ...settings, thread, model: "model-1", modelProvider: "thread-provider", reasoningEffort: "high",
+  serviceTier: "priority", sandbox: { type: "readOnly", networkAccess: false } };
+const readback = { model: ready.model, effort: ready.reasoningEffort, serviceTier: ready.serviceTier };
+const listed = { id: "internal-id", model: ready.model, displayName: "label", serviceTiers: [{ id: "priority" }],
+  supportedReasoningEfforts: [{ reasoningEffort: "high" }] };
+const updated = { ...ready, sandboxPolicy: ready.sandbox, effort: "high" };
 const started = { turn: { id: turnId, status: "inProgress", error: null, itemsView: "notLoaded", items: [] } };
 const finished = { id: turnId, status: "completed", error: null, items: [] };
 const answer = { type: "agentMessage", id: "msg-1", phase: "final_answer", text: "hello 🌱" };
@@ -56,24 +61,42 @@ function fixture(options: Partial<Turn> = {}) {
     assert.equal(packet.method, method);
     return packet;
   }
-  async function open(reply: object = ready) {
+  async function initialize(userAgent: unknown = "codex-cli/0.180.0") {
     const init = await next("initialize");
     assert.deepEqual(init.params, {
       clientInfo: { name: "pi_harness", title: "Pi Harness", version: "1.0.0" },
       capabilities: { experimentalApi: false, requestAttestation: false, explicitGatewayOauth: true },
     });
-    send({ id: init.id, result: { userAgent: "codex-cli/0.180.0" } });
+    send({ id: init.id, result: { userAgent } });
+  }
+  async function open(reply: object = ready, userAgent?: string, sameChunk?: () => void) {
+    await initialize(userAgent);
     assert.equal((await next("initialized")).params, undefined);
     const start = await next(options.resume ? "thread/resume" : "thread/start");
     assert.deepEqual(start.params, { ...settings, ...(options.resume && { threadId: options.resume, excludeTurns: true }),
-      ...(options.model && { model: options.model }) });
+      ...(options.model && { model: options.model }),
+      ...(options.codex?.effort && { config: { model_reasoning_effort: options.codex.effort } }) });
     send({ id: start.id, result: reply });
+    sameChunk?.();
+  }
+  async function catalog(data: unknown[] = [listed], nextCursor: string | null = null, cursor?: string) {
+    const request = await next("model/list");
+    assert.deepEqual(request.params, { limit: 50, includeHidden: true, modelProvider: ready.modelProvider, ...(cursor && { cursor }) });
+    send({ id: request.id, result: { data, nextCursor } });
+  }
+  async function feature(name: string, data: unknown[] = [{ name, enabled: true }], nextCursor: string | null = null) {
+    const request = await next("experimentalFeature/list");
+    assert.deepEqual(request.params, { threadId, names: [name] });
+    send({ id: request.id, result: { data, nextCursor } });
+  }
+  async function inputRequest(tier?: string) {
+    const { id, params } = await next("turn/start");
+    assert.deepEqual(params, { threadId, input: [{ type: "text", text, text_elements: [] }], ...(tier && { serviceTierForTurn: tier }) });
+    return id;
   }
   async function prompt() {
     await open();
-    const { id, params } = await next("turn/start");
-    assert.deepEqual(params, { threadId, input: [{ type: "text", text, text_elements: [] }] });
-    return id;
+    return inputRequest();
   }
   async function start() {
     send({ id: await prompt(), result: started });
@@ -91,7 +114,8 @@ function fixture(options: Partial<Turn> = {}) {
     assert.deepEqual(reply.result, expected);
   }
   function success() { event("item/completed", { item: answer }); end(); return result; }
-  return { sent, output, status, dialogs, input, fail, send, next, open, prompt, start, event, end, ask, success, result };
+  return { sent, output, status, dialogs, input, fail, send, next, initialize, open, catalog, feature, inputRequest,
+    prompt, start, event, end, ask, success, result };
 }
 
 test("Codex: literal turn, early notifications, correlated deltas and final snapshots once, fresh usage", async () => {
@@ -115,9 +139,10 @@ test("Codex: literal turn, early notifications, correlated deltas and final snap
   f.event("thread/tokenUsage/updated", { tokenUsage: usage });
   f.event("turn/completed", { turn: { ...finished, id: "other", status: "failed" } });
   f.end({ itemsView: "full", items: [answer, { ...answer, id: "final", text: "second" }] });
-  assert.deepEqual(await f.result, { id: threadId, usage: { input: 8, output: 5, cacheRead: 14, cacheWrite: 0 } });
+  assert.deepEqual(await f.result, { id: threadId, codex: readback, usage: { input: 8, output: 5, cacheRead: 14, cacheWrite: 0 } });
   assert.deepEqual(f.output, ["hel", "lo", " 🌱", "\n\n", "second"]);
-  assert.deepEqual(f.status, ["Command"]);
+  assert.equal(f.status.length, 1);
+  assert.ok(!f.status.join("").includes("private"));
   assert.deepEqual(f.dialogs, []);
   assert.deepEqual(f.sent, []);
 });
@@ -129,8 +154,176 @@ test("Codex: exact resume and model; early terminal waits for acknowledgement; n
   f.end({ items: [answer] });
   assert.deepEqual(f.output, []);
   f.send({ id, result: started });
-  assert.deepEqual(await f.result, { id: threadId, usage: undefined });
+  assert.deepEqual(await f.result, { id: threadId, codex: readback, usage: undefined });
   assert.deepEqual(f.output, [answer.text]);
+});
+
+test("Codex: Fast with CLI model before first prompt and exact resume, checked against the thread's provider every time", async () => {
+  for (const resume of [undefined, threadId]) {
+    const f = fixture({ resume, codex: { speed: "fast" } });
+    await f.open({ ...ready, serviceTier: "default" }, "pi_harness/0.180.0 (Mac OS; arm64) Terminal (pi_harness; 1.0.0)");
+    await f.catalog([{ id: ready.model, model: "catalog-default", isDefault: true, serviceTiers: [{ id: "ultrafast" }] }], "opaque");
+    await f.catalog([listed], null, "opaque");
+    await f.feature("fast_mode");
+    f.send({ id: await f.inputRequest("priority"), result: started });
+    await tick();
+    const result = await f.success();
+    assert.deepEqual(result.codex, { ...readback, serviceTier: "default" });
+    assert.deepEqual(f.sent, []);
+  }
+});
+
+test("Codex: Standard overrides native Fast, each advertised speed uses its own ID and gate, no effort reduction", async () => {
+  for (const [speed, tier, flag] of [["standard", "default", null], ["fast", "fast", "fast_mode"],
+    ["ultrafast", "ultrafast", "ultrafast_mode"], ["flex", "flex", null]] as const) {
+    const f = fixture({ model: ready.model, resume: threadId, codex: { speed, effort: "high" } });
+    await f.open(ready, "pi_harness/0.181.1");
+    await f.catalog([{ ...listed, serviceTiers: [{ id: "ultrafast" }, { id: "fast" }, { id: "flex" }] }]);
+    if (flag) await f.feature(flag);
+    f.send({ id: await f.inputRequest(tier), result: started });
+    await tick();
+    f.event("thread/settings/updated", { threadSettings: { ...updated, reasoningEffort: "not-the-field", serviceTier: "priority" } });
+    assert.deepEqual((await f.success()).codex, readback);
+    assert.deepEqual(f.sent, []);
+  }
+});
+
+test("Codex: configured effort only on start and resume, not turn/start; clearing to native defaults sends no controls or probes", async () => {
+  for (const resume of [undefined, threadId]) {
+    const effort = "future-level";
+    const f = fixture({ resume, codex: { effort } });
+    await f.open({ ...ready, reasoningEffort: effort });
+    await f.catalog([{ ...listed, supportedReasoningEfforts: [{ reasoningEffort: effort }] }]);
+    f.send({ id: await f.inputRequest(), result: started });
+    await tick();
+    assert.deepEqual((await f.success()).codex, { ...readback, effort });
+
+    const inherited = fixture({ resume, codex: {} });
+    await inherited.open(ready, "codex-cli/0.179.0");
+    inherited.send({ id: await inherited.inputRequest(), result: started });
+    await tick();
+    assert.deepEqual((await inherited.success()).codex, readback);
+  }
+});
+
+test("Codex: no explicit speed (including Standard) on unknown, old or prerelease runtimes", async () => {
+  for (const userAgent of [null, 180, "pi_harness/0.179.9 terminal/1.0.0 (pi_harness; 1.0.0)",
+    "codex-cli/0.180.0-alpha.1", "codex-cli/0.180.0bad", "codex-cli/0.18.1", "0.180.0"]) {
+    for (const speed of ["fast", "standard"] as const) {
+      const f = fixture({ codex: { speed } });
+      await f.initialize(userAgent);
+      await assert.rejects(f.result, /0\.180\.0/);
+      assert.deepEqual(f.sent, []);
+    }
+  }
+});
+
+test("Codex: reject unsupported or ambiguous effort, tier, feature, model and provider before any text", async () => {
+  for (const override of [{ model: "bad model" }, { modelProvider: null }, { modelProvider: "bad provider" },
+    { reasoningEffort: null }, { reasoningEffort: "low", effort: "high" },
+    ...[{ model: "other" }, { modelProvider: "different" }, { reasoningEffort: "low" }].map(fields => ({ thread: { ...thread, ...fields } }))]) {
+    const f = fixture({ codex: { speed: "fast", effort: "high" } });
+    await f.open({ ...ready, ...override });
+    await assert.rejects(f.result, Failure);
+    assert.deepEqual(f.sent, []);
+  }
+  for (const data of [[], [{ ...listed, model: "other", id: ready.model, displayName: ready.model }], [listed, listed],
+    [{ ...listed, supportedReasoningEfforts: ["high", { reasoningEffort: "other" }] }],
+    [{ ...listed, serviceTiers: [{ id: "ultrafast" }, { id: "flex" }], additionalSpeedTiers: ["fast"] }],
+    [{ ...listed, serviceTiers: [{ id: "priority" }, { id: "fast" }] }]]) {
+    const f = fixture({ codex: { speed: "fast", effort: "high" } });
+    await f.open();
+    await f.catalog(data);
+    await assert.rejects(f.result, Failure);
+    assert.deepEqual(f.sent, []);
+  }
+  const enabled = { name: "fast_mode", enabled: true };
+  for (const data of [[], [enabled, enabled], [{ ...enabled, enabled: "true" }], [{ ...enabled, enabled: false, defaultEnabled: true }],
+    [{ ...enabled, name: "ultrafast_mode" }], [enabled]]) {
+    const f = fixture({ codex: { speed: "fast" } });
+    await f.open();
+    await f.catalog();
+    await f.feature("fast_mode", data, data.length === 1 && data[0] === enabled ? "next" : null);
+    await assert.rejects(f.result, Failure);
+    assert.deepEqual(f.sent, []);
+  }
+});
+
+test("Codex: reject early settings drift, an active thread during validation, and rerouting a controlled CLI model", async () => {
+  for (const drift of [{ model: "other" }, { modelProvider: "other" }, { effort: "low" }, { effort: undefined },
+    { sandboxPolicy: { type: "readOnly", networkAccess: true } }]) {
+    const f = fixture({ codex: { effort: "high" } });
+    await f.open();
+    f.event("thread/settings/updated", { threadSettings: { ...updated, ...drift } });
+    await assert.rejects(f.result, Failure);
+    assert.deepEqual(f.sent, []);
+  }
+  for (const method of ["turn/started", "model/rerouted", "thread/status/changed", "thread/settings/updated"]) {
+    const f = fixture({ codex: { speed: "fast" } });
+    await f.open();
+    await f.next("model/list");
+    f.event(method, { status: { type: "active" }, threadSettings: { ...updated, model: "other" } });
+    await assert.rejects(f.result, Failure);
+    assert.deepEqual(f.sent, []);
+  }
+  const f = fixture({ codex: { speed: "fast" } });
+  await f.open();
+  await f.catalog();
+  await f.feature("fast_mode");
+  const id = await f.inputRequest("priority");
+  f.event("model/rerouted", { toModel: "other" });
+  f.send({ id, result: started });
+  await assert.rejects(f.result, /rerouted/);
+  assert.deepEqual(f.sent, []);
+});
+
+test("Codex: preflight rejects a non-idle thread even in the same chunk as its acknowledgement", async () => {
+  const f = fixture();
+  await f.open(ready, undefined, () => f.event("thread/status/changed", { status: { type: "notLoaded" } }));
+  await assert.rejects(f.result, Failure);
+  assert.deepEqual(f.sent, []);
+});
+
+test("Codex: cancellation during capability checks cannot send a pending prompt", async () => {
+  const f = fixture({ codex: { speed: "fast" } });
+  await f.open();
+  await f.catalog();
+  const feature = await f.next("experimentalFeature/list");
+  f.input.abort();
+  f.send({ id: feature.id, result: { data: [{ name: "fast_mode", enabled: true }], nextCursor: null } });
+  await assert.rejects(f.result, Failure);
+  assert.deepEqual(f.sent, []);
+});
+
+test("Codex: progress and native context wait for exact IDs, stay out of transcript and do not double-count resume usage", async () => {
+  const f = fixture({ resume: threadId });
+  const id = await f.prompt();
+  const tokenUsage = { ...usage, last: { totalTokens: 17 }, modelContextWindow: 100000 };
+  f.event("thread/tokenUsage/updated", { tokenUsage });
+  f.event("thread/tokenUsage/updated", { turnId: "stale", tokenUsage: usage });
+  f.event("thread/settings/updated", { threadId: "foreign", threadSettings: {} });
+  f.event("turn/plan/updated", { plan: [{ step: "private", status: "inProgress" }] });
+  f.event("turn/diff/updated", { diff: "+private\n" });
+  f.event("turn/plan/updated", { turnId: "stale", plan: [] });
+  f.event("turn/diff/updated", { threadId: "foreign", diff: "" });
+  assert.deepEqual(f.status, []);
+  f.send({ id, result: started });
+  await tick();
+  f.event("thread/settings/updated", { threadSettings: { ...updated, effort: "future", serviceTier: "flex" } });
+  assert.deepEqual(await f.success(), { id: threadId, usage: undefined, codex: {
+    model: ready.model, effort: "future", serviceTier: "flex", last: 17, window: 100000 } });
+  assert.equal(f.status.length, 2);
+  assert.ok(!f.status.join("").includes("private"));
+  assert.deepEqual(f.output, [answer.text]);
+});
+
+test("Codex: never expose untrusted or stale settings in result", async () => {
+  const f = fixture();
+  await f.open();
+  f.event("thread/settings/updated", { threadSettings: { ...updated, model: "private\u001b", effort: "private\n", serviceTier: null } });
+  f.send({ id: await f.inputRequest(), result: started });
+  await tick();
+  assert.deepEqual((await f.success()).codex, {});
 });
 
 test("Codex: display summaries cannot replace or complete a reply", async () => {
@@ -181,9 +374,19 @@ test("Codex: fail closed on an unverified thread, model, directory or permission
     await assert.rejects(f.result, Failure);
     assert.deepEqual(f.sent, []);
   }
-  for (const options of [{ resume: "../../unexpected" }, { model: "--unsafe" }]) {
+  for (const options of [{ resume: "../../unexpected" }, { model: "--unsafe" },
+    { codex: { effort: "default" } }, { codex: { effort: "bad effort" } }, { codex: { speed: "other" as never } }]) {
     const f = fixture(options);
     await assert.rejects(f.result, Failure);
+    assert.deepEqual(f.sent, []);
+  }
+});
+
+test("Codex: an effort or speed override cannot silently switch the model restored by this thread", async () => {
+  for (const codex of [{ effort: "high" }, { speed: "fast" as const }]) {
+    const f = fixture({ resume: threadId, loadedModel: "previous", codex });
+    await f.open();
+    await assert.rejects(f.result, /changed the resumed model/);
     assert.deepEqual(f.sent, []);
   }
 });
@@ -206,7 +409,7 @@ test("Codex: only explicitly confirmed one-time command or complete patch; never
   await f.ask(apply, patchArgs, { decision: "accept" });
   assert.equal(f.dialogs.length, 2);
   assert.match(f.dialogs[0], /outside the read-only sandbox once.*\nDirectory: "\/fixture"\nCommand: "pwd"/);
-  assert.ok(f.dialogs[1].includes(`update "test.txt"\nDiff: ${JSON.stringify(patch.changes[0].diff)}`));
+  assert.ok(f.dialogs[1].includes("test.txt") && f.dialogs[1].includes("-a") && f.dialogs[1].includes("+b"));
   await f.success();
 });
 
@@ -225,6 +428,10 @@ test("Codex: deny unknown or unsupported callbacks, foreign, incomplete, unsafe 
   }
   f.event("item/completed", { item: command });
   await f.ask(approve, args, no);
+  for (const key of ["environmentId", "pluginId", "scriptPath", "additionalPermissions"]) {
+    f.event("item/started", { item: { ...command, id: key, [key]: "other" } });
+    await f.ask(approve, { ...args, itemId: key }, no);
+  }
   f.event("item/started", { item: patch });
   await f.ask(apply, { ...patchArgs, grantRoot: cwd }, no);
   for (const cmd of ["pwd\x1b[2J", "echo\u202e", "x".repeat(181)]) {
@@ -232,7 +439,7 @@ test("Codex: deny unknown or unsupported callbacks, foreign, incomplete, unsafe 
     f.event("item/started", { item: { ...command, command: cmd, id } });
     await f.ask(approve, { ...args, command: cmd, itemId: id }, no);
   }
-  for (const [id, changes] of Object.entries({ empty: [], lengthy: [{ ...patch.changes[0], diff: "x".repeat(401) }],
+  for (const [id, changes] of Object.entries({ empty: [], lengthy: [{ ...patch.changes[0], diff: "x".repeat(100_000) }],
     move: [{ ...patch.changes[0], kind: { type: "update", move_path: "elsewhere" } }] })) {
     f.event("item/started", { item: { ...patch, id, changes } });
     await f.ask(apply, { ...patchArgs, itemId: id }, no);
@@ -244,6 +451,46 @@ test("Codex: deny unknown or unsupported callbacks, foreign, incomplete, unsafe 
   await f.ask("execCommandApproval", ids, { decision: "abort" });
   f.send({ id: 42, method: "account/chatgptAuthTokens/refresh", params: {} });
   assert.equal((await f.next()).error?.code, -32601);
+  assert.deepEqual(f.dialogs, []);
+  await f.success();
+});
+
+test("Codex: approve a complete larger patch once, never a changed, reused, or prematurely requested operation", async () => {
+  const f = fixture();
+  const start = await f.prompt();
+  f.event("item/started", { item: patch });
+  await f.ask(apply, patchArgs, { decision: "decline" });
+  f.send({ id: start, result: started });
+  await f.ask(apply, patchArgs, { decision: "decline" });
+  for (const itemId of ["updated", "duplicate", "different-type", "early", "broader"]) {
+    const item = { ...patch, id: itemId }, params = { ...patchArgs, itemId };
+    if (itemId === "updated") f.event("item/fileChange/patchUpdated", { itemId, changes: [] });
+    if (itemId === "early") await f.ask(apply, params, { decision: "decline" });
+    f.event("item/started", { item });
+    if (itemId === "duplicate") f.event("item/started", { item });
+    if (itemId === "different-type") f.event("item/started", { item: { type: "webSearch", id: itemId } });
+    if (itemId === "broader") await f.ask(apply, { ...params, grantRoot: cwd }, { decision: "decline" });
+    await f.ask(apply, params, { decision: "decline" });
+  }
+  assert.deepEqual(f.dialogs, []);
+  const diff = "+first\n" + "+hello\n".repeat(500) + "+last\n";
+  f.event("item/started", { item: { ...patch, id: "long", changes: [{ ...patch.changes[0], diff }] } });
+  await f.ask(apply, { ...patchArgs, itemId: "long" }, { decision: "accept" });
+  await f.ask(apply, { ...patchArgs, itemId: "long" }, { decision: "decline" });
+  assert.equal(f.dialogs.length, 1);
+  assert.ok(f.dialogs[0].includes("+first") && f.dialogs[0].includes("+last"));
+  assert.equal(f.dialogs[0].split("+hello").length, 501);
+  await f.success();
+});
+
+test("Codex: an unidentifiable patch update invalidates even a buffered operation", async () => {
+  const f = fixture();
+  const start = await f.prompt();
+  f.event("item/started", { item: patch });
+  f.event("item/fileChange/patchUpdated", { threadId: undefined, itemId: patch.id, changes: [] });
+  f.send({ id: start, result: started });
+  await tick();
+  await f.ask(apply, patchArgs, { decision: "decline" });
   assert.deepEqual(f.dialogs, []);
   await f.success();
 });
@@ -265,13 +512,21 @@ test("Codex: resolving a separate denied request leaves the current approval int
 });
 
 test("Codex: declining or changing a patch during the dialog cannot grant permission", async () => {
-  for (const action of ["decline", "patch", "resolved", "missingId"]) {
+  for (const action of ["decline", "patch", "resolved", "missingId", "duplicate", "restarted", "completed", "permissions",
+    "missingThread", "missingItem", "unboundRequest"]) {
     let resolve!: (value: boolean) => void;
     const f = fixture({ confirm: () => new Promise(done => { resolve = done; }) });
     await f.start();
     f.event("item/started", { item: patch });
     f.send({ id: 5, method: apply, params: patchArgs });
     if (action === "patch") f.event("item/fileChange/patchUpdated", { itemId: patch.id, changes: [] });
+    if (action === "duplicate") await f.ask(apply, patchArgs, { decision: "decline" });
+    if (action === "unboundRequest") await f.ask(apply, { ...patchArgs, turnId: null }, { decision: "decline" });
+    if (action === "missingThread") f.send({ method: "serverRequest/resolved", params: { requestId: 5 } });
+    if (action === "missingItem") f.event("item/fileChange/patchUpdated", { changes: [] });
+    if (action === "permissions") await f.ask("item/permissions/requestApproval", patchArgs, { permissions: {}, scope: "turn" });
+    if (action === "restarted") f.event("item/started", { item: patch });
+    if (action === "completed") f.event("item/completed", { item: patch });
     if (action === "resolved") f.send({ method: "serverRequest/resolved", params: { threadId, requestId: 5 } });
     if (action === "missingId") f.send({ method: "serverRequest/resolved", params: { threadId } });
     resolve(action !== "decline");

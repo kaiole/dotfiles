@@ -1,6 +1,9 @@
+import { activity } from "./activity.ts";
+import { initialize, validate } from "./catalog.ts";
 import { run, type Run } from "./child.ts";
-import { rpc, RpcError, Unsupported } from "./rpc.ts";
-import { Failure, validId, type Result, type Turn } from "./turn.ts";
+import { patch } from "./patch.ts";
+import { rpc, Unsupported } from "./rpc.ts";
+import { Failure, validId, type CodexInfo, type Result, type Turn } from "./turn.ts";
 
 type Fields = Record<string, unknown>;
 const isObject = (value: unknown): value is Fields => !!value && typeof value === "object" && !Array.isArray(value);
@@ -19,29 +22,19 @@ function verify(settings: Fields, sandbox: Fields, turn: Turn) {
 // Show the entire operation or decline. A reason, parsed command actions or a
 // path alone are not enough. Quoting keeps whitespace and escapes unambiguous.
 interface Review { title: string; details: string; command?: string }
+const commandFields = ["type", "id", "command", "cwd", "processId", "source", "status", "commandActions",
+  "startedAtMs", "aggregatedOutput", "durationMs"];
 function review(item: Fields, cwd: string): Review | undefined {
   if (item.status !== "inProgress" || !/^[ -~]{1,180}$/.test(cwd)) return;
   const directory = `Directory: ${JSON.stringify(cwd)}`;
   if (item.type === "commandExecution") {
     if (item.cwd !== cwd || typeof item.command !== "string" || !item.command.trim() ||
-        !/^[ -~]{1,180}$/.test(item.command) || item.pluginId != null || item.scriptPath != null ||
-        (item.source !== "agent" && item.source !== "unifiedExecStartup")) return;
+        !/^[ -~]{1,180}$/.test(item.command) || (item.source !== "agent" && item.source !== "unifiedExecStartup") ||
+        Object.entries(item).some(([key, value]) => value != null && !commandFields.includes(key))) return;
     return { title: "Allow Codex to run outside the read-only sandbox once?", command: item.command,
       details: `${directory}\nCommand: ${JSON.stringify(item.command)}\nMay write files and access the network.` };
   }
-  if (item.type !== "fileChange" || !Array.isArray(item.changes) || !item.changes.length) return;
-  let details = directory;
-  for (const change of item.changes) {
-    const { path, kind, diff } = fields(change);
-    const action = fields(kind).type;
-    if ((action !== "add" && action !== "delete" && action !== "update") ||
-        Object.entries(fields(kind)).some(([key, value]) => key !== "type" && value != null) ||
-        typeof path !== "string" || !/^[ -~]{1,180}$/.test(path) ||
-        typeof diff !== "string" || !/^[ -~\n\t]{1,400}$/.test(diff)) return;
-    details += `\n${action} ${JSON.stringify(path)}\nDiff: ${JSON.stringify(diff)}`;
-    if (details.length > 480) return;
-  }
-  return { title: "Allow Codex to apply this file change once?", details };
+  return patch(item, cwd);
 }
 
 // v2 has separate, broader decisions for policy amendments. We never return
@@ -51,7 +44,8 @@ const commandKeys = [...baseKeys, "kind", "command", "cwd", "commandActions", "a
 function matches(r: Review, method: string, p: Fields, cwd: string) {
   const command = method === "item/commandExecution/requestApproval";
   const keys = command ? commandKeys : baseKeys;
-  if (Object.entries(p).some(([key, value]) => value != null && !keys.includes(key))) return false;
+  if (!Number.isSafeInteger(p.startedAtMs) || (p.approvalId != null && !validId(p.approvalId)) ||
+      Object.entries(p).some(([key, value]) => value != null && !keys.includes(key))) return false;
   return command ? !!r.command && p.kind === "command" && p.command === r.command && p.cwd === cwd : !r.command;
 }
 
@@ -71,14 +65,61 @@ export async function codex(turn: Turn, launch: Run = run): Promise<Result> {
   if ((turn.resume !== undefined && !validId(turn.resume)) || (turn.model !== undefined && !validId(turn.model))) {
     throw new Failure("Invalid Codex thread or model ID.");
   }
+  const { speed, effort } = turn.codex ?? {};
+  if ((effort !== undefined && (!validId(effort) || effort === "default")) ||
+      (speed !== undefined && !["standard", "fast", "ultrafast", "flex"].includes(speed))) {
+    throw new Failure("Invalid Codex preferences. Check /harness settings.");
+  }
   return launch("codex", ["app-server", "--stdio"], turn, async child => {
     let threadId: string | undefined, turnId: string | undefined;
-    let finished = false, displayed = false, answered = false;
+    let sending = false, finished = false, displayed = false, answered = false;
+    const info: CodexInfo = {};
+    const progress = activity(turn, info);
+    let loaded: { model: string; provider: string } | undefined;
+    const preflight: [string, Fields][] = [];
+
+    function configured(settings: Fields, value: unknown) {
+      if (loaded && (settings.model !== loaded.model || settings.modelProvider !== loaded.provider)) {
+        throw new Failure("Codex changed model or provider. Check /harness settings.");
+      }
+      if (effort && value !== effort) throw new Failure("Codex did not confirm the selected effort. Check /harness settings.");
+      if (validId(settings.model)) info.model = settings.model;
+      else delete info.model;
+      if (validId(value)) info.effort = value;
+      else delete info.effort;
+      // This is the underlying thread tier, never confirmation of the turn's speed.
+      if (validId(settings.serviceTier)) info.serviceTier = settings.serviceTier;
+      else delete info.serviceTier;
+    }
+    function updated(method: string, p: Fields) {
+      if (method === "thread/status/changed") {
+        const status = fields(p.status).type;
+        if (status === "systemError" || (!sending && status !== "idle")) throw incomplete();
+        return;
+      }
+      const settings = fields(p.threadSettings);
+      verify(settings, fields(settings.sandboxPolicy), turn);
+      configured(settings, settings.effort);
+    }
+
     let reviewing: { itemId: string; requestId: string | number } | undefined;
     let complete!: () => void;
     const terminal = new Promise<void>(resolve => { complete = resolve; });
     const active = () => !finished && !turn.signal.aborted && !child.signal.aborted;
+    // Tombstone used, changed and out-of-order IDs for the whole turn. Even
+    // a second item/started with a different type cannot revive a review.
     const reviews = new Map<string, Review | undefined>();
+    let ambiguous = false;
+    function trackReview(id: unknown, item?: Fields) {
+      if (ambiguous) return;
+      if (!validId(id)) {
+        // Invalidate even operations still buffered before turn/start binds.
+        ambiguous = true;
+        reviews.clear();
+      } else if (reviews.has(id) || reviews.size < 256) {
+        reviews.set(id, item && !reviews.has(id) ? review(item, turn.cwd) : undefined);
+      }
+    }
     const messages = new Map<string, string>();
     let writing: { id: string; text: string; phase: unknown } | undefined;
     let tokens: Result["usage"];
@@ -123,28 +164,26 @@ export async function codex(turn: Turn, launch: Run = run): Promise<Result> {
           if (p.willRetry !== true) throw incomplete();
           break;
         case "model/rerouted":
-          if (turn.model && p.toModel !== turn.model) throw new Failure("Codex rerouted the selected model.");
+          if ((turn.model || loaded) && p.toModel !== (turn.model ?? loaded?.model)) throw new Failure("Codex rerouted the selected model.");
           break;
+        case "turn/plan/updated":
+        case "turn/diff/updated":
         case "thread/tokenUsage/updated":
-          if (!turn.resume) tokens = usage(p.tokenUsage);
+          if (method === "thread/tokenUsage/updated" && !turn.resume) tokens = usage(p.tokenUsage);
+          progress(method, p);
           break;
         case "item/started":
         case "item/completed": {
           const item = fields(p.item);
           const end = method === "item/completed";
+          trackReview(item.id, !end && (item.type === "commandExecution" || item.type === "fileChange") ? item : undefined);
           if (item.type === "agentMessage") message(item, end);
-          else if (item.type === "commandExecution" || item.type === "fileChange") {
-            if (validId(item.id) && (reviews.has(item.id) || reviews.size < 256)) {
-              reviews.set(item.id, end || reviews.has(item.id) ? undefined : review(item, turn.cwd));
-            }
-            if (!end) turn.status(item.type === "fileChange" ? "File change" : "Command");
-          } else if (!end && (item.type === "mcpToolCall" || item.type === "webSearch" || item.type === "collabAgentToolCall")) {
-            turn.status("Tool activity");
-          }
+          progress(method, p);
           break;
         }
+        case "approval/declined":
         case "item/fileChange/patchUpdated":
-          if (validId(p.itemId) && reviews.has(p.itemId)) reviews.set(p.itemId, undefined);
+          trackReview(p.itemId);
           break;
         case "item/agentMessage/delta":
           if (writing && p.itemId === writing.id) {
@@ -170,22 +209,30 @@ export async function codex(turn: Turn, launch: Run = run): Promise<Result> {
     const peer = rpc(child, {
       notify(method, params) {
         const p = fields(params);
-        if (!active() || (threadId && p.threadId !== threadId)) return;
-        if (method === "thread/settings/updated") {
-          const settings = fields(p.threadSettings);
-          verify(settings, fields(settings.sandboxPolicy), turn);
-        } else if (method === "thread/closed" || (!threadId && method === "turn/started")) {
+        if (!active()) return;
+        if (threadId && p.threadId !== threadId) {
+          // An unidentifiable operation change cannot safely be treated as
+          // belonging to a different thread during a permission review.
+          if (!validId(p.threadId)) {
+            if (method === "thread/settings/updated" || method === "thread/status/changed") throw incomplete();
+            if (method === "serverRequest/resolved" || method === "item/fileChange/patchUpdated" ||
+                method === "item/started" || method === "item/completed") trackReview(undefined);
+          }
+          return;
+        }
+        if (method === "thread/settings/updated" || method === "thread/status/changed") {
+          if (threadId) updated(method, p);
+          else if (validId(p.threadId) && preflight.length < 256) preflight.push([method, p]);
+          else throw incomplete();
+        } else if (method === "thread/closed" || (!sending && (method === "turn/started" || method === "model/rerouted"))) {
           throw incomplete();
-        } else if (method === "thread/status/changed") {
-          const status = fields(p.status).type;
-          if (status === "systemError" || (!threadId && status === "active")) throw incomplete();
         } else if (method === "serverRequest/resolved" && reviewing) {
           // Only an unambiguously different callback can resolve without revoking this review.
           const id = p.requestId;
           const valid = typeof id === "string" ? id.length > 0 && id.length <= 512 : Number.isSafeInteger(id);
           if (!valid || id === reviewing.requestId) reviews.set(reviewing.itemId, undefined);
-        } else if (threadId && (method === "turn/completed" || method === "error" || method === "model/rerouted" ||
-            method === "thread/tokenUsage/updated" ||
+        } else if (sending && (method === "turn/completed" || method === "error" || method === "model/rerouted" ||
+            method === "turn/plan/updated" || method === "turn/diff/updated" || method === "thread/tokenUsage/updated" ||
             method === "item/started" || method === "item/completed" || method === "item/agentMessage/delta" ||
             method === "item/fileChange/patchUpdated")) {
           if (turnId) consume(method, p);
@@ -194,22 +241,35 @@ export async function codex(turn: Turn, launch: Run = run): Promise<Result> {
         }
       },
       async request(method, params, requestId) {
+        const p = fields(params), id = p.itemId;
+        // A declined callback before the start response also consumes its
+        // operation, but only if the turn ID subsequently matches.
+        if (sending && method.endsWith("/requestApproval")) {
+          if (!validId(p.threadId) || !validId(p.turnId)) trackReview(id);
+          else if (!turnId && p.threadId === threadId) {
+            if (early.length < 256) early.push(["approval/declined", p]);
+            else trackReview(id);
+          }
+        }
         switch (method) {
-          case "item/permissions/requestApproval": return { permissions: {}, scope: "turn" };
+          case "item/permissions/requestApproval":
+            if (turnId && p.threadId === threadId && p.turnId === turnId) trackReview(id);
+            return { permissions: {}, scope: "turn" };
           case "item/tool/requestUserInput": return { answers: {} };
           case "item/tool/call": return { contentItems: [], success: false };
           case "mcpServer/elicitation/request": return { action: "decline", content: null, _meta: null };
           case "applyPatchApproval": case "execCommandApproval": return { decision: "abort" };
           case "item/commandExecution/requestApproval": case "item/fileChange/requestApproval": break;
-          default: throw new Unsupported();
+          default:
+            if (turnId && p.threadId === threadId && p.turnId === turnId && validId(id)) trackReview(id);
+            throw new Unsupported();
         }
-        const p = fields(params), id = p.itemId;
         const no = { decision: "decline" };
-        if (!active() || !turnId || p.threadId !== threadId || p.turnId !== turnId || !validId(id)) return no;
+        if (!active() || !turnId || p.threadId !== threadId || p.turnId !== turnId) return no;
+        if (!validId(id)) { trackReview(id); return no; }
         const r = reviews.get(id);
-        if (!r) return no;
-        if (reviewing || !matches(r, method, p, turn.cwd)) {
-          reviews.set(id, undefined);
+        if (!r || reviewing || !matches(r, method, p, turn.cwd)) {
+          trackReview(id);
           return no;
         }
         reviewing = { itemId: id, requestId };
@@ -223,23 +283,9 @@ export async function codex(turn: Turn, launch: Run = run): Promise<Result> {
       },
     });
 
-    async function request(method: string, params: Fields) {
-      if (!active()) throw incomplete();
-      try {
-        const response = await peer.request(method, params);
-        if (!isObject(response)) throw incomplete();
-        return response;
-      } catch (error) {
-        if (error instanceof RpcError) throw new Failure("Codex rejected the request. Check its version, sign-in, model and thread outside Pi.");
-        throw error;
-      }
-    }
-    await request("initialize", {
-      clientInfo: { name: "pi_harness", title: "Pi Harness", version: "1.0.0" },
-      capabilities: { experimentalApi: false, requestAttestation: false, explicitGatewayOauth: true },
-    });
-    peer.notify("initialized", undefined);
-    const settings = { ...policy, cwd: turn.cwd, sandbox: "read-only", ...(turn.model && { model: turn.model }) };
+    const request = await initialize(peer, active, !!speed);
+    const settings = { ...policy, cwd: turn.cwd, sandbox: "read-only", ...(turn.model && { model: turn.model }),
+      ...(effort && { config: { model_reasoning_effort: effort } }) };
     const reply = turn.resume
       ? await request("thread/resume", { ...settings, threadId: turn.resume, excludeTurns: true })
       : await request("thread/start", settings);
@@ -252,17 +298,37 @@ export async function codex(turn: Turn, launch: Run = run): Promise<Result> {
       throw new Failure("Codex did not confirm an idle thread in this directory. Use /harness reset for a new thread.");
     }
     threadId = thread.id;
+    if (speed || effort) {
+      // In 0.180.0 an explicit effort also bypasses restoring the saved
+      // model. Never apply an override to a different model on resume.
+      if (turn.resume && turn.loadedModel && reply.model !== turn.loadedModel) {
+        throw new Failure("Codex changed the resumed model. Check /harness settings and reset before sending.");
+      }
+      if (!validId(reply.model) || !validId(reply.modelProvider) ||
+          (thread.model != null && thread.model !== reply.model) ||
+          (thread.modelProvider != null && thread.modelProvider !== reply.modelProvider) ||
+          (effort && thread.reasoningEffort != null && thread.reasoningEffort !== effort)) {
+        throw new Failure("Codex did not confirm the model, provider and effort. Check /harness settings.");
+      }
+      loaded = { model: reply.model, provider: reply.modelProvider };
+    }
+    configured(reply, reply.reasoningEffort);
+    for (const [method, p] of preflight) if (p.threadId === threadId) updated(method, p);
+    preflight.length = 0;
+    const tier = loaded && await validate(request, threadId, loaded.model, loaded.provider, { speed, effort });
     child.onCancel(() => {
       if (turnId && !finished) void peer.request("turn/interrupt", { threadId, turnId }).catch(() => {});
     });
+    sending = true;
     const start = fields((await request("turn/start", {
       threadId, input: [{ type: "text", text: turn.text, text_elements: [] }],
+      ...(tier && { serviceTierForTurn: tier }),
     })).turn);
     if (!validId(start.id) || start.status !== "inProgress" || start.error != null || !active()) throw incomplete();
     turnId = start.id;
     for (const [method, p] of early) consume(method, p);
     early.length = 0;
     await terminal;
-    return { id: threadId, usage: tokens };
+    return { id: threadId, usage: tokens, codex: info };
   });
 }

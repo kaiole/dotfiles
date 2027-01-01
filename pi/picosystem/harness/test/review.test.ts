@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { getEventListeners } from "node:events";
 import { test } from "node:test";
+import { patch } from "../patch.ts";
 import { review } from "../review.ts";
 
-function prompt(details = "Operation", accept: "Run agent" | "Allow once" = "Allow once") {
+function prompt(details = "Operation", accept: Parameters<typeof review>[3] = "Allow once") {
   const stop = new AbortController();
   const terminal = { columns: 80, rows: 24 };
   const tui = { terminal, requestRender() {} };
@@ -45,6 +46,48 @@ test("a visible permission overlay defaults to cancel and requires an explicit, 
     p.stop.abort();
     assert.deepEqual(p.answers, [end === "confirm"]);
   }
+});
+
+test("catalog and tier consent stay visible and default to Cancel at the minimum width", async () => {
+  for (const accept of ["Read models", "Use tier"] as const) {
+    for (const select of [false, true]) {
+      const p = prompt("Details", accept);
+      p.terminal.columns = 20;
+      assert.equal(p.render().at(-1), `[Cancel] ${accept}`);
+      if (select) {
+        p.key("down");
+        assert.ok(p.render().at(-1)?.includes(`[${accept}]`));
+      }
+      p.key("confirm");
+      assert.equal(await p.result, select);
+    }
+  }
+});
+
+test("large patch pages reconstruct the entire escaped review before a grant is possible", async () => {
+  const diff = ("+  \t\\t  \"quoted\"  \n" + "-".repeat(90) + "\n").repeat(100);
+  const { details } = patch({ type: "fileChange", id: "call", status: "inProgress",
+    changes: [{ path: "file", kind: { type: "update", move_path: null }, diff }] }, "/work")!;
+  const p = prompt(details);
+  Object.assign(p.terminal, { columns: 27, rows: 7 });
+  const lines: string[] = [];
+  for (let pages = 0;; pages++) {
+    assert.ok(pages < 200);
+    const frame = p.render();
+    for (const row of frame.slice(0, -2)) {
+      if (row.startsWith("| ")) lines.push(row.slice(2));
+      else {
+        assert.ok(row.startsWith(": "));
+        lines[lines.length - 1] += row.slice(2);
+      }
+    }
+    if (frame.at(-1) === "[Cancel] Allow once") break;
+    assert.doesNotMatch(frame.at(-1)!, /Allow/);
+    p.key("up"); p.key("pageDown"); p.key("pageDown");
+  }
+  assert.equal(lines.join("\n"), `Review?\n${details}`);
+  p.key("down"); p.render(); p.key("confirm");
+  assert.equal(await p.result, true);
 });
 
 test("page turns wait for render and preserve whitespace and long words exactly", async () => {

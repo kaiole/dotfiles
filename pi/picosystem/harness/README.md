@@ -23,7 +23,7 @@ automatic model substitution or CLI launch on model selection.
   prompt starts fresh or resumes. `/harness model default` clears the override.
   Setting a model starts a new native history. Within a Pi session, changing
   branches keeps the override from the selected branch, not a sibling.
-- `/harness reset` starts fresh next time, keeping the override. It doesn't
+- `/harness reset` starts fresh next time, keeping model, effort and speed. It doesn't
   delete either transcript or undo changes.
 - First-use and permission dialogs default to **Cancel**. Use PgDn/PgUp
   to read every page, then ↑/↓ and Enter on the last page to choose.
@@ -37,6 +37,63 @@ automatic model substitution or CLI launch on model selection.
   are placeholders. Where available, native token counts appear as
   separate usage in `/session`, not Pi context size. Totals are partial;
   zero Pi cost does **not** mean the CLI is free.
+
+## Codex controls
+
+1. Choose `/model harness/codex` in idle interactive Pi.
+2. Type `/fast on`, review the cost warning and select **Use tier**.
+   You don't have to set a model or lower your reasoning effort.
+3. Submit your prompt. **Run agent** is a separate first-use decision.
+
+These are Pi controls for the [Codex CLI](https://developers.openai.com/codex/speed/),
+not commands forwarded as text. They don't change Codex config, Pi
+thinking, the regular `openai-codex` provider or any other agent.
+
+| Command | Effect |
+|---|---|
+| `/fast` | Choose a speed locally. Esc cancels. |
+| `/fast on`, `/fast off`, `/fast default` | Request **Fast**, explicitly request **Standard** even if native Fast is on, or **inherit** the native thread/CLI setting (which may itself be premium). `/harness fast on\|off\|default` does the same. |
+| `/harness effort <value>` | Request an effort supported by the native model. Values come from Codex, not Pi's thinking levels. |
+| `/harness effort default` | Restore native effort. If you've already used an explicit effort **on the CLI default model**, this starts fresh so Codex won't restore that effort. A selected model can resume. |
+| `/harness settings` | Review a catalog lookup, then use ↑/↓ and Enter to edit model, effort and speed. **Apply** saves the staged changes; Esc anywhere discards them. Other advertised tiers, such as Ultrafast or Flex, are separate choices, never upgrades from Fast. |
+| `/harness` or `/harness status` | Show the next request and, when known, the current history's last observed native settings and token counts. No CLI launch. |
+
+**Cost and scope.** Faster tiers can consume more quota or cost more.
+The footer says **requested**, not guaranteed or billed. Codex reports its
+base thread tier separately, not a receipt for a per-turn override. Speed
+and effort changes normally preserve the exact thread; they are saved as
+branch-local Pi metadata and retained by `/harness reset`. Changing the
+selected model starts fresh and clears both overrides. With **CLI default**
+the choices follow whichever model Codex loads. A rewind, divergent branch
+or invalid settings can drop overrides instead of reviving an old paid choice.
+
+**Discovery and checks.** Only `/harness settings` offers **Read models**.
+This starts Codex with your local environment and may contact your account.
+It lists models only, without opening a thread or submitting text. Esc can
+cancel the lookup. Completion uses local choices and the last such catalog
+in memory; startup, model selection and direct commands don't fetch it.
+A catalog default isn't necessarily your configured model. With **CLI
+default**, choices span models and may not work together.
+
+On a separately consented turn with overrides, Pi checks support against
+the loaded model and provider, including enabled Fast features, **before**
+sending the prompt. If Codex rejects a setting or can't confirm support,
+no silent downgrade or automatic retry occurs. Check your CLI version
+(0.180.0 or newer for the picker and speed), sign-in and settings outside Pi, then clear
+or change the unsupported choice and submit again. If a known thread
+loads a different model with an override, Pi stops rather than applying
+the choice to that model. Even a failed preflight after admission spends
+the old resume checkpoint.
+
+Progress in the footer includes plan counts, tool activity and diff totals
+when available, not commands, plan text or patches. `last` compares the last
+native model call with the model's context window, not the whole turn or
+remaining space. Only usable fresh-thread cumulative counts go to Pi's
+separate usage accounting; resume would double count. In a one-time patch
+review, each diff line is quoted as a JSON string with a newline **between**
+strings. A final `""` preserves a trailing newline. `| ` starts a display line,
+`: ` continues a wrapped line. Ambiguous, changed, moved or oversized patches
+(over 32,768 characters including escaped review details) are denied.
 
 ## What crosses the boundary
 
@@ -92,7 +149,10 @@ SDK hosts. Missing Threads hooks fail closed.
 
 Run `npm test` here for standalone fixtures. [pi-check](../../docs/features/setup.md#verify)
 also exercises the installed Pi SDK with a simulated TUI and an isolated
-fake CLI on PATH. No native agent or login is needed. Protocol targets:
+fake CLI on PATH, including first-use consent, catalog-only discovery,
+staging and cancellation, Fast and effort on fresh and resumed turns,
+rejected unsupported choices and footer cleanup. No native agent or login
+is needed. Protocol targets:
 Codex CLI 0.180.0 and Claude Code 2.1.352; CLI help, schemas and fixtures,
 not live provider calls. Responses must use bounded newline-delimited JSON.
 Five minutes without a complete event, one hour total, invalid output or

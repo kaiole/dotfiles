@@ -2,16 +2,24 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { admission, api } from "../admission.ts";
 
-function setup(launch = false) {
+function setup(launch = false, list?: Parameters<typeof admission>[4]) {
   for (const key of ["PI_THREADS_TOKEN", "PI_OFFLINE", "PI_SUBAGENT"]) delete process.env[key];
   if (launch) process.env.PI_THREADS_TOKEN = "fixture";
   const handlers = new Map<string, Function>();
+  const commands = new Map<string, any>();
+  const statuses = new Map<string, string>();
+  const notices: string[] = [], entries: any[] = [];
+  let busy!: () => boolean;
   const emit = (name: string, event = {}) => handlers.get(name)!(event, ctx);
   let allowed = true, aborted = false, confirmations = 0;
   const active = ["read", "write", "bash", "edit"];
   const pi: any = {
-    events: { emit(_: string, link: any) { link.bind(() => allowed); } },
-    registerCommand() {}, on(name: string, fn: Function) { handlers.set(name, fn); },
+    events: { emit(_: string, link: any) { busy = link.busy; link.bind(() => allowed); } },
+    registerCommand(name: string, cmd: any) { commands.set(name, cmd); },
+    on(name: string, fn: Function) { handlers.set(name, fn); },
+    appendEntry(customType: string, data: object) {
+      entries.push({ type: "custom", id: String(entries.length + 1), parentId: entries.at(-1)?.id ?? null, customType, data });
+    },
     getActiveTools: () => active, getAllTools: () => active.map(name => ({ name, sourceInfo: { path: "builtin:" + name } })),
   };
   const model = { provider: "harness", id: "codex", api };
@@ -19,11 +27,19 @@ function setup(launch = false) {
   let key!: (data: string) => void;
   const ctx: any = {
     cwd: process.cwd(), mode: "tui", hasUI: true, isProjectTrusted: () => true,
-    ui: { notify() {}, onTerminalInput(fn: typeof key) { key = fn; }, getEditorText: () => " typed " }, model,
-    sessionManager: { getSessionId: () => "session", getSessionFile: () => undefined },
+    ui: {
+      notify(text: string) { notices.push(text); },
+      setStatus(id: string, text?: string) { if (text) statuses.set(id, text); else statuses.delete(id); },
+      onTerminalInput(fn: typeof key) { key = fn; }, getEditorText: () => " typed ",
+    }, model,
+    sessionManager: {
+      getSessionId: () => "session", getSessionFile: () => undefined,
+      getEntries: () => [...entries], getBranch: () => [...entries],
+      getLeafId: () => entries.at(-1)?.id ?? null, getLeafEntry: () => entries.at(-1),
+    },
     isIdle: () => !ctx.signal, hasPendingMessages: () => false, abort() { aborted = true; },
   };
-  const take = admission(pi, data => data === "\r", async () => { confirmations++; return true; });
+  const take = admission(pi, data => data === "\r", async () => { confirmations++; return true; }, data => data === "esc", list);
   delete process.env.PI_THREADS_TOKEN;
   emit("session_start");
   const user = { role: "user", content: "typed", timestamp: 1 };
@@ -38,7 +54,18 @@ function setup(launch = false) {
     emit("message_start", { message: user });
     emit("context_with_system", { messages: [last] });
   }
+  function dispatch(text: string, typed = true) {
+    if (typed) {
+      const previous = ctx.ui.getEditorText;
+      ctx.ui.getEditorText = () => text;
+      key("\r");
+      ctx.ui.getEditorText = previous;
+    }
+    const [name, ...rest] = text.slice(1).split(" ");
+    return commands.get(name).handler(rest.join(" "), ctx);
+  }
   return { input, user, options, request, run, ctx, arm, emit, key, disable() { allowed = false; },
+    dispatch, entries, commands, notices, statuses, busy: () => busy(),
     get confirmations() { return confirmations; }, get aborted() { return aborted; } };
 }
 
@@ -119,4 +146,141 @@ test("non-TUI, worker, consumed launch token and outstanding work fail before co
   assert.equal(h.emit("cache_warming_decision").action, "stop");
   h.ctx.model = { provider: "regular" };
   assert.equal(h.emit("session_before_compact"), undefined);
+});
+
+test("no command launches or mutations from startup, busy, untrusted or non-TUI calls, or after capturing a prompt", async () => {
+  for (const issue of ["startup", "capture", "pending", "shell", "busy", "dialog", "untrusted", "offline", "rpc", "worker"]) {
+    let probes = 0;
+    const h = setup(false, async () => { probes++; return []; });
+    if (issue === "capture") {
+      h.key("\r");
+      h.ctx.ui.getEditorText = () => "";
+      await Promise.resolve();
+    }
+    if (issue === "pending") h.disable();
+    if (issue === "shell") h.emit("user_bash");
+    if (issue === "busy") h.ctx.signal = h.run.signal;
+    if (issue === "dialog") h.emit("ui_prompt_start");
+    if (issue === "untrusted") h.ctx.isProjectTrusted = () => false;
+    if (issue === "offline") process.env.PI_OFFLINE = "1";
+    if (issue === "rpc") h.ctx.mode = "rpc";
+    if (issue === "worker") process.env.PI_SUBAGENT = "1";
+    for (const text of ["/fast on", "/fast off", "/harness settings", "/harness effort high", "/harness model x", "/harness reset"]) {
+      await h.dispatch(text, issue !== "startup");
+    }
+    assert.equal(h.entries.length, 0, issue);
+    assert.equal(h.confirmations, 0, issue);
+    assert.equal(probes, 0, issue);
+  }
+});
+
+test("a cancelled session transition retains the no-reroute guard before and after the input hook", async () => {
+  for (const event of ["session_before_switch", "session_before_fork"]) {
+    const h = setup();
+    h.key("\r");
+    h.ctx.ui.getEditorText = () => "";
+    assert.equal(h.emit(event).cancel, true);
+    h.ctx.model = { provider: "regular" };
+    await h.emit("model_select");
+    assert.equal((await h.emit("input", { source: "interactive", text: "typed" })).action, "handled");
+    const prepared = setup();
+    await prepared.input();
+    assert.equal(prepared.emit(event).cancel, true);
+    prepared.ctx.model = { provider: "regular" };
+    await prepared.emit("model_select");
+    prepared.emit("before_agent_start", { messageType: "user", prompt: "typed" });
+    assert.equal(prepared.aborted, true);
+  }
+});
+
+test("a buffered prompt cannot overtake an editor speed change awaiting command dispatch", async () => {
+  const h = setup();
+  let editor = "/fast off";
+  h.ctx.ui.getEditorText = () => editor;
+  h.key("\r");
+  editor = "";
+  await Promise.resolve();
+  editor = "prompt";
+  assert.deepEqual(h.key("\r"), { consume: true });
+  assert.ok(h.busy()); // exclude manager work even before command dispatch
+  await h.dispatch("/fast off", false);
+  assert.match(h.statuses.get("harness.codex")!, /Standard requested/);
+  assert.equal(h.key("\r"), undefined);
+});
+
+test("settings hold the native lock and revoke on an intervening change, even when the selector returns Apply", async () => {
+  for (const issue of ["leaf", "session", "file", "cwd", "access", "trusted", "model", "shutdown", "fork", "switch"]) {
+    const h = setup(false, async () => [{ model: "demo", efforts: [], speeds: ["standard"] }]);
+    let calls = 0;
+    h.ctx.ui.select = async (_: string, items: string[]) => {
+      calls++;
+      if (calls === 1) return items.find(v => v.startsWith("Speed"));
+      if (calls === 2) return items.find(v => v.startsWith("Standard"));
+      assert.equal(h.busy(), true);
+      if (issue === "leaf") h.ctx.sessionManager.getLeafId = () => "other";
+      if (issue === "cwd") h.ctx.cwd = "/";
+      if (issue === "session") h.ctx.sessionManager.getSessionId = () => "other";
+      if (issue === "file") h.ctx.sessionManager.getSessionFile = () => "elsewhere";
+      if (issue === "access") h.disable();
+      if (issue === "trusted") h.ctx.isProjectTrusted = () => false;
+      if (issue === "model") {
+        h.ctx.model = { provider: "other" };
+        await h.emit("model_select");
+      }
+      if (issue === "shutdown") await h.emit("session_shutdown");
+      if (issue === "fork" || issue === "switch") h.emit("session_before_" + issue);
+      return items.find(v => v.startsWith("Apply"));
+    };
+    await h.dispatch("/harness settings");
+    assert.equal(calls, 3, issue);
+    assert.equal(h.entries.length, 0, issue);
+    assert.equal(h.busy(), false);
+    if (issue === "shutdown" || issue === "model") assert.equal(h.statuses.size, 0);
+  }
+});
+
+test("a catalog probe excludes manager work and concurrent commands; Esc and teardown cancel before releasing the lock", async () => {
+  for (const reason of ["esc", "model_select", "session_shutdown"]) {
+    const started = Promise.withResolvers<AbortSignal>();
+    const done = Promise.withResolvers<[]>();
+    const h = setup(false, async (_, signal) => { started.resolve(signal); return done.promise; });
+    const work = h.dispatch("/harness settings");
+    const signal = await started.promise;
+    assert.equal(h.busy(), true);
+    await h.dispatch("/fast on", false);
+    assert.equal(h.confirmations, 1);
+    assert.equal(h.emit("session_before_tree", { preparation: {} }).cancel, true);
+    const cleanup = reason === "esc" ? h.key(reason) : h.emit(reason);
+    assert.equal(signal.aborted, true);
+    assert.equal(h.busy(), true);
+    done.resolve([]);
+    await Promise.all([work, cleanup]);
+    assert.equal(h.statuses.has("harness"), false);
+    assert.equal(h.busy(), false);
+    assert.equal(h.entries.length, 0);
+  }
+});
+
+test("native settings are captured once, immutable at admission and cannot change between admission and dispatch", async () => {
+  for (const race of [false, true]) {
+    const h = setup();
+    await h.dispatch("/fast on");
+    assert.match(h.statuses.get("harness.codex")!, /Fast requested/);
+    await h.arm();
+    const claim = h.request()!;
+    const before = h.entries.length;
+    await h.dispatch("/fast off", false);
+    assert.equal(h.entries.length, before);
+    if (race) {
+      h.entries.length = 0;
+      assert.throws(() => claim.begin(), /settings changed/);
+      assert.equal(h.entries.length, 0);
+    } else {
+      const admitted = claim.begin();
+      assert.deepEqual(admitted.codex, { speed: "fast" });
+      assert.equal(Object.isFrozen(admitted.codex), true);
+    }
+    await h.emit("agent_settled", { aborted: true });
+    assert.equal(h.busy(), false);
+  }
 });

@@ -119,12 +119,17 @@ export default function (pi: ExtensionAPI) {
 					const primaryUsage = formatUsageLimit(usage.primary, theme);
 					const secondaryUsage = formatUsageLimit(usage.secondary, theme);
 					const separator = theme.fg("thinkingLow", " | ");
-					const metrics = [contextDisplay, primaryUsage, secondaryUsage].filter(Boolean).join(separator);
 					const session = ctx.sessionManager.getSessionFile() !== undefined
 						? modelLine
 						: `${theme.fg("warning", "⸸")} ${modelLine}`;
 
 					const extensions = new Map(footerData.getExtensionStatuses());
+					// The native CLI has its own context; Pi's synthetic window isn't a limit on it.
+					const nativeCodex = model?.provider === "harness" && model.id === "codex";
+					const metrics = nativeCodex
+						? theme.fg("muted", extensions.get("harness.codex") ?? "")
+						: [contextDisplay, primaryUsage, secondaryUsage].filter(Boolean).join(separator);
+					extensions.delete("harness.codex");
 					const agents = [extensions.get("subagents"), extensions.get("threads")]
 						.flatMap(status => status ? [theme.fg("muted", status)] : []).join(separator);
 					extensions.delete("subagents");

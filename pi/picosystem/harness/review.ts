@@ -18,7 +18,7 @@ function wrap(text: string, width: number, slice: typeof import("@earendil-works
 }
 
 export async function review(ui: ExtensionContext["ui"], title: string, details: string,
-  accept: "Run agent" | "Allow once", signal: AbortSignal): Promise<boolean> {
+  accept: "Run agent" | "Allow once" | "Read models" | "Use tier", signal: AbortSignal): Promise<boolean> {
   if (signal.aborted || !title || !details) return false;
   const text = `${title}\n${details}`;
   let done: ((ok: boolean) => void) | undefined, answer: boolean | undefined;
@@ -68,7 +68,7 @@ export async function review(ui: ExtensionContext["ui"], title: string, details:
             const progress = pages > 1 ? `PgUp/PgDn ${page + 1}/${pages}` : "";
             const hint = last ? `↑↓ pick  Enter  Esc  ${progress}` : `${progress}  Esc cancel`;
             const frame = [...lines.slice(page * size, (page + 1) * size),
-              theme.fg("dim", hint.slice(0, width)), theme.fg("accent", actions)];
+              theme.fg("dim", hint.slice(0, width)), theme.fg("accent", actions.length > width ? actions.trimStart() : actions)];
             painted = true;
             return frame;
           } catch { cancel(); return []; }

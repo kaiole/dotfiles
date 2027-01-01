@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import { stripVTControlCharacters } from "node:util";
 
 const cwd = process.cwd(), agentDir = process.env.PI_CODING_AGENT_DIR!;
 // Never run this helper directly against an installed CLI or agent directory.
@@ -23,12 +24,17 @@ let workerPending = false, jobsPending = false;
 const workerLink: any = { pending: () => workerPending };
 const resourceLoader = new DefaultResourceLoader({
   cwd, agentDir, settingsManager, noExtensions: true, noSkills: true, noContextFiles: true,
-  additionalExtensionPaths: ["threads/index", "harness/index", "jobs/index", "delegate/test/fixtures/mock-provider"]
+  additionalExtensionPaths: ["threads/index", "harness/index", "jobs/index", "delegate/test/fixtures/mock-provider",
+    ...(process.argv[2] === "controls" ? ["footer/index"] : [])]
     .map(name => fileURLToPath(new URL(`../../${name}.ts`, import.meta.url))),
   extensionFactories: [(pi: any) => {
     extension = pi;
     pi.on("input", async () => {
-      if (switchOnInput) await pi.setModel(switchOnInput);
+      if (switchOnInput) {
+        const result = await session.extensionRunner.emit({ type: "session_before_switch", reason: "new" });
+        assert.equal(result.cancel, true);
+        await pi.setModel(switchOnInput);
+      }
       if (transform) return { action: "transform", text: "rewritten" };
     });
     pi.on("context_with_system", async ({ messages }: any, ctx: any) => {
@@ -53,6 +59,10 @@ await resourceLoader.reload();
 assert.deepEqual(resourceLoader.getExtensions().errors, []);
 const { session } = await createAgentSession({ cwd, agentDir, settingsManager, sessionManager: sm, resourceLoader });
 let editor = "";
+const status = new Map<string, string>();
+let display: { render(width: number): string[] };
+const choices: (string | undefined)[] = [], menus: string[][] = [];
+let beforeSelect: ((signal: AbortSignal) => Promise<void>) | undefined;
 const listeners = new Set<(data: string) => { consume?: boolean } | undefined>();
 const uiContext = {
   notify: (text: string) => notices.push(text),
@@ -75,25 +85,60 @@ const uiContext = {
     assert.equal(result, accept);
     return result;
   },
-  setStatus() {}, setWidget() {},
+  async select(title: string, items: string[], options: { signal: AbortSignal }) {
+    menus.push(items);
+    if (!choices.length) errors.push(`Unexpected picker: ${title}`);
+    const prefix = choices.shift(); // undefined simulates Esc
+    const answer = prefix === undefined ? undefined : items.find(item => item.startsWith(prefix));
+    if (prefix !== undefined && !answer) errors.push(`Missing ${prefix} in ${title}: ${items.join(", ")}`);
+    const hook = beforeSelect;
+    beforeSelect = undefined;
+    await hook?.(options.signal);
+    return answer;
+  },
+  setStatus(key: string, value: string | undefined) {
+    if (value) status.set(key, value);
+    else status.delete(key);
+  },
+  setFooter(factory: Function) {
+    display = factory({ requestRender() {} }, { fg: (_: string, s: string) => s }, {
+      getExtensionStatuses: () => status, getGitBranch() {}, onBranchChange: () => () => {},
+    });
+  },
+  setWidget() {},
 };
+function submit(text: string) {
+  for (const listen of listeners) listen(text); // before the next paste reaches the editor
+  editor = text;
+  for (const listen of listeners) if (listen("\r")?.consume) return false;
+  editor = "";
+  return true;
+}
+function ask(text: string, opts?: object) {
+  assert.ok(submit(text));
+  return session.prompt(text, { source: "interactive", ...opts });
+}
+// Pi dispatches commands before the input hook, even while streaming.
+async function blockedControls(send: (command: string) => Promise<void> = ask) {
+  const leaf = sm.getLeafId(), dialogs = prompts.length, count = launches();
+  for (const command of ["/harness reset", "/fast on", "/harness settings"]) await send(command);
+  assert.equal(sm.getLeafId(), leaf);
+  assert.equal(prompts.length, dialogs);
+  assert.equal(launches(), count);
+}
 try {
   await session.bindExtensions({ mode: "tui", uiContext, onError: (e: any) => errors.push(e.error) });
   const model = session.modelRuntime.getModel("harness", "codex");
   assert.ok(model);
   await session.setModel(model);
   for (const id of ["claude", "antigravity"]) assert.ok(session.modelRuntime.getModel("harness", id));
-  const submit = (text: string) => {
-    for (const listen of listeners) listen(text); // before the next paste reaches the editor
-    editor = text;
-    for (const listen of listeners) if (listen("\r")?.consume) return false;
-    editor = "";
-    return true;
-  };
-  const ask = (text: string, opts?: object) => {
-    assert.ok(submit(text));
-    return session.prompt(text, { source: "interactive", ...opts });
-  };
+  assert.equal(launches(), 0);
+  if (process.argv[2] === "controls") await controls();
+  else await admission(model);
+  assert.deepEqual(errors, []);
+} finally { session.dispose(); }
+
+async function admission(model: any) {
   const last = () => session.messages.findLast((m: any) => m.role === "assistant");
   session.subscribe((e: any) => { if (e.type === "message_update") events.push(e.assistantMessageEvent.type); });
   await ask("offline");
@@ -127,6 +172,7 @@ try {
   extension.events.emit("delegate:activity", { active: 0, queued: 0 });
   workerPending = true;
   await ask("worker pending delivery");
+  await blockedControls();
   workerPending = false;
   extension.events.emit("jobs:connect", {
     pending: () => jobsPending,
@@ -134,6 +180,7 @@ try {
   });
   jobsPending = true;
   await ask("job pending delivery");
+  await blockedControls();
   jobsPending = false;
   assert.equal(prompts.length, 1);
   assert.equal(launches(), 0);
@@ -145,6 +192,7 @@ try {
   finishBash();
   await ask("shell still running");
   assert.match(notices.at(-1)!, /failed to launch, reopen Pi/);
+  await blockedControls();
   assert.equal(prompts.length, 1);
   assert.equal(launches(), 0);
   finishBash();
@@ -193,6 +241,7 @@ try {
   for (let i = 0; i < 500 && launches() < 4; i++) await delay(10);
   assert.equal(launches(), 4);
   assert.equal(jobsAllowed?.(), false);
+  await blockedControls();
   await assert.rejects(bash(), /native agent turn/);
   assert.match(errors.pop()!, /native agent turn/);
   assert.throws(() => workerLink.binding(), /native agent turn/);
@@ -218,6 +267,7 @@ try {
   await switching;
   assert.equal(last().stopReason, "aborted");
   assert.equal(sm.getEntries().findLast((e: any) => e.customType === "harness.codex").data.kind, "spent");
+  assert.equal(status.get("harness.codex"), undefined);
   await ask("/threads");
   assert.match(notices.at(-1)!, /regular Pi model/);
 
@@ -258,6 +308,8 @@ try {
   assert.equal(submit("pending native input"), false);
   assert.equal(editor, "pending native input");
   await Promise.resolve(); // identical buffered input must not erase the original capture
+  assert.equal(submit("/harness reset"), false);
+  await blockedControls(command => session.prompt(command));
   assert.equal(submit("second native input"), false);
   assert.equal(editor, "second native input");
   // Switch without sending the draft.
@@ -277,5 +329,174 @@ try {
   assert.equal(session.model.provider, "subagent-test");
   assert.ok(last() === beforeSwitch || last().stopReason === "aborted", "preflight model switch forwarded the prompt");
   assert.equal(launches(), 6);
-  assert.deepEqual(errors, []);
-} finally { session.dispose(); }
+}
+
+async function controls() {
+  delete process.env.PI_OFFLINE; // As above, only our fake CLI is on PATH.
+  const footer = () => status.get("harness.codex") ?? "";
+  async function local(...commands: string[]) {
+    const before = launches(), messages = session.messages.length;
+    for (const command of commands) await ask(command);
+    assert.equal(launches(), before, commands.join(", "));
+    assert.equal(session.messages.length, messages);
+  }
+  async function pick(command: string, ...steps: (string | undefined)[]) {
+    const before = menus.length;
+    choices.push(...steps);
+    await ask(command);
+    assert.deepEqual(errors, []);
+    assert.deepEqual(choices, [], notices.at(-1));
+    return menus.slice(before);
+  }
+  async function turn(text: string, mode: "start" | "resume", tier?: "priority" | "default", effort?: string, model?: string) {
+    const offset = requests().length, count = launches();
+    await ask(text);
+    assert.equal(launches(), count + 1, notices.at(-1));
+    assert.equal(session.getLastAssistantText(), `reply: ${text}`, session.messages.at(-1)?.errorMessage);
+    const packets = requests().slice(offset);
+    assert.deepEqual(packets.map(p => p.method), ["initialize", "initialized", `thread/${mode}`,
+      ...(tier || effort ? ["model/list", "model/list"] : []),
+      ...(tier === "priority" ? ["experimentalFeature/list"] : []), "turn/start"]);
+    assert.deepEqual(packets[2].params, {
+      cwd, sandbox: "read-only", approvalPolicy: "on-request", approvalsReviewer: "user",
+      ...(mode === "resume" && { threadId: "test-thread", excludeTurns: true }),
+      ...(model && { model }), ...(effort && { config: { model_reasoning_effort: effort } }),
+    });
+    if (tier || effort) {
+      assert.equal(packets[3].params.modelProvider, "openai");
+      assert.equal(packets[4].params.cursor, "more");
+    }
+    if (tier === "priority") assert.deepEqual(packets.at(-2).params, { names: ["fast_mode"], threadId: "test-thread" });
+    assert.deepEqual(packets.at(-1).params, {
+      threadId: "test-thread", input: [{ type: "text", text, text_elements: [] }], ...(tier && { serviceTierForTurn: tier }),
+    });
+    assert.equal(status.get("harness"), undefined);
+    assert.match(footer(), /resume/i);
+  }
+
+  const complete = async (name: string, prefix: string) => {
+    const command = session.extensionRunner.getCommand(name);
+    return (await command.getArgumentCompletions(prefix)).map((item: any) => item.value);
+  };
+  assert.ok((await complete("harness", "s")).includes("settings"));
+  assert.deepEqual((await complete("fast", "")).sort(), ["default", "off", "on"]);
+  assert.match(footer(), /fresh/i);
+  const initial = sm.getLeafId();
+  await local("/harness", "/harness status");
+  assert.match(notices.at(-1)!, /fresh/i);
+  await session.prompt("/fast on"); // startup, not an editor submission
+  await session.prompt("/harness settings", { source: "extension" });
+  assert.match(notices.at(-1)!, /Pi editor/);
+  const [speeds] = await pick("/fast", undefined);
+  for (const label of ["CLI default", "Standard", "Fast"]) assert.ok(speeds.some(s => s.startsWith(label)));
+  assert.equal(prompts.length, 0);
+  await local("/fast on", "/harness settings"); // default button in each review is Cancel
+  assert.equal(prompts.length, 2);
+  assert.match(prompts[0], /cost|quota|usage|limit/i);
+  assert.match(prompts[1], /account/i);
+  assert.equal(sm.getLeafId(), initial);
+  assert.equal(launches(), 0);
+
+  accept = true;
+  await local("/fast on"); // CLI default; no catalog or prompt consent yet
+  assert.equal(prompts.length, 3);
+  assert.match(footer(), /fast/i);
+  const enabled = sm.getLeafId();
+  assert.notEqual(enabled, initial);
+  const staged = ["Model", "test-model", "Effort", "high", "Speed", "Standard"];
+  const shown = await pick("/harness settings", ...staged, undefined);
+  assert.ok(!shown[1].some(s => s.includes("hidden-model")));
+  for (const label of ["Fast", "Ultrafast", "Flex"]) assert.ok(shown[5].some(s => s.startsWith(label)));
+  assert.ok((await complete("harness", "model t")).includes("model test-model"));
+  assert.ok((await complete("harness", "effort h")).includes("effort high"));
+  assert.equal(prompts.length, 4);
+  assert.match(prompts[3], /account/i);
+  assert.equal(sm.getLeafId(), enabled, "Esc must discard even a multi-field edit");
+  assert.equal(launches(), 1);
+  const probe = requests();
+  assert.deepEqual(probe.map(p => p.method), ["initialize", "initialized", "model/list", "model/list"]);
+  assert.equal(probe[0].params.capabilities.experimentalApi, false);
+  assert.equal(probe[3].params.cursor, "more");
+  await turn("CLI default model", "start", "priority");
+  assert.equal(prompts.length, 5);
+  assert.match(prompts[4], /later Pi models/);
+  await local("/harness status");
+  assert.match(notices.at(-1)!, /cli-model/);
+  assert.match(notices.at(-1)!, /last.*2100.*100000/i);
+  assert.match(footer(), /last 2100\/100k/);
+  const [identity, metrics] = display.render(140);
+  assert.doesNotMatch(identity, /Fast requested/);
+  assert.ok(metrics.includes(footer()));
+  assert.doesNotMatch(metrics, /%|1\.0M/);
+  assert.ok(display.render(16).every(line => stripVTControlCharacters(line).length <= 16));
+  await local("/harness effort high", "/harness effort default");
+  assert.match(footer(), /resume/); // a preference that never reached Codex cannot stick
+  await local("/harness effort high");
+  await turn("change effort only", "resume", "priority", "high");
+  await local("/harness reset");
+  assert.match(footer(), /fresh/i);
+  await turn("reset retains choices", "start", "priority", "high");
+  await local("/harness fast off");
+  await turn("force Standard", "resume", "default", "high");
+  assert.match(footer(), /Standard requested/i);
+  await local("/harness status");
+  assert.match(notices.at(-1)!, /base tier: priority/i); // thread readback, not a turn receipt
+  await local("/fast default");
+  await turn("inherit native tier", "resume", undefined, "high");
+  await local("/harness effort default");
+  assert.match(notices.at(-1)!, /fresh.*effort/i);
+  await turn("inherit both", "start");
+
+  await pick("/harness settings", ...staged, "Apply");
+  await turn("staged changes", "start", "default", "high", "test-model");
+  await local("/harness effort default");
+  await turn("explicit model bypasses saved effort", "resume", "default", undefined, "test-model");
+  await local("/fast on");
+  assert.match(footer(), /Fast requested/i);
+  await local("/harness model default");
+  await turn("model switch drops premium", "start");
+
+  continued = true;
+  await ask("unsolicited continuation after a successful turn");
+  assert.equal(session.messages.at(-1).stopReason, "error");
+  assert.match(footer(), /fresh/);
+  assert.doesNotMatch(footer(), /last|resume/);
+
+  // This model doesn't advertise Fast. Fail before sending text, without
+  // falling back to Standard or Pi retrying the native agent.
+  await local("/harness model suggested", "/fast on");
+  const offset = requests().length;
+  await ask("not for the native agent");
+  assert.equal(session.messages.at(-1).stopReason, "error");
+  assert.deepEqual(requests().slice(offset).map(p => p.method),
+    ["initialize", "initialized", "thread/start", "model/list", "model/list"]);
+  assert.doesNotMatch(readFileSync("requests", "utf8"), /not for the native agent/);
+  assert.equal(status.get("harness"), undefined);
+  assert.match(footer(), /fresh/i);
+
+  // Even a stale select implementation returning a choice after cancellation
+  // must not write to the new model or leave Codex in the footer.
+  const regular = session.modelRuntime.getModel("subagent-test", "mock");
+  const count = launches(), dialogs = prompts.length;
+  const options = () => sm.getEntries().filter((e: any) => e.customType === "harness.codex.options").length;
+  const saved = options();
+  assert.ok(saved > 0);
+  let signal: AbortSignal | undefined;
+  beforeSelect = async active => {
+    signal = active;
+    await blockedControls(command => session.prompt(command));
+    await session.setModel(regular);
+  };
+  await pick("/fast", "Standard");
+  assert.ok(signal?.aborted);
+  assert.equal(session.model.provider, "subagent-test");
+  assert.equal(status.get("harness.codex"), undefined);
+  assert.match(display.render(140)[1], /%/); // back to Pi's context
+  const leaf = sm.getLeafId();
+  await local("/fast on");
+  assert.match(notices.at(-1)!, /codex/i);
+  assert.equal(sm.getLeafId(), leaf);
+  assert.equal(options(), saved);
+  assert.equal(prompts.length, dialogs);
+  assert.equal(launches(), count);
+}

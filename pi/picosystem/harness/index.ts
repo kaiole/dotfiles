@@ -5,6 +5,7 @@ import { admission, api, labels } from "./admission.ts";
 import { antigravity } from "./antigravity.ts";
 import { claude } from "./claude.ts";
 import { codex } from "./codex.ts";
+import { PATCH_LIMIT } from "./patch.ts";
 import { review } from "./review.ts";
 import { Failure, validId, type Adapter, type Vendor } from "./turn.ts";
 
@@ -13,7 +14,8 @@ const unsafe = /[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g;
 
 export default function harness(pi: ExtensionAPI) {
   const take = admission(pi, data => !isKeyRelease(data) &&
-    (getKeybindings().matches(data, "tui.input.submit") || getKeybindings().matches(data, "app.message.followUp")), review);
+    (getKeybindings().matches(data, "tui.input.submit") || getKeybindings().matches(data, "app.message.followUp")), review,
+    data => !isKeyRelease(data) && getKeybindings().matches(data, "tui.select.cancel"));
   pi.registerProvider("harness", {
     name: "Native agents",
     baseUrl: "local://harness",
@@ -57,7 +59,10 @@ export default function harness(pi: ExtensionAPI) {
       const dialogs = new AbortController();
       const dialogSignal = AbortSignal.any([signal, dialogs.signal]);
       let asking = false;
-      const status = (label: string) => ui.setStatus("harness", `${labels[vendor]} · ${label.replace(unsafe, "").replace(/\s+/g, " ").slice(0, 72)}`);
+      const status = (label: string) => {
+        const text = label.replace(unsafe, "").replace(/\s+/g, " ");
+        ui.setStatus("harness", vendor === "codex" ? text.slice(0, 100) : `${labels[vendor]} · ${text.slice(0, 72)}`);
+      };
       claim.track((async () => {
         try {
           // Expose only a transport descriptor to Pi instrumentation. There
@@ -65,14 +70,14 @@ export default function harness(pi: ExtensionAPI) {
           const descriptor = Object.freeze({ type: "native-turn", vendor });
           const proposed = await options?.onPayload?.(descriptor, model);
           if (proposed !== undefined && proposed !== descriptor) throw new Failure("Native turns cannot be transformed.");
-          const { model: nativeModel, resume, spent } = claim.begin();
+          const { model: nativeModel, resume, spent, codex, loadedModel } = claim.begin();
           stream.push({ type: "start", partial: message });
           status("starting");
           const result = await adapters[vendor]({
-            cwd, text, model: nativeModel, resume, signal, status,
+            cwd, text, model: nativeModel, resume, signal, status, codex, loadedModel,
             onDisconnect: () => dialogs.abort(),
             async confirm(title, details) {
-              if (asking || dialogSignal.aborted || !details || details.length > 2000 || title.length > 100 ||
+              if (asking || dialogSignal.aborted || !details || details.length > (vendor === "codex" ? PATCH_LIMIT : 2000) || title.length > 100 ||
                   `${title}${details}`.match(unsafe)) return false;
               asking = true;
               try {
@@ -105,7 +110,7 @@ export default function harness(pi: ExtensionAPI) {
             }
           }
           finishText();
-          claim.complete(spent, result.id, usage);
+          claim.complete(spent, result.id, usage, result.codex);
           message.stopReason = "stop";
           stream.push({ type: "done", reason: "stop", message });
           stream.end();

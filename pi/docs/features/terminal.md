@@ -69,6 +69,12 @@ there’s nothing outstanding. The spinner covers local work. Use `/threads`
 for the whole tree, including offline work.
 
 The second row shows context and Codex usage opposite the [Git diff](../../picosystem/footer/diff.ts).
+With [native Codex](../../picosystem/harness/README.md#codex-controls),
+it shows the requested or inherited speed, native model, effort and history
+instead of Pi's placeholder context. `last 2100/100k` means 2,100 tokens in
+the last native model call and a 100k model window, **not** cumulative usage
+or guaranteed space remaining. The account limits below apply only to the
+regular `openai-codex` provider.
 The diff counts tracked changes against HEAD across the repo (staged and
 unstaged together), not untracked files. It refreshes on startup, branch
 changes, tool completion and turn settlement, and disappears when clean.
