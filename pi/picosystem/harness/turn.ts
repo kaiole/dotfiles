@@ -1,6 +1,13 @@
 export type Vendor = "codex" | "claude" | "antigravity";
 
+export type Speed = "fast" | "standard" | "ultrafast" | "flex";
+export interface CodexOptions { speed?: Speed; effort?: string }
+// Observations from a successful native turn, not claims about a billed tier.
+export interface CodexInfo { model?: string; effort?: string; serviceTier?: string; last?: number; window?: number }
+
 export interface Turn {
+  codex?: Readonly<CodexOptions>;
+  loadedModel?: string; // previous successful thread, not a wire override
   cwd: string;
   text: string;
   model?: string;
@@ -14,6 +21,7 @@ export interface Turn {
 
 export interface Result {
   id: string;
+  codex?: CodexInfo;
   usage?: { input: number; output: number; cacheRead?: number; cacheWrite?: number };
 }
 
