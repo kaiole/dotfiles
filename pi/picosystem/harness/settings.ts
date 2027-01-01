@@ -6,7 +6,7 @@ import { Failure, validId, type CodexInfo, type CodexOptions, type Speed } from 
 
 const speeds: Record<Speed, string> = { standard: "Standard", fast: "Fast", ultrafast: "Ultrafast", flex: "Flex" };
 const speed = (value?: Speed) => value ? speeds[value] : "Inherit";
-const inherited = "CLI default";
+const inherited = "Default (inherit)";
 const fastHelp = "/fast [on|off|default]";
 export const codexHelp = "/harness settings | reset | model <id|default> | effort <value|default> | fast on|off|default · " + fastHelp;
 
@@ -33,31 +33,37 @@ export function completions(prefix: string, codex: boolean, catalog: Capability[
   return choices(prefix, codex ? ["settings", "fast", "effort ", ...common] : common);
 }
 
-const short = (text: string) => text.length <= 24 ? text : `${text.slice(0, 23)}…`;
-const tokens = (n: number) => n >= 10_000 ? `${Math.round(n / 1000)}k` : `${n}`;
+export interface CodexFooter extends Pick<CodexInfo, "last" | "window" | "limits"> {
+  identity: string;
+}
+
+// Only look up the name of an already selected or observed ID. Pi's own
+// default model and thinking level say nothing about the separate agent.
+export function codexFooter(state: State, info: CodexInfo | undefined, registry: ExtensionContext["modelRegistry"]): CodexFooter {
+  const id = state.model ?? info?.model ?? state.loadedModel;
+  const name = id ? registry.find("openai-codex", id)?.name || id : "Default";
+  const effort = state.codex?.effort ?? info?.effort;
+  const tier = state.codex?.speed ?? info?.serviceTier;
+  const prefix = tier === "fast" || tier === "priority" ? "󱐋 " : tier === "ultrafast" ? "󱐋󱐋 " : tier === "flex" ? "Flex " : "";
+  return {
+    identity: `${prefix}${name} (CDX)${effort ? ` · ${effort}` : ""}`,
+    last: info?.last, window: info?.window, limits: info?.limits,
+  };
+}
 
 // Settings readback is the thread configuration, NOT what the server billed
 // for a particular turn. Keep the request and the observation separate.
-export function summary(state: State, info?: CodexInfo, detail = false) {
+export function summary(state: State, info?: CodexInfo) {
   const { effort, speed: tier } = state.codex ?? {};
   const history = state.resume ? "resume" : "fresh";
   const request = tier ? `${speed(tier)} requested` : "inherit speed";
-  if (!detail) {
-    const known = info?.model ?? state.loadedModel;
-    const model = state.model ?? (known ? `CLI:${known}` : "CLI model");
-    const reasoning = effort ?? (info?.effort ? `CLI:${info.effort}` : "CLI effort");
-    const tierHint = !tier && info?.serviceTier ? `:${short(info.serviceTier)}` : "";
-    const parts = [request + tierHint, short(model), short(reasoning), history];
-    if (info?.last !== undefined) parts.push(`last ${tokens(info.last)}${info.window ? `/${tokens(info.window)}` : ""}`);
-    return parts.join(" · ");
-  }
   const lines = [`Codex · ${history}${state.fresh ? ` (${state.fresh})` : ""}`,
     `Next: ${state.model ?? inherited} · effort: ${effort ?? "inherit"} · ${request}`];
   if (state.loadedModel && !info) lines.push(`Last thread model: ${state.loadedModel}`);
   if (info) {
     lines.push(`Last thread settings: ${info.model ?? "unknown model"} · effort: ${info.effort ?? "unknown"} · base tier: ${info.serviceTier ?? "unknown"}`);
     if (info.last !== undefined || info.window !== undefined) {
-      lines.push(`Native last call: ${info.last ?? "?"} tokens · model context window: ${info.window ?? "?"}`);
+      lines.push(`Last reported call: ${info.last ?? "?"} tokens · model context window: ${info.window ?? "?"}`);
     }
   }
   lines.push("Speed is a request, not a billing report. Inherit uses native settings, which may be premium.");
@@ -89,10 +95,10 @@ async function pick<T>(control: Controls, title: string, values: T[], label: (it
 
 const modes: (Speed | "default" | "cancel")[] = ["cancel", "default", "standard", "fast", "ultrafast", "flex"];
 async function chooseSpeed(control: Controls, current: Draft, available: Speed[]) {
-  const chosen = await pick(control, `Codex speed · ${speed(current.speed)} now · checked on next prompt`,
+  const chosen = await pick(control, `Speed · ${speed(current.speed)} now · checked on next prompt`,
     modes.filter(v => v === "cancel" || v === "default" || available.includes(v)), v => {
       if (v === "cancel") return "Cancel";
-      if (v === "default") return "CLI default · inherit (may be premium)";
+      if (v === "default") return "Default · inherit (may be premium)";
       if (v === "standard") return "Standard · Fast off";
       return `${speeds[v]} · ${v === "flex" ? "may be slower" : "may cost more"}`;
     });
@@ -108,7 +114,7 @@ async function settings(current: State, draft: Draft, control: Controls) {
   const ok = await control.confirm(control.ui, "Read Codex models?", [
     `Directory: ${JSON.stringify(control.cwd)}`,
     "Starts the Codex CLI with your environment and settings. It may contact your account.",
-    "Pi asks for the model catalog only. No prompt or thread is sent or started.",
+    "Pi asks for the model catalog only. No prompt or thread is sent or started. Esc cancels the lookup.",
   ].join("\n"), "Read models", control.signal);
   control.verify();
   if (!ok) return false;
@@ -120,7 +126,7 @@ async function settings(current: State, draft: Draft, control: Controls) {
     // catalog default into a selection. Show the union, then check the actual
     // model and its enabled features in the separately consented native turn.
     const models = catalog.filter(c => draft.model === undefined || c.model === draft.model);
-    const note = draft.model ? "Checked again before sending" : "CLI model unknown · options across models";
+    const note = draft.model ? "Checked again before sending" : "Default model unknown · options across models";
     const apply = fresh(current, draft) ? "Apply · start fresh" : "Apply";
     const action = await pick(control, `Codex settings · ${note}\nEsc discards all changes`, [
       `Model   ${draft.model ?? inherited}`, `Effort  ${draft.effort ?? inherited}`,
@@ -139,7 +145,7 @@ async function settings(current: State, draft: Draft, control: Controls) {
         delete draft.speed;
       }
     } else if (action.startsWith("Effort")) {
-      const chosen = await pick(control, "Effort · restoring CLI defaults may start fresh",
+      const chosen = await pick(control, "Effort · restoring defaults may start fresh",
         [inherited, ...new Set(models.flatMap(m => m.efforts))], text => text);
       if (!chosen) return false;
       draft.effort = chosen === inherited ? undefined : chosen;
@@ -181,7 +187,7 @@ export async function change(current: State, args: string, control: Controls) {
   if (tier && tier !== "standard" && (tier !== current.codex?.speed || model !== current.model)) {
     control.verify();
     const ok = await control.confirm(control.ui, `Request Codex ${speed(tier)}?`, [
-      `Model: ${model ?? "CLI default (follows the model selected by Codex)"}`,
+      `Model: ${model ?? "Default (follows the model selected by Codex)"}`,
       "This can change cost or consume quota faster. Check your Codex plan before enabling it.",
       "Requested every turn on this branch, including after reset, until changed. No speed or billing guarantee.",
     ].join("\n"), "Use tier", control.signal);

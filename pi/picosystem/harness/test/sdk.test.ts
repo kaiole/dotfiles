@@ -27,7 +27,7 @@ const threadId = "test-thread";
 const entry = (model, isDefault = false, hidden = false) => ({
   id: "catalog-" + model, displayName: "Display " + model, model, hidden, isDefault,
   defaultReasoningEffort: "medium",
-  supportedReasoningEfforts: ["medium", "high"].map(reasoningEffort => ({ reasoningEffort, description: reasoningEffort })),
+  supportedReasoningEfforts: ["medium", "high", "persistent"].map(reasoningEffort => ({ reasoningEffort, description: reasoningEffort })),
   serviceTiers: isDefault ? [] : [
     { id: "priority", name: "Fast", description: "Higher usage" },
     { id: "ultrafast", name: "Ultrafast", description: "Highest usage" },
@@ -41,15 +41,15 @@ for await (const line of createInterface({ input: process.stdin })) {
   if (method === "initialize") send({ id, result: { userAgent: "pi_harness/0.180.0 (test)" } });
   // The CLI uses a different model than the catalog default, on page two.
   else if (method === "model/list") send({ id, result: params.cursor === "more"
-    ? { data: [entry("cli-model"), entry("test-model")], nextCursor: null }
+    ? { data: [entry("gpt-6.3-astra"), entry("test-model")], nextCursor: null }
     : { data: [entry("suggested", true), entry("hidden-model", false, true)], nextCursor: "more" } });
   else if (method === "experimentalFeature/list") send({ id, result: {
     data: [{ name: "fast_mode", enabled: true }], nextCursor: null,
   } });
   else if (method === "thread/start" || method === "thread/resume") send({ id, result: {
     cwd: params.cwd, approvalPolicy: params.approvalPolicy, approvalsReviewer: params.approvalsReviewer,
-    model: params.model ?? "cli-model", modelProvider: "openai", serviceTier: "priority",
-    reasoningEffort: params.config?.model_reasoning_effort ?? "medium",
+    model: params.model ?? "gpt-6.3-astra", modelProvider: "openai", serviceTier: "priority",
+    reasoningEffort: params.config?.model_reasoning_effort ?? "persistent",
     thread: { id: threadId, cwd: process.cwd(), status: { type: "idle" }, turns: [] },
     sandbox: { type: "readOnly", networkAccess: false }
   } });
@@ -59,10 +59,17 @@ for await (const line of createInterface({ input: process.stdin })) {
     if (text === "wait") continue;
     if (text === "fail") process.exit(2);
     const item = { id: "item", type: "agentMessage", text: "reply: " + text };
-    send({ method: "thread/tokenUsage/updated", params: { threadId, turnId: "turn",
-      tokenUsage: { modelContextWindow: 100000,
-        last: { inputTokens: 2000, outputTokens: 100, cachedInputTokens: 1000, totalTokens: 2100 },
-        total: { inputTokens: 50000, outputTokens: 100, cachedInputTokens: 40000, totalTokens: 50100 } } } });
+    send({ method: "turn/plan/updated", params: { threadId, turnId: "turn", plan: [{ status: "inProgress" }] } });
+    send({ method: "item/completed", params: { threadId, turnId: "turn", item: {
+      type: "commandExecution", id: "call", status: "completed", exitCode: 0 } } });
+    if (text !== "change effort only") {
+      send({ method: "account/rateLimits/updated", params: { rateLimits: { limitId: "codex",
+        primary: { usedPercent: 23, resetsAt: Math.floor(Date.now() / 1000) + 3600, windowDurationMins: 300 } } } });
+      send({ method: "thread/tokenUsage/updated", params: { threadId, turnId: "turn",
+        tokenUsage: { modelContextWindow: text === "force Standard" ? null : 100000,
+          last: { inputTokens: 2000, outputTokens: 100, cachedInputTokens: 1000, totalTokens: 2100 },
+          total: { inputTokens: 50000, outputTokens: 100, cachedInputTokens: 40000, totalTokens: 50100 } } } });
+    }
     send({ method: "item/completed", params: { threadId, turnId: "turn", item } });
     send({ method: "turn/completed", params: { threadId, turn: { id: "turn", status: "completed" } } });
   } else if (id != null) send({ id, error: { code: -32601, message: "Unknown method" } });

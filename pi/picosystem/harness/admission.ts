@@ -4,7 +4,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { discover, type Capability } from "./catalog.ts";
 import { commit, configure, mark, scope, state, type Scope, type State } from "./history.ts";
 import type { review } from "./review.ts";
-import { change, codexHelp, completions, summary } from "./settings.ts";
+import { change, codexFooter, codexHelp, completions, summary } from "./settings.ts";
 import { Failure, validId, type CodexInfo, type Vendor } from "./turn.ts";
 
 export const api = "pi-native-agent";
@@ -37,6 +37,8 @@ interface Permit {
   user?: UserMessage;
   ctx?: ExtensionContext;
   admitted?: Readonly<State>;
+  progress?: string;
+  info?: CodexInfo;
   success?: { spent: string; id: string; usage?: Usage; info?: CodexInfo };
 }
 
@@ -50,23 +52,35 @@ export function admission(pi: ExtensionAPI, isSubmit: (data: string) => boolean,
   let configuring: AbortController | undefined, probing: Promise<Capability[]> | undefined;
   let command: { text: string; at: number } | undefined;
   let catalog: Capability[] = [], nativeCodex = false;
-  let observed: { id: string; info?: CodexInfo } | undefined;
+  let observed: { id: string; info?: CodexInfo; explicitEffort: boolean } | undefined;
   const last = (current: State) => observed && observed.id === current.resume ? observed.info : undefined;
   const busy = () => !!permit || !!running || !!configuring;
   let submitted: { text: string; vendor: Vendor; at: number; revoked?: boolean } | undefined;
   let dialog = false;
   let unsubscribe: (() => void) | undefined;
+  // A resume reports settings before usage (and sometimes no usage at all).
+  // Keep the last measurements for this exact thread and model, in memory
+  // only. Never combine a new token count with the previous call's window.
+  function withMeters(current: State | undefined, info: CodexInfo | undefined) {
+    const prior = current && last(current);
+    if (!info?.model || prior?.model !== info.model) return info;
+    const call = info.last == null && info.window == null ? prior : info;
+    return { ...info, last: call.last, window: call.window, limits: info.limits ?? prior.limits };
+  }
+
   function refresh(ctx: ExtensionContext) {
     if (ctx.mode !== "tui") return;
     nativeCodex = selected(ctx.model) === "codex";
-    let text: string | undefined;
     if (nativeCodex) {
       try {
         const current = state(ctx.sessionManager, scope(ctx.sessionManager, "codex", realpathSync(ctx.cwd)));
-        text = summary(current, last(current));
-      } catch { text = "Codex settings unavailable"; }
+        const info = last(current);
+        // After clearing an override, its readback isn't the inherited effort.
+        const display = observed?.explicitEffort && info ? { ...info, effort: undefined } : info;
+        return pi.events.emit("harness:codex", codexFooter(current, display, ctx.modelRegistry));
+      } catch { /* Never leave the previous branch's settings on screen. */ }
     } else catalog = [];
-    ctx.ui.setStatus("harness.codex", text);
+    pi.events.emit("harness:codex", undefined);
   }
   pi.on("session_tree", (_, ctx) => { command = undefined; refresh(ctx); });
   pi.on("ui_prompt_start", () => { dialog = true; });
@@ -275,7 +289,9 @@ export function admission(pi: ExtensionAPI, isSubmit: (data: string) => boolean,
         commit(pi, ctx.sessionManager, p.scope, p.success.spent, p.success.id, {
           loadedModel: p.success.info?.model, stickyEffort: p.admitted?.codex?.effort ? true : undefined,
         });
-        if (p.scope.vendor === "codex") observed = { id: p.success.id, info: p.success.info };
+        if (p.scope.vendor === "codex") {
+          observed = { id: p.success.id, info: withMeters(p.admitted, p.success.info), explicitEffort: !!p.admitted?.codex?.effort };
+        }
         // Native usage describes a different history. Pi treats any nonzero
         // assistant usage as a measurement of its own transcript for compaction.
         if (p.success.usage) {
@@ -349,7 +365,7 @@ export function admission(pi: ExtensionAPI, isSubmit: (data: string) => boolean,
     unsubscribe?.();
     allowed = undefined;
     clear();
-    if (ctx.mode === "tui") ctx.ui.setStatus("harness.codex", undefined);
+    if (ctx.mode === "tui") pi.events.emit("harness:codex", undefined);
     await Promise.allSettled([running, probing]);
   });
 
@@ -364,9 +380,11 @@ export function admission(pi: ExtensionAPI, isSubmit: (data: string) => boolean,
     let lock: AbortController | undefined;
     try {
       if (!input || input === "status" || input === "help") {
-        const current = state(sm, scope(sm, vendor, realpathSync(ctx.cwd)));
+        const current = (vendor === "codex" && permit?.admitted) || state(sm, scope(sm, vendor, realpathSync(ctx.cwd)));
         if (vendor === "codex") {
-          return ctx.ui.notify(`${busy() ? "Busy · " : ""}${summary(current, last(current), true)}\n${codexHelp}`, "info");
+          const activity = permit?.progress ? `\n${permit.progress}` : "";
+          const details = summary(current, permit?.info ?? last(current));
+          return ctx.ui.notify(`${busy() ? "Busy · " : ""}${details}${activity}\n${codexHelp}`, "info");
         }
         return ctx.ui.notify(`${labels[vendor]} · ${current.model ?? "CLI default"} · ${busy() ? "busy" : current.resume ? "resume" : "fresh"}\n${help}`, "info");
       }
@@ -398,26 +416,24 @@ export function admission(pi: ExtensionAPI, isSubmit: (data: string) => boolean,
       const result = await change(current, input, {
         ui: ctx.ui, signal: stop.signal, confirm, cwd: s.cwd, verify,
         async probe() {
-          ctx.ui.setStatus("harness", "Reading Codex models · Esc cancels");
           try {
             const items = await (probing = list(s.cwd, stop.signal));
             verify();
             catalog = items;
             return items;
-          } finally {
-            probing = undefined;
-            ctx.ui.setStatus("harness", undefined);
-          }
+          } finally { probing = undefined; }
         },
       });
       verify();
-      if (!result) return ctx.ui.notify("Codex settings unchanged.", "info");
+      if (!result) return;
       try { configure(pi, sm, s, result.model, result.options, result.reset); }
       finally { refresh(ctx); }
-      const next = state(sm, s);
-      const reason = current.stickyEffort && !result.options.effort && result.model === current.model
-        ? "\nStarting fresh to restore the CLI effort." : "";
-      ctx.ui.notify(`${summary(next, last(next), true)}${reason}`, "info");
+      if (current.resume && /^model\s/.test(input)) {
+        // Even reselecting the same ID resets history without changing the footer.
+        ctx.ui.notify("Model selection starts a new conversation on the next message.", "warning");
+      } else if (current.stickyEffort && !result.options.effort && result.model === current.model) {
+        ctx.ui.notify("Starting fresh to restore the default effort.", "info");
+      }
     } catch (error) {
       if (!lock?.signal.aborted) ctx.ui.notify(error instanceof Failure ? error.message : "Could not verify Codex settings.", "warning");
     } finally {
@@ -425,12 +441,12 @@ export function admission(pi: ExtensionAPI, isSubmit: (data: string) => boolean,
     }
   }
   pi.registerCommand("harness", {
-    description: "Native status, reset, model · Codex settings, effort and Fast",
+    description: "Status, reset, model · Codex settings, effort and Fast",
     getArgumentCompletions: prefix => completions(prefix, nativeCodex, catalog),
     handler: commandHandler,
   });
   pi.registerCommand("fast", {
-    description: "Native Codex speed · on (may cost more), off (Standard), default (inherit)",
+    description: "Speed · on (may cost more), off (Standard), default (inherit)",
     getArgumentCompletions: prefix => completions(prefix, nativeCodex, catalog, true),
     handler: (args, ctx) => commandHandler(args, ctx, true),
   });
@@ -458,8 +474,17 @@ export function admission(pi: ExtensionAPI, isSubmit: (data: string) => boolean,
             current.codex?.speed !== live.codex?.speed ||
             current.codex?.effort !== live.codex?.effort) throw new Failure("Codex settings changed. Submit again.");
         const spent = mark(pi, ctx.sessionManager, s, "spent", current.model);
-        if (current.fresh) ctx.ui.notify(`${labels[s.vendor]} starts fresh: ${current.fresh}.`, "info");
+        if (current.fresh && s.vendor !== "codex") ctx.ui.notify(`${labels[s.vendor]} starts fresh: ${current.fresh}.`, "info");
+        else if (current.fresh && current.fresh !== "reset") ctx.ui.notify(`Starting without prior context: ${current.fresh}.`, "warning");
         return { ...current, spent };
+      },
+      progress(label: string) { p.progress = label; },
+      onCodexInfo(info: CodexInfo) {
+        // The saved checkpoint is already spent. Display the admitted choices
+        // and live readback, but don't save either as a new checkpoint here.
+        if (permit !== p || !p.admitted || signal.aborted || !matches(p, ctx)) return;
+        p.info = withMeters(p.admitted, info);
+        pi.events.emit("harness:codex", codexFooter(p.admitted, p.info, ctx.modelRegistry));
       },
       complete(spent: string, id: string, usage?: Usage, info?: CodexInfo) { p.success = { spent, id, usage, info }; },
       track(work: Promise<void>) { running = work.finally(() => { running = undefined; }); },

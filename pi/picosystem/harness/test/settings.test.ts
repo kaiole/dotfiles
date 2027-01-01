@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { change, completions, summary } from "../settings.ts";
+import { change, codexFooter, completions, summary } from "../settings.ts";
 import type { Capability } from "../catalog.ts";
 
 const catalog: Capability[] = [
@@ -60,7 +60,7 @@ test("/fast is local and optional; premium activation on the CLI default require
   const no = setup(["Fast"]);
   assert.equal(await change({}, "fast", no.control), undefined);
   assert.equal(no.probes, 0);
-  assert.match(no.prompts[0], /CLI default[\s\S]*cost[\s\S]*quota/);
+  assert.match(no.prompts[0], /Default[\s\S]*cost[\s\S]*quota/);
   assert.doesNotMatch(no.menus[0].join("\n"), /Ultra/);
   const h = setup([], [true]);
   const current = { codex: { effort: "future" }, resume: "thread" };
@@ -84,7 +84,7 @@ test("Apply commits all staged fields together; selecting another model drops un
   assert.equal(h.probes, 1);
   assert.match(h.prompts[0], /account/);
   assert.match(h.prompts[1], /Ultrafast/);
-  assert.deepEqual(h.menus[2].slice(1, 3), ["Effort  CLI default", "Speed   Inherit"]);
+  assert.deepEqual(h.menus[2].slice(1, 3), ["Effort  Default (inherit)", "Speed   Inherit"]);
   assert.ok(h.menus[2].includes("Apply · start fresh"));
   assert.ok(!h.menus[3].includes("low"));
   assert.match(h.menus[5].join("\n"), /Flex/);
@@ -126,10 +126,28 @@ test("speed and explicit effort changes avoid reset; reset retains settings; swi
   assert.deepEqual(h.prompts, []);
 });
 
+test("the model slot shows only the selected or observed model, reasoning and speed", () => {
+  const model = "gpt-6.3-astra", effort = "persistent";
+  const registry = { find(provider: string, id: string) {
+    assert.equal(provider, "openai-codex");
+    if (id === model) return { name: "GPT-6.3 Astra" };
+  } } as Parameters<typeof codexFooter>[2];
+  const info = { model, effort, serviceTier: "priority", last: 2100, window: 100000 };
+  const fast = "󱐋 GPT-6.3 Astra (CDX) · persistent";
+  assert.equal(codexFooter({}, undefined, registry).identity, "Default (CDX)");
+  assert.equal(codexFooter({ model, codex: { speed: "fast", effort } }, undefined, registry).identity, fast);
+  assert.equal(codexFooter({ resume: "thread" }, info, registry).identity, fast);
+  assert.equal(codexFooter({}, { ...info, serviceTier: "fast" }, registry).identity, fast);
+  assert.equal(codexFooter({ loadedModel: model, codex: { effort } }, undefined, registry).identity, fast.slice("󱐋 ".length));
+  assert.equal(codexFooter({ codex: { speed: "standard", effort: "high" } }, info, registry).identity, "GPT-6.3 Astra (CDX) · high");
+  assert.equal(codexFooter({ model: "my-model", codex: { speed: "flex" } }, undefined, registry).identity, "Flex my-model (CDX)");
+  assert.equal(codexFooter({ codex: { speed: "ultrafast" } }, info, registry).identity, "󱐋" + fast);
+  assert.equal(codexFooter({}, { serviceTier: "unrecognized" }, registry).identity, "Default (CDX)");
+});
+
 test("status distinguishes the request, prior base tier and last model call from any total", () => {
   const info = { model: "native", effort: "high", serviceTier: "priority", last: 9000, window: 128000 };
   const current = { codex: { speed: "standard" as const }, resume: "id" };
-  assert.equal(summary(current, info), "Standard requested · CLI:native · CLI:high · resume · last 9000/128k");
-  assert.match(summary(current, info, true), /Standard requested[\s\S]*base tier: priority[\s\S]*last call: 9000[\s\S]*window: 128000/);
-  assert.match(summary({}), /inherit speed.*fresh/);
+  assert.match(summary(current, info), /Standard requested[\s\S]*base tier: priority[\s\S]*Last reported call: 9000[\s\S]*window: 128000/);
+  assert.match(summary({}), /fresh[\s\S]*inherit speed/);
 });

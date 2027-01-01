@@ -60,6 +60,7 @@ assert.deepEqual(resourceLoader.getExtensions().errors, []);
 const { session } = await createAgentSession({ cwd, agentDir, settingsManager, sessionManager: sm, resourceLoader });
 let editor = "";
 const status = new Map<string, string>();
+const harnessStatuses: string[] = [];
 let display: { render(width: number): string[] };
 const choices: (string | undefined)[] = [], menus: string[][] = [];
 let beforeSelect: ((signal: AbortSignal) => Promise<void>) | undefined;
@@ -97,6 +98,7 @@ const uiContext = {
     return answer;
   },
   setStatus(key: string, value: string | undefined) {
+    if (key.startsWith("harness") && value) harnessStatuses.push(value);
     if (value) status.set(key, value);
     else status.delete(key);
   },
@@ -267,7 +269,7 @@ async function admission(model: any) {
   await switching;
   assert.equal(last().stopReason, "aborted");
   assert.equal(sm.getEntries().findLast((e: any) => e.customType === "harness.codex").data.kind, "spent");
-  assert.equal(status.get("harness.codex"), undefined);
+  assert.deepEqual(harnessStatuses, []);
   await ask("/threads");
   assert.match(notices.at(-1)!, /regular Pi model/);
 
@@ -333,7 +335,12 @@ async function admission(model: any) {
 
 async function controls() {
   delete process.env.PI_OFFLINE; // As above, only our fake CLI is on PATH.
-  const footer = () => status.get("harness.codex") ?? "";
+  const footer = () => display.render(140)[0].trim().split(/  +/)[0];
+  const fast = "󱐋 GPT-6.3 Astra (CDX) · persistent";
+  let streaming: string[] | undefined;
+  session.subscribe((event: any) => {
+    if (event.type === "message_update" && event.assistantMessageEvent.type === "text_delta") streaming = display.render(140);
+  });
   async function local(...commands: string[]) {
     const before = launches(), messages = session.messages.length;
     for (const command of commands) await ask(command);
@@ -349,7 +356,8 @@ async function controls() {
     return menus.slice(before);
   }
   async function turn(text: string, mode: "start" | "resume", tier?: "priority" | "default", effort?: string, model?: string) {
-    const offset = requests().length, count = launches();
+    const offset = requests().length, count = launches(), before = notices.length;
+    streaming = undefined;
     await ask(text);
     assert.equal(launches(), count + 1, notices.at(-1));
     assert.equal(session.getLastAssistantText(), `reply: ${text}`, session.messages.at(-1)?.errorMessage);
@@ -371,7 +379,9 @@ async function controls() {
       threadId: "test-thread", input: [{ type: "text", text, text_elements: [] }], ...(tier && { serviceTierForTurn: tier }),
     });
     assert.equal(status.get("harness"), undefined);
-    assert.match(footer(), /resume/i);
+    assert.deepEqual(notices.slice(before), ["Mock turn settled"]); // the test provider's own notification
+    assert.deepEqual(streaming, display.render(140), "identity and meters are live during the reply");
+    assert.match(footer(), /\(CDX\) · /);
   }
 
   const complete = async (name: string, prefix: string) => {
@@ -380,15 +390,17 @@ async function controls() {
   };
   assert.ok((await complete("harness", "s")).includes("settings"));
   assert.deepEqual((await complete("fast", "")).sort(), ["default", "off", "on"]);
-  assert.match(footer(), /fresh/i);
+  assert.equal(footer(), "Default (CDX)");
+  assert.equal(display.render(140)[1].trim(), "");
   const initial = sm.getLeafId();
   await local("/harness", "/harness status");
   assert.match(notices.at(-1)!, /fresh/i);
   await session.prompt("/fast on"); // startup, not an editor submission
   await session.prompt("/harness settings", { source: "extension" });
   assert.match(notices.at(-1)!, /Pi editor/);
+  const beforeControls = notices.length;
   const [speeds] = await pick("/fast", undefined);
-  for (const label of ["CLI default", "Standard", "Fast"]) assert.ok(speeds.some(s => s.startsWith(label)));
+  for (const label of ["Default", "Standard", "Fast"]) assert.ok(speeds.some(s => s.startsWith(label)));
   assert.equal(prompts.length, 0);
   await local("/fast on", "/harness settings"); // default button in each review is Cancel
   assert.equal(prompts.length, 2);
@@ -400,7 +412,7 @@ async function controls() {
   accept = true;
   await local("/fast on"); // CLI default; no catalog or prompt consent yet
   assert.equal(prompts.length, 3);
-  assert.match(footer(), /fast/i);
+  assert.equal(footer(), "󱐋 Default (CDX)");
   const enabled = sm.getLeafId();
   assert.notEqual(enabled, initial);
   const staged = ["Model", "test-model", "Effort", "high", "Speed", "Standard"];
@@ -420,28 +432,33 @@ async function controls() {
   await turn("CLI default model", "start", "priority");
   assert.equal(prompts.length, 5);
   assert.match(prompts[4], /later Pi models/);
+  assert.deepEqual(notices.slice(beforeControls), ["Mock turn settled"], "cancel, apply and submit should not print summaries");
   await local("/harness status");
-  assert.match(notices.at(-1)!, /cli-model/);
+  assert.match(notices.at(-1)!, /gpt-6.3-astra/);
   assert.match(notices.at(-1)!, /last.*2100.*100000/i);
-  assert.match(footer(), /last 2100\/100k/);
+  assert.equal(footer(), fast);
   const [identity, metrics] = display.render(140);
-  assert.doesNotMatch(identity, /Fast requested/);
-  assert.ok(metrics.includes(footer()));
-  assert.doesNotMatch(metrics, /%|1\.0M/);
-  assert.ok(display.render(16).every(line => stripVTControlCharacters(line).length <= 16));
+  assert.match(identity, /^ 󱐋 GPT-6\.3 Astra \(CDX\) · persistent +~$/);
+  assert.match(metrics.trim(), /^2% \[2\.1k\/100k\] \| 23% \[󰜉 \d+:\d\d[ap]m\]$/);
+  assert.ok(display.render(16).every(line => [...stripVTControlCharacters(line)].length <= 16));
   await local("/harness effort high", "/harness effort default");
-  assert.match(footer(), /resume/); // a preference that never reached Codex cannot stick
+  assert.equal(footer(), fast); // a preference that never reached Codex cannot stick
   await local("/harness effort high");
   await turn("change effort only", "resume", "priority", "high");
+  // No usage in this reply: keep the last measurements for an exact resume.
+  assert.equal(display.render(140)[1], metrics);
   await local("/harness reset");
-  assert.match(footer(), /fresh/i);
+  assert.equal(footer(), "󱐋 Default (CDX) · high");
+  assert.equal(display.render(140)[1].trim(), "");
   await turn("reset retains choices", "start", "priority", "high");
   await local("/harness fast off");
   await turn("force Standard", "resume", "default", "high");
-  assert.match(footer(), /Standard requested/i);
+  assert.equal(footer(), "GPT-6.3 Astra (CDX) · high");
+  assert.match(display.render(140)[1].trim(), /^\[2\.1k\/\?\] \| 23%/);
   await local("/harness status");
   assert.match(notices.at(-1)!, /base tier: priority/i); // thread readback, not a turn receipt
   await local("/fast default");
+  assert.equal(footer(), "󱐋 GPT-6.3 Astra (CDX) · high");
   await turn("inherit native tier", "resume", undefined, "high");
   await local("/harness effort default");
   assert.match(notices.at(-1)!, /fresh.*effort/i);
@@ -450,17 +467,24 @@ async function controls() {
   await pick("/harness settings", ...staged, "Apply");
   await turn("staged changes", "start", "default", "high", "test-model");
   await local("/harness effort default");
+  assert.equal(footer(), "test-model (CDX)"); // don't display the prior explicit effort
   await turn("explicit model bypasses saved effort", "resume", "default", undefined, "test-model");
   await local("/fast on");
-  assert.match(footer(), /Fast requested/i);
+  assert.equal(footer(), "󱐋 test-model (CDX) · persistent");
+  await local("/harness model gpt-6.3-astra", "/harness effort persistent", "/fast on");
+  assert.equal(footer(), fast);
+  await turn("explicit choices", "start", "priority", "persistent", "gpt-6.3-astra");
+  await local("/harness model gpt-6.3-astra");
+  assert.equal(footer(), fast);
+  assert.match(notices.at(-1)!, /new conversation/); // same identity but a reset
   await local("/harness model default");
   await turn("model switch drops premium", "start");
 
   continued = true;
   await ask("unsolicited continuation after a successful turn");
   assert.equal(session.messages.at(-1).stopReason, "error");
-  assert.match(footer(), /fresh/);
-  assert.doesNotMatch(footer(), /last|resume/);
+  assert.equal(footer(), "Default (CDX)");
+  assert.equal(display.render(140)[1].trim(), "");
 
   // This model doesn't advertise Fast. Fail before sending text, without
   // falling back to Standard or Pi retrying the native agent.
@@ -472,7 +496,8 @@ async function controls() {
     ["initialize", "initialized", "thread/start", "model/list", "model/list"]);
   assert.doesNotMatch(readFileSync("requests", "utf8"), /not for the native agent/);
   assert.equal(status.get("harness"), undefined);
-  assert.match(footer(), /fresh/i);
+  assert.equal(footer(), "󱐋 suggested (CDX)");
+  assert.deepEqual(harnessStatuses, []);
 
   // Even a stale select implementation returning a choice after cancellation
   // must not write to the new model or leave Codex in the footer.
@@ -490,8 +515,9 @@ async function controls() {
   await pick("/fast", "Standard");
   assert.ok(signal?.aborted);
   assert.equal(session.model.provider, "subagent-test");
-  assert.equal(status.get("harness.codex"), undefined);
-  assert.match(display.render(140)[1], /%/); // back to Pi's context
+  const regularFooter = display.render(140);
+  assert.doesNotMatch(regularFooter.join(" "), /CDX|󱐋|23%|2\.1k\/100k/);
+  assert.match(regularFooter[1], /%/); // back to Pi's context
   const leaf = sm.getLeafId();
   await local("/fast on");
   assert.match(notices.at(-1)!, /codex/i);

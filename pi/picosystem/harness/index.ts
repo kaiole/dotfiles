@@ -22,7 +22,7 @@ export default function harness(pi: ExtensionAPI) {
     apiKey: "local", // Static availability marker. No login, credentials or HTTP.
     api,
     models: Object.entries(labels).map(([id, name]) => ({
-      id, name, label: `${name} CLI`, rank: 1, reasoning: false, input: ["text"],
+      id, name, ...(id !== "codex" && { label: `${name} CLI` }), rank: 1, reasoning: false, input: ["text"],
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
       // Pi requires metadata. These aren't limits on the native agent's own context.
       contextWindow: 1_000_000, maxTokens: 64_000,
@@ -61,7 +61,8 @@ export default function harness(pi: ExtensionAPI) {
       let asking = false;
       const status = (label: string) => {
         const text = label.replace(unsafe, "").replace(/\s+/g, " ");
-        ui.setStatus("harness", vendor === "codex" ? text.slice(0, 100) : `${labels[vendor]} · ${text.slice(0, 72)}`);
+        if (vendor === "codex") claim.progress(text.slice(0, 100)); // /harness status only
+        else ui.setStatus("harness", `${labels[vendor]} · ${text.slice(0, 72)}`);
       };
       claim.track((async () => {
         try {
@@ -74,7 +75,7 @@ export default function harness(pi: ExtensionAPI) {
           stream.push({ type: "start", partial: message });
           status("starting");
           const result = await adapters[vendor]({
-            cwd, text, model: nativeModel, resume, signal, status, codex, loadedModel,
+            cwd, text, model: nativeModel, resume, signal, status, codex, loadedModel, onCodexInfo: claim.onCodexInfo,
             onDisconnect: () => dialogs.abort(),
             async confirm(title, details) {
               if (asking || dialogSignal.aborted || !details || details.length > (vendor === "codex" ? PATCH_LIMIT : 2000) || title.length > 100 ||
@@ -117,7 +118,9 @@ export default function harness(pi: ExtensionAPI) {
         } catch (error) { fail(error, signal.aborted); }
         finally {
           dialogs.abort();
-          try { ui.setStatus("harness", undefined); } catch { /* UI already torn down */ }
+          if (vendor !== "codex") {
+            try { ui.setStatus("harness", undefined); } catch { /* UI already torn down */ }
+          }
         }
       })());
       return stream;

@@ -1,4 +1,5 @@
 import type { ExtensionAPI, readStoredCredential } from "@earendil-works/pi-coding-agent";
+import type { CodexInfo, CodexLimit } from "../harness/turn.ts";
 
 export type UsageLimit = { reset: Date; percentUsed: number; weekly: boolean };
 export type UsageLimits = { primary?: UsageLimit; secondary?: UsageLimit };
@@ -43,6 +44,15 @@ function limit(window: Window | undefined, defaultWeekly: boolean): UsageLimit |
 	const weekly = duration > 0 ? duration === 7 * 86400
 		: defaultWeekly || reset.getTime() - Date.now() > 5 * 60 * 60_000;
 	return { reset, percentUsed: Math.max(0, Math.min(100, percent)), weekly };
+}
+
+// The CLI may be using a different account from Pi. Only use its own events.
+export function nativeUsage(limits: CodexInfo["limits"]): UsageLimits {
+	const window = (data?: CodexLimit): Window | undefined => data && ({
+		used_percent: data.usedPercent, resets_at: data.resetsAt, window_minutes: data.windowDurationMins,
+	});
+	const primary = limit(window(limits?.primary), false);
+	return { primary, secondary: primary?.weekly ? undefined : limit(window(limits?.secondary), true) };
 }
 
 // Prefer the limits already on Codex responses. Pi exposes credentials but no

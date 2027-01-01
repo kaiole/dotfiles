@@ -68,23 +68,29 @@ not your own subagents. The section disappears when
 there’s nothing outstanding. The spinner covers local work. Use `/threads`
 for the whole tree, including offline work.
 
+[Native Codex](../../picosystem/harness/README.md#codex-controls) uses
+that same model slot: `󱐋 GPT-6.3 Astra (CDX) · persistent`. The bolt means
+Fast; `persistent` is the thinking level. Before the first reply, unknown
+settings stay blank or say `Default` until the turn reports them. Use
+`/harness status` for history, live activity and the underlying settings.
+
 The second row shows context and Codex usage opposite the [Git diff](../../picosystem/footer/diff.ts).
-With [native Codex](../../picosystem/harness/README.md#codex-controls),
-it shows the requested or inherited speed, native model, effort and history
-instead of Pi's placeholder context. `last 2100/100k` means 2,100 tokens in
-the last native model call and a 100k model window, **not** cumulative usage
-or guaranteed space remaining. The account limits below apply only to the
-regular `openai-codex` provider.
+For native Codex, `2% [2.1k/100k]` compares the last reported model call
+with its window, not cumulative usage or guaranteed space remaining.
+The meter and account limits use only values reported by that agent.
+Pi's placeholder window and separately signed-in account aren't used.
 The diff counts tracked changes against HEAD across the repo (staged and
 unstaged together), not untracked files. It refreshes on startup, branch
 changes, tool completion and turn settlement, and disappears when clean.
 
 [Codex limits](../../picosystem/footer/usage.ts) come from HTTP headers or
-stream events. A weekly reset shows its local date until the day it resets,
-then its local time, even when the week is the only window. Five-hour
-windows always show the time. The dashboard fallback uses stored,
-unexpired OAuth without renewing tokens or running API-key commands. It never
-blocks a turn; `PI_OFFLINE=1` disables it. See the [usage tests](../../picosystem/footer/test/usage.test.ts).
+stream events for the regular provider, or quota updates for native Codex.
+A weekly reset shows its local date until the day it resets, then its
+local time, even when the week is the only window. Five-hour windows
+always show the time. Only the regular `openai-codex` provider uses the
+dashboard fallback, with stored, unexpired OAuth. It never renews tokens,
+runs API-key commands or blocks a turn; `PI_OFFLINE=1` disables it.
+See the [usage tests](../../picosystem/footer/test/usage.test.ts).
 
 ## Save a temporary chat
 

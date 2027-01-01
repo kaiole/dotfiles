@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { admission, api } from "../admission.ts";
+import type { CodexFooter } from "../settings.ts";
 
 function setup(launch = false, list?: Parameters<typeof admission>[4]) {
   for (const key of ["PI_THREADS_TOKEN", "PI_OFFLINE", "PI_SUBAGENT"]) delete process.env[key];
@@ -8,13 +9,17 @@ function setup(launch = false, list?: Parameters<typeof admission>[4]) {
   const handlers = new Map<string, Function>();
   const commands = new Map<string, any>();
   const statuses = new Map<string, string>();
+  let footer: CodexFooter | undefined;
   const notices: string[] = [], entries: any[] = [];
   let busy!: () => boolean;
   const emit = (name: string, event = {}) => handlers.get(name)!(event, ctx);
   let allowed = true, aborted = false, confirmations = 0;
   const active = ["read", "write", "bash", "edit"];
   const pi: any = {
-    events: { emit(_: string, link: any) { busy = link.busy; link.bind(() => allowed); } },
+    events: { emit(name: string, data: any) {
+      if (name === "harness:codex") footer = data;
+      else { busy = data.busy; data.bind(() => allowed); }
+    } },
     registerCommand(name: string, cmd: any) { commands.set(name, cmd); },
     on(name: string, fn: Function) { handlers.set(name, fn); },
     appendEntry(customType: string, data: object) {
@@ -31,7 +36,7 @@ function setup(launch = false, list?: Parameters<typeof admission>[4]) {
       notify(text: string) { notices.push(text); },
       setStatus(id: string, text?: string) { if (text) statuses.set(id, text); else statuses.delete(id); },
       onTerminalInput(fn: typeof key) { key = fn; }, getEditorText: () => " typed ",
-    }, model,
+    }, model, modelRegistry: { find() {} },
     sessionManager: {
       getSessionId: () => "session", getSessionFile: () => undefined,
       getEntries: () => [...entries], getBranch: () => [...entries],
@@ -65,7 +70,7 @@ function setup(launch = false, list?: Parameters<typeof admission>[4]) {
     return commands.get(name).handler(rest.join(" "), ctx);
   }
   return { input, user, options, request, run, ctx, arm, emit, key, disable() { allowed = false; },
-    dispatch, entries, commands, notices, statuses, busy: () => busy(),
+    dispatch, entries, commands, notices, statuses, get footer() { return footer; }, busy: () => busy(),
     get confirmations() { return confirmations; }, get aborted() { return aborted; } };
 }
 
@@ -204,7 +209,8 @@ test("a buffered prompt cannot overtake an editor speed change awaiting command 
   assert.deepEqual(h.key("\r"), { consume: true });
   assert.ok(h.busy()); // exclude manager work even before command dispatch
   await h.dispatch("/fast off", false);
-  assert.match(h.statuses.get("harness.codex")!, /Standard requested/);
+  assert.equal(h.footer?.identity, "Default (CDX)");
+  assert.deepEqual(h.entries.at(-1).data.options, { speed: "standard" });
   assert.equal(h.key("\r"), undefined);
 });
 
@@ -235,7 +241,10 @@ test("settings hold the native lock and revoke on an intervening change, even wh
     assert.equal(calls, 3, issue);
     assert.equal(h.entries.length, 0, issue);
     assert.equal(h.busy(), false);
-    if (issue === "shutdown" || issue === "model") assert.equal(h.statuses.size, 0);
+    if (issue === "shutdown" || issue === "model") {
+      assert.equal(h.statuses.size, 0);
+      assert.equal(h.footer, undefined);
+    }
   }
 });
 
@@ -261,11 +270,33 @@ test("a catalog probe excludes manager work and concurrent commands; Esc and tea
   }
 });
 
+test("Codex controls are quiet; live readback and progress cannot leak into a different model", async () => {
+  const h = setup();
+  await h.dispatch("/harness model chosen");
+  await h.dispatch("/fast on");
+  await h.dispatch("/fast on"); // unchanged
+  await h.dispatch("/harness reset");
+  await h.arm();
+  const claim = h.request()!;
+  claim.begin();
+  claim.onCodexInfo({ model: "chosen", effort: "persistent" });
+  claim.progress("Command 1 running");
+  assert.equal(h.footer?.identity, "󱐋 chosen (CDX) · persistent");
+  assert.equal(h.statuses.size, 0);
+  assert.deepEqual(h.notices, []);
+  await h.dispatch("/harness status");
+  assert.match(h.notices.at(-1)!, /Busy[\s\S]*Fast requested[\s\S]*Command 1 running/);
+  h.ctx.model = { provider: "other" };
+  await h.emit("model_select");
+  claim.onCodexInfo({ model: "late", last: 42, window: 100 });
+  assert.equal(h.footer, undefined);
+});
+
 test("native settings are captured once, immutable at admission and cannot change between admission and dispatch", async () => {
   for (const race of [false, true]) {
     const h = setup();
     await h.dispatch("/fast on");
-    assert.match(h.statuses.get("harness.codex")!, /Fast requested/);
+    assert.equal(h.footer?.identity, "󱐋 Default (CDX)");
     await h.arm();
     const claim = h.request()!;
     const before = h.entries.length;
