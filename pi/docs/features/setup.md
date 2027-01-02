@@ -22,10 +22,11 @@ Use [native agents](../../picosystem/harness/README.md) with
 `/model harness/antigravity`. Optional official CLIs handle sign-in,
 permissions and tools independently. No change to the default provider.
 Use `/harness` for status and `/harness reset` to start a new native history.
-For [native Codex](../../picosystem/harness/README.md#codex-controls), use
-`/fast on` to request Fast (may cost more), `/fast off` for Standard, or
-`/harness settings` to choose the model, effort and speed together. These
-commands do not configure the regular `openai-codex` provider. Look for
+For [native Codex](../../picosystem/harness/README.md#codex-controls),
+**Shift+Tab** cycles effort, asking to read models if the choices aren't
+known. Use `/fast on` to request Fast (may cost more), `/fast off` for Standard,
+or `/harness settings` to choose the model, effort and speed together. These
+controls do not configure the regular `openai-codex` provider. Look for
 `(CDX)` in the [footer](terminal.md#footer-and-usage); `󱐋` marks Fast.
 
 ## Exa sign-in

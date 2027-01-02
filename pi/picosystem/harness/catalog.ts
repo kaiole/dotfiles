@@ -100,7 +100,7 @@ async function models(request: Request, modelProvider?: string) {
   throw invalid();
 }
 
-/** Only for an explicitly consented picker. No thread, prompt, or callbacks. */
+/** Only for an explicitly consented lookup. No thread, prompt, or callbacks. */
 export async function discover(cwd: string, signal: AbortSignal, launch: Run = run): Promise<Capability[]> {
   if (signal.aborted) throw new Failure("Codex model lookup cancelled.");
   return launch("codex", ["app-server", "--stdio"], {
@@ -121,7 +121,7 @@ export async function validate(request: Request, threadId: string, model: string
   if (effort && !row.efforts.includes(effort)) {
     throw new Failure("Unsupported Codex effort. Check /harness settings or use /harness effort default.");
   }
-  if (!speed) return;
+  if (!speed) return { efforts: row.efforts };
   const tier = row.tiers.get(speed);
   if (!tier) throw new Failure("Unsupported or ambiguous Codex speed. Check /harness settings or use /fast default.");
   // Flex does not use a feature flag; Ultra Fast has its own independent one.
@@ -132,5 +132,5 @@ export async function validate(request: Request, threadId: string, model: string
       throw new Failure("Codex speed is disabled or unavailable for this thread. Check the CLI or use /fast default.");
     }
   }
-  return tier;
+  return { tier, efforts: row.efforts };
 }

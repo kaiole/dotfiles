@@ -22,8 +22,7 @@ export function completions(prefix: string, codex: boolean, catalog: Capability[
   if (shortcut) return codex ? choices(prefix, fast) : null;
   if (codex && prefix.startsWith("fast ")) return choices(prefix, fast.map(v => `fast ${v}`));
   if (codex && prefix.startsWith("effort ")) {
-    const efforts = new Set(catalog.flatMap(item => item.efforts));
-    return choices(prefix, ["default", ...efforts].map(v => `effort ${v}`));
+    return choices(prefix, ["default", ...effortChoices(catalog)].map(v => `effort ${v}`));
   }
   if (prefix.startsWith("model ")) {
     const models = codex ? catalog.map(item => item.model) : [];
@@ -71,7 +70,7 @@ export function summary(state: State, info?: CodexInfo) {
 }
 
 interface Draft extends CodexOptions { model?: string }
-interface Controls {
+export interface Controls {
   ui: ExtensionContext["ui"];
   signal: AbortSignal;
   confirm: typeof review;
@@ -110,17 +109,40 @@ function fresh(current: State, draft: Draft) {
   return draft.model !== current.model || (!current.model && !!current.stickyEffort && !draft.effort);
 }
 
-async function settings(current: State, draft: Draft, control: Controls) {
+export async function readModels(control: Controls, cycling = false) {
   const ok = await control.confirm(control.ui, "Read Codex models?", [
     `Directory: ${JSON.stringify(control.cwd)}`,
     "Starts the Codex CLI with your environment and settings. It may contact your account.",
-    "Pi asks for the model catalog only. No prompt or thread is sent or started. Esc cancels the lookup.",
+    "Pi only lists models. It won't send your draft or start a thread. Esc cancels.",
+    ...(cycling ? ["Pi will select the next effort. If the model is unknown, choices span models."] : []),
   ].join("\n"), "Read models", control.signal);
   control.verify();
-  if (!ok) return false;
+  if (!ok) return;
   const catalog = await control.probe();
   control.verify();
   if (!catalog.length) throw new Failure("Codex advertised no usable models. Check its version and sign-in outside Pi.");
+  return catalog;
+}
+
+function effortChoices(models: Capability[]) {
+  return [...new Set(models.flatMap(m => m.efforts))];
+}
+
+// Cycle from the footer's value in native order. Never include "default":
+// clearing a sticky effort on the CLI default model can cost a conversation.
+export function cycleEffort(current: State, info: CodexInfo | undefined, catalog: Capability[]) {
+  const model = current.model ?? info?.model ?? current.loadedModel;
+  const efforts = info?.efforts ?? (model ? catalog.find(m => m.model === model)?.efforts : effortChoices(catalog));
+  if (!efforts?.length) throw new Failure("No Codex efforts available for this model. Check /harness settings.");
+  const active = current.codex?.effort ?? info?.effort;
+  const effort = efforts[(efforts.indexOf(active ?? "") + 1) % efforts.length];
+  if (effort === active) throw new Failure("Codex offers only one effort for this model.");
+  return { model: current.model, options: { ...current.codex, effort }, reset: false };
+}
+
+async function settings(current: State, draft: Draft, control: Controls) {
+  const catalog = await readModels(control);
+  if (!catalog) return false;
   for (;;) {
     // There is no reliable CLI model until the thread opens. Never turn a
     // catalog default into a selection. Show the union, then check the actual
@@ -146,7 +168,7 @@ async function settings(current: State, draft: Draft, control: Controls) {
       }
     } else if (action.startsWith("Effort")) {
       const chosen = await pick(control, "Effort · restoring defaults may start fresh",
-        [inherited, ...new Set(models.flatMap(m => m.efforts))], text => text);
+        [inherited, ...effortChoices(models)], text => text);
       if (!chosen) return false;
       draft.effort = chosen === inherited ? undefined : chosen;
     } else {

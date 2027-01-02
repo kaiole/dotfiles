@@ -50,8 +50,9 @@ These are Pi controls for the [Codex CLI](https://developers.openai.com/codex/sp
 not commands forwarded as text. They don't change Codex config, Pi
 thinking, the regular `openai-codex` provider or any other agent.
 
-| Command | Effect |
+| Control | Effect |
 |---|---|
+| **Shift+Tab** | Cycle native effort in the idle editor without sending the draft. Uses Pi's `app.thinking.cycle` binding, including remaps. Watch the footer for the new value. |
 | `/fast` | Choose a speed locally. Esc cancels. |
 | `/fast on`, `/fast off`, `/fast default` | Request **Fast**, explicitly request **Standard** even if native Fast is on, or **inherit** the native thread/CLI setting (which may itself be premium). `/harness fast on\|off\|default` does the same. |
 | `/harness effort <value>` | Request an effort supported by the native model. Values come from Codex, not Pi's thinking levels. |
@@ -83,13 +84,19 @@ selected model starts fresh and clears both overrides. With **Default (inherit)*
 the choices follow whichever model Codex loads. A rewind, divergent branch
 or invalid settings can drop overrides instead of reviving an old paid choice.
 
-**Discovery and checks.** Only `/harness settings` offers **Read models**.
-This starts Codex with your local environment and may contact your account.
-It lists models only, without opening a thread or submitting text. Esc can
-cancel the lookup. Completion uses local choices and the last such catalog
-in memory; startup, model selection and direct commands don't fetch it.
-A catalog default isn't necessarily your configured model. With **Default
-(inherit)**, choices span models and may not work together.
+**Discovery and checks.** Shift+Tab uses efforts already known from a
+catalog lookup or a capability check on the current thread. It cycles in
+Codex's order, starting at the first choice if the footer shows no effort.
+It skips `default` so cycling never resets history. Use `/harness effort default`
+to restore inheritance.
+
+If the list isn't known, Shift+Tab asks to **Read models** before changing
+effort. `/harness settings` offers the same lookup each time. It starts
+Codex with your local environment and may contact your account, but opens
+no thread and sends no prompt. Esc cancels. Completion uses local choices
+and the last such catalog in memory; startup, model selection and direct
+commands don't fetch it. A catalog default isn't necessarily your configured
+model. Until the model is known, choices span models and may not work together.
 
 On a separately consented turn with overrides, Pi checks support against
 the loaded model and provider, including enabled Fast features, **before**
@@ -160,9 +167,10 @@ their deliveries. Pi restores your regular model if you try switching into
 a native agent during a run or with coordination work outstanding. Neither
 workers nor jobs can start during a native turn.
 
-Keep [package order](../../config/settings.json): Threads verifies
-standalone status, then harness matches interactive input to the text in
-the editor at submission. Pi 1.12 also labels startup prompts interactive,
+Keep [package order](../../config/settings.json): split-editor installs the
+editor before harness wraps its thinking action. Threads verifies standalone
+status, then harness matches interactive input to the text in the editor at
+submission. Pi 1.12 also labels startup prompts interactive,
 so the input label alone isn't enough. Load only trusted extensions and
 SDK hosts. Missing Threads hooks fail closed.
 
@@ -171,7 +179,8 @@ SDK hosts. Missing Threads hooks fail closed.
 Run `npm test` here for standalone fixtures. [pi-check](../../docs/features/setup.md#verify)
 also exercises the installed Pi SDK with a simulated TUI and an isolated
 fake CLI on PATH, including first-use consent, catalog-only discovery,
-staging and cancellation, Fast and effort on fresh and resumed turns,
+staging and cancellation, Shift+Tab and remaps in Pi's `CustomEditor`,
+Fast and effort on fresh and resumed turns,
 rejected unsupported choices, the live model line, context, quota and
 footer cleanup. No native agent or login is needed. Protocol targets:
 Codex CLI 0.180.0 and Claude Code 2.1.352; CLI help, schemas and fixtures,

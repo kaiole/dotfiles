@@ -349,7 +349,9 @@ export async function codex(turn: Turn, launch: Run = run): Promise<Result> {
     configured(reply, reply.reasoningEffort);
     for (const [method, p] of preflight) if (p.threadId === threadId) updated(method, p);
     preflight.length = 0;
-    const tier = loaded && await validate(request, threadId, loaded.model, loaded.provider, { speed, effort });
+    const checked = loaded && await validate(request, threadId, loaded.model, loaded.provider, { speed, effort });
+    if (checked) info.efforts = checked.efforts;
+    const tier = checked?.tier;
     child.onCancel(() => {
       if (turnId && !finished) void peer.request("turn/interrupt", { threadId, turnId }).catch(() => {});
     });

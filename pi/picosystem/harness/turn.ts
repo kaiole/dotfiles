@@ -7,6 +7,7 @@ export interface CodexLimit { usedPercent: number; resetsAt: number; windowDurat
 export interface CodexInfo {
   model?: string;
   effort?: string;
+  efforts?: string[]; // In-memory choices from this thread's provider, never a substitute for validation.
   serviceTier?: string;
   last?: number;
   window?: number;

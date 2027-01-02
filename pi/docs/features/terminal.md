@@ -12,6 +12,9 @@ these shortcuts:
 - `ctrl+f` opens [tmux-sessionizer](../../../scripts/tmux-sessionizer/tmux-sessionizer)
   from [inside tmux](../../picosystem/tmux-sessionizer/index.ts).
 - `ctrl+b` [browses the fullscreen transcript](#browse-the-transcript).
+- `shift+tab` cycles [native Codex effort](../../picosystem/harness/README.md#codex-controls)
+  in the idle editor when `(CDX)` is selected. It follows Pi's thinking
+  shortcut and leaves the draft intact.
 
 ## Browse the transcript
 
@@ -70,8 +73,8 @@ for the whole tree, including offline work.
 
 [Native Codex](../../picosystem/harness/README.md#codex-controls) uses
 that same model slot: `󱐋 GPT-6.3 Astra (CDX) · persistent`. The bolt means
-Fast; `persistent` is the thinking level. Before the first reply, unknown
-settings stay blank or say `Default` until the turn reports them. Use
+Fast; `persistent` is the native reasoning effort. Unknown settings stay
+blank or say `Default` until you choose them or Codex reports them. Use
 `/harness status` for history, live activity and the underlying settings.
 
 The second row shows context and Codex usage opposite the [Git diff](../../picosystem/footer/diff.ts).

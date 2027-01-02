@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { change, codexFooter, completions, summary } from "../settings.ts";
+import { change, codexFooter, completions, cycleEffort, summary } from "../settings.ts";
 import type { Capability } from "../catalog.ts";
 
 const catalog: Capability[] = [
@@ -54,6 +54,30 @@ test("complete arguments leave Enter free to submit instead of accepting an iden
     assert.equal(completions(args, true, models), null, args);
   }
   assert.equal(completions("model large-", true, models)?.[0].value, "model large-v2");
+});
+
+test("cycling follows the displayed effort and native model order without clearing speed or a sticky resume", () => {
+  const current = { resume: "thread", loadedModel: "large", stickyEffort: true, codex: { speed: "fast" as const } };
+  assert.deepEqual(cycleEffort(current, { model: "large", effort: "high" }, catalog), {
+    model: undefined, options: { speed: "fast", effort: "future-effort" }, reset: false,
+  });
+  const chosen = { ...current, codex: { ...current.codex, effort: "future-effort" } };
+  assert.equal(cycleEffort(chosen, { effort: "high" }, catalog).options.effort, "high");
+  assert.equal(cycleEffort(chosen, undefined, catalog).options.effort, "high");
+  const observed = { model: "large", effort: "high", efforts: ["high", "persistent"] };
+  assert.equal(cycleEffort(current, observed, []).options.effort, "persistent");
+  assert.equal(cycleEffort(current, observed, catalog).options.effort, "persistent");
+  assert.deepEqual(cycleEffort({ model: "large" }, undefined, catalog), {
+    model: "large", options: { effort: "high" }, reset: false,
+  });
+});
+
+test("only an unknown default spans models; don't guess levels or write a redundant choice", () => {
+  assert.equal(cycleEffort({}, undefined, catalog).options.effort, "low");
+  assert.equal(cycleEffort({ codex: { effort: "low" } }, undefined, catalog).options.effort, "high");
+  assert.throws(() => cycleEffort({ model: "missing" }, undefined, catalog), /No Codex efforts/);
+  assert.throws(() => cycleEffort({}, { model: "large", efforts: [] }, catalog), /No Codex efforts/);
+  assert.throws(() => cycleEffort({}, { model: "small", effort: "low" }, catalog), /only one/);
 });
 
 test("/fast is local and optional; premium activation on the CLI default requires its own deliberate consent", async () => {

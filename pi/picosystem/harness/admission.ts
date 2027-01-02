@@ -1,10 +1,11 @@
 import { realpathSync } from "node:fs";
 import type { Api, Model, SimpleStreamOptions, TranscriptContext, Usage, UserMessage } from "@earendil-works/pi-ai";
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { CustomEditor, ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { TUI } from "@earendil-works/pi-tui";
 import { discover, type Capability } from "./catalog.ts";
 import { commit, configure, mark, scope, state, type Scope, type State } from "./history.ts";
 import type { review } from "./review.ts";
-import { change, codexFooter, codexHelp, completions, summary } from "./settings.ts";
+import { change, codexFooter, codexHelp, completions, cycleEffort, readModels, summary, type Controls } from "./settings.ts";
 import { Failure, validId, type CodexInfo, type Vendor } from "./turn.ts";
 
 export const api = "pi-native-agent";
@@ -19,6 +20,29 @@ const standalone = "Native agents require standalone Pi with Threads loaded, no 
 
 function selected(model?: Model<Api>) {
   if (model?.provider === "harness" && model.api === api && Object.hasOwn(labels, model.id)) return model.id as Vendor;
+}
+
+// Pi reserves app.thinking.cycle. Use the editor's action dispatch so remaps,
+// browse, selectors and split-editor's lock keep their normal precedence.
+function bindCycle(tui: TUI, ctx: ExtensionContext, cycle: () => void) {
+  // Both 1.12 renderers expose this public TuiBase method, but the narrower
+  // extension TUI type doesn't. Leave unfamiliar editors alone.
+  const screen = tui as TUI & { getFocusedComponent?(): CustomEditor | null };
+  const editor = screen.getFocusedComponent?.();
+  if (!(editor?.actionHandlers instanceof Map) || typeof editor.onAction !== "function" ||
+      typeof editor.isShowingAutocomplete !== "function") return;
+  const action = "app.thinking.cycle";
+  const previous = editor.actionHandlers.get(action);
+  if (!previous) return;
+  const handler = () => {
+    if (selected(ctx.model) !== "codex") return previous();
+    if (tui.hasOverlay() || screen.getFocusedComponent?.() !== editor || editor.isShowingAutocomplete()) return;
+    return cycle();
+  };
+  editor.onAction(action, handler);
+  return () => {
+    if (editor.actionHandlers.get(action) === handler) editor.onAction(action, previous);
+  };
 }
 
 function literal(message: UserMessage, text: string) {
@@ -50,6 +74,7 @@ export function admission(pi: ExtensionAPI, isSubmit: (data: string) => boolean,
   let permit: Permit | undefined;
   let running: Promise<void> | undefined;
   let configuring: AbortController | undefined, probing: Promise<Capability[]> | undefined;
+  let renderLookup: (() => void) | undefined;
   let command: { text: string; at: number } | undefined;
   let catalog: Capability[] = [], nativeCodex = false;
   let observed: { id: string; info?: CodexInfo; explicitEffort: boolean } | undefined;
@@ -59,13 +84,20 @@ export function admission(pi: ExtensionAPI, isSubmit: (data: string) => boolean,
   let dialog = false;
   let unsubscribe: (() => void) | undefined;
   // A resume reports settings before usage (and sometimes no usage at all).
-  // Keep the last measurements for this exact thread and model, in memory
-  // only. Never combine a new token count with the previous call's window.
-  function withMeters(current: State | undefined, info: CodexInfo | undefined) {
+  // Keep measurements and validated efforts in memory for this exact thread
+  // and model only. Never pair a new count with the previous call's window.
+  function withPrior(current: State | undefined, info: CodexInfo | undefined) {
     const prior = current && last(current);
     if (!info?.model || prior?.model !== info.model) return info;
     const call = info.last == null && info.window == null ? prior : info;
-    return { ...info, last: call.last, window: call.window, limits: info.limits ?? prior.limits };
+    return { ...info, last: call.last, window: call.window, limits: info.limits ?? prior.limits,
+      efforts: info.efforts ?? prior.efforts };
+  }
+
+  function displayed(current: State) {
+    const info = last(current);
+    // After clearing an override, its readback isn't the inherited effort.
+    return observed?.explicitEffort && info ? { ...info, effort: undefined } : info;
   }
 
   function refresh(ctx: ExtensionContext) {
@@ -74,10 +106,7 @@ export function admission(pi: ExtensionAPI, isSubmit: (data: string) => boolean,
     if (nativeCodex) {
       try {
         const current = state(ctx.sessionManager, scope(ctx.sessionManager, "codex", realpathSync(ctx.cwd)));
-        const info = last(current);
-        // After clearing an override, its readback isn't the inherited effort.
-        const display = observed?.explicitEffort && info ? { ...info, effort: undefined } : info;
-        return pi.events.emit("harness:codex", codexFooter(current, display, ctx.modelRegistry));
+        return pi.events.emit("harness:codex", codexFooter(current, displayed(current), ctx.modelRegistry));
       } catch { /* Never leave the previous branch's settings on screen. */ }
     } else catalog = [];
     pi.events.emit("harness:codex", undefined);
@@ -95,6 +124,20 @@ export function admission(pi: ExtensionAPI, isSubmit: (data: string) => boolean,
     if (ctx.mode === "rpc") pi.unregisterProvider("harness");
     if (ctx.mode !== "tui") return;
     refresh(ctx);
+    ctx.ui.setWidget("harness-effort", (tui, theme) => {
+      const unbind = bindCycle(tui, ctx, () => controls(ctx, "cycle"));
+      renderLookup = () => tui.requestRender();
+      return {
+        render(width) {
+          return probing && nativeCodex ? [theme.fg("dim", "Reading Codex models… Esc cancels".slice(0, width))] : [];
+        },
+        invalidate() {},
+        dispose() {
+          renderLookup = undefined;
+          unbind?.();
+        },
+      };
+    }, { placement: "belowEditor" });
     // Pi labels startup arguments (even expanded @files) "interactive" too.
     // Match the editor immediately before Pi trims and clears it on submit.
     let verifyDraft: (() => void) | undefined;
@@ -290,7 +333,7 @@ export function admission(pi: ExtensionAPI, isSubmit: (data: string) => boolean,
           loadedModel: p.success.info?.model, stickyEffort: p.admitted?.codex?.effort ? true : undefined,
         });
         if (p.scope.vendor === "codex") {
-          observed = { id: p.success.id, info: withMeters(p.admitted, p.success.info), explicitEffort: !!p.admitted?.codex?.effort };
+          observed = { id: p.success.id, info: withPrior(p.admitted, p.success.info), explicitEffort: !!p.admitted?.codex?.effort };
         }
         // Native usage describes a different history. Pi treats any nonzero
         // assistant usage as a measurement of its own transcript for compaction.
@@ -365,21 +408,27 @@ export function admission(pi: ExtensionAPI, isSubmit: (data: string) => boolean,
     unsubscribe?.();
     allowed = undefined;
     clear();
-    if (ctx.mode === "tui") pi.events.emit("harness:codex", undefined);
+    if (ctx.mode === "tui") {
+      ctx.ui.setWidget("harness-effort", undefined);
+      pi.events.emit("harness:codex", undefined);
+    }
     await Promise.allSettled([running, probing]);
   });
 
-  async function commandHandler(args: string, ctx: ExtensionContext, shortcut = false) {
+  async function controls(ctx: ExtensionContext, source: "harness" | "fast" | "cycle", args = "") {
+    const cycling = source === "cycle";
+    const vendor = selected(ctx.model);
+    // A key press must never spend a buffered slash command's capture.
+    if (cycling && (vendor !== "codex" || command || submitted || busy() || !ctx.isIdle() || dialog)) return;
     const editor = command;
     command = undefined;
-    const vendor = selected(ctx.model);
-    if (shortcut && vendor !== "codex") return ctx.ui.notify("Use /model harness/codex first. /fast only changes native Codex.", "info");
+    if (source === "fast" && vendor !== "codex") return ctx.ui.notify("Use /model harness/codex first. /fast only changes native Codex.", "info");
     if (!vendor) return ctx.ui.notify(help, "info");
     const sm = ctx.sessionManager;
-    const input = shortcut ? `fast ${args}`.trim() : args.trim();
+    const input = source === "fast" ? `fast ${args}`.trim() : args.trim();
     let lock: AbortController | undefined;
     try {
-      if (!input || input === "status" || input === "help") {
+      if (!cycling && (!input || input === "status" || input === "help")) {
         const current = (vendor === "codex" && permit?.admitted) || state(sm, scope(sm, vendor, realpathSync(ctx.cwd)));
         if (vendor === "codex") {
           const activity = permit?.progress ? `\n${permit.progress}` : "";
@@ -401,8 +450,8 @@ export function admission(pi: ExtensionAPI, isSubmit: (data: string) => boolean,
         return ctx.ui.notify(`${labels[vendor]} · ${model ?? "CLI default"} · fresh next turn`, "info");
       }
       const s = check(ctx, vendor);
-      const typed = `/${shortcut ? "fast" : "harness"} ${args}`.trim();
-      if (!editor || editor.text !== typed || performance.now() - editor.at > 5000) {
+      const typed = `/${source} ${args}`.trim();
+      if (!cycling && (!editor || editor.text !== typed || performance.now() - editor.at > 5000)) {
         throw new Failure("Submit the exact Codex command in the Pi editor. Startup commands cannot change settings.");
       }
       const current = state(sm, s), leaf = sm.getLeafId();
@@ -413,17 +462,26 @@ export function admission(pi: ExtensionAPI, isSubmit: (data: string) => boolean,
             sm.getSessionId() !== s.session || (sm.getSessionFile() ?? null) !== s.file || sm.getLeafId() !== leaf ||
             check(ctx, "codex").cwd !== s.cwd) throw new Failure("Session or access changed. Open Codex settings again.");
       };
-      const result = await change(current, input, {
+      const control: Controls = {
         ui: ctx.ui, signal: stop.signal, confirm, cwd: s.cwd, verify,
         async probe() {
           try {
-            const items = await (probing = list(s.cwd, stop.signal));
+            probing = list(s.cwd, stop.signal);
+            renderLookup?.();
+            const items = await probing;
             verify();
             catalog = items;
             return items;
-          } finally { probing = undefined; }
+          } finally { probing = undefined; renderLookup?.(); }
         },
-      });
+      };
+      let result;
+      if (cycling) {
+        const info = displayed(current);
+        if (!info?.efforts && !catalog.length && !(await readModels(control, true))) return;
+        // Keep cached presses synchronous, even when several keys arrive together.
+        result = cycleEffort(current, info, catalog);
+      } else result = await change(current, input, control);
       verify();
       if (!result) return;
       try { configure(pi, sm, s, result.model, result.options, result.reset); }
@@ -443,12 +501,12 @@ export function admission(pi: ExtensionAPI, isSubmit: (data: string) => boolean,
   pi.registerCommand("harness", {
     description: "Status, reset, model · Codex settings, effort and Fast",
     getArgumentCompletions: prefix => completions(prefix, nativeCodex, catalog),
-    handler: commandHandler,
+    handler: (args, ctx) => controls(ctx, "harness", args),
   });
   pi.registerCommand("fast", {
     description: "Speed · on (may cost more), off (Standard), default (inherit)",
     getArgumentCompletions: prefix => completions(prefix, nativeCodex, catalog, true),
-    handler: (args, ctx) => commandHandler(args, ctx, true),
+    handler: (args, ctx) => controls(ctx, "fast", args),
   });
 
   // There is deliberately no fallback to "last user text". Even a direct
@@ -483,7 +541,7 @@ export function admission(pi: ExtensionAPI, isSubmit: (data: string) => boolean,
         // The saved checkpoint is already spent. Display the admitted choices
         // and live readback, but don't save either as a new checkpoint here.
         if (permit !== p || !p.admitted || signal.aborted || !matches(p, ctx)) return;
-        p.info = withMeters(p.admitted, info);
+        p.info = withPrior(p.admitted, info);
         pi.events.emit("harness:codex", codexFooter(p.admitted, p.info, ctx.modelRegistry));
       },
       complete(spent: string, id: string, usage?: Usage, info?: CodexInfo) { p.success = { spent, id, usage, info }; },

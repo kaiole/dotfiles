@@ -11,7 +11,8 @@ assert.equal(process.env.PATH, cwd);
 assert.equal(process.env.PI_OFFLINE, "1");
 assert.equal(agentDir, `${cwd}/agent`);
 assert.ok(readFileSync("codex", "utf8").includes('const threadId = "test-thread";'));
-const { createAgentSession, DefaultResourceLoader, SettingsManager, SessionManager } = await import(process.env.PI_SDK!);
+const { createAgentSession, CustomEditor, DefaultResourceLoader, SettingsManager, SessionManager } = await import(process.env.PI_SDK!);
+const { KeybindingsManager } = await import(new URL("core/keybindings.js", process.env.PI_SDK!));
 const settingsManager = SettingsManager.inMemory({ retry: { enabled: true }, compaction: { keepRecentTokens: 1 } });
 const sm = SessionManager.create(cwd, agentDir);
 const errors: string[] = [], notices: string[] = [], prompts: string[] = [], events: string[] = [];
@@ -58,7 +59,11 @@ const resourceLoader = new DefaultResourceLoader({
 await resourceLoader.reload();
 assert.deepEqual(resourceLoader.getExtensions().errors, []);
 const { session } = await createAgentSession({ cwd, agentDir, settingsManager, sessionManager: sm, resourceLoader });
-let editor = "";
+const keys = new KeybindingsManager();
+const tui = { getFocusedComponent: () => editor, hasOverlay: () => false, requestRender() {} };
+const editor = new CustomEditor(tui, {}, keys);
+editor.onAction("app.thinking.cycle", () => session.cycleThinkingLevel());
+let widget: any;
 const status = new Map<string, string>();
 const harnessStatuses: string[] = [];
 let display: { render(width: number): string[] };
@@ -67,7 +72,7 @@ let beforeSelect: ((signal: AbortSignal) => Promise<void>) | undefined;
 const listeners = new Set<(data: string) => { consume?: boolean } | undefined>();
 const uiContext = {
   notify: (text: string) => notices.push(text),
-  getEditorText: () => editor,
+  getEditorText: () => editor.getText(),
   onTerminalInput(fn: (data: string) => { consume?: boolean } | undefined) {
     listeners.add(fn);
     return () => listeners.delete(fn);
@@ -107,13 +112,17 @@ const uiContext = {
       getExtensionStatuses: () => status, getGitBranch() {}, onBranchChange: () => () => {},
     });
   },
-  setWidget() {},
+  setWidget(key: string, factory?: Function) {
+    if (key !== "harness-effort") return;
+    widget?.dispose();
+    widget = factory?.(tui);
+  },
 };
 function submit(text: string) {
   for (const listen of listeners) listen(text); // before the next paste reaches the editor
-  editor = text;
+  editor.setText(text);
   for (const listen of listeners) if (listen("\r")?.consume) return false;
-  editor = "";
+  editor.setText("");
   return true;
 }
 function ask(text: string, opts?: object) {
@@ -308,14 +317,14 @@ async function admission(model: any) {
   // Pi can switch models before the prompt reaches our input hook, too.
   assert.ok(submit("pending native input"));
   assert.equal(submit("pending native input"), false);
-  assert.equal(editor, "pending native input");
+  assert.equal(editor.getText(), "pending native input");
   await Promise.resolve(); // identical buffered input must not erase the original capture
   assert.equal(submit("/harness reset"), false);
   await blockedControls(command => session.prompt(command));
   assert.equal(submit("second native input"), false);
-  assert.equal(editor, "second native input");
+  assert.equal(editor.getText(), "second native input");
   // Switch without sending the draft.
-  editor = "";
+  editor.setText("");
   await session.setModel(regular);
   submit("next ordinary input"); // TUI can queue this before the first input hook returns.
   await session.prompt("pending native input");
@@ -443,7 +452,10 @@ async function controls() {
   assert.ok(display.render(16).every(line => [...stripVTControlCharacters(line)].length <= 16));
   await local("/harness effort high", "/harness effort default");
   assert.equal(footer(), fast); // a preference that never reached Codex cannot stick
-  await local("/harness effort high");
+  const cycle = () => editor.handleInput("\x1b[Z"); // Shift+Tab in the installed CustomEditor
+  cycle();
+  assert.equal(footer(), "󱐋 GPT-6.3 Astra (CDX) · medium");
+  cycle();
   await turn("change effort only", "resume", "priority", "high");
   // No usage in this reply: keep the last measurements for an exact resume.
   assert.equal(display.render(140)[1], metrics);
@@ -525,4 +537,43 @@ async function controls() {
   assert.equal(options(), saved);
   assert.equal(prompts.length, dialogs);
   assert.equal(launches(), count);
+
+  session.setThinkingLevel("medium");
+  cycle();
+  assert.equal(session.thinkingLevel, "high", "the regular Pi action still runs");
+  await session.setModel(session.modelRuntime.getModel("harness", "codex"));
+  await local("/harness model default");
+  const defaults = settingsManager.getDefaultThinkingLevel(), start = sm.getLeafId();
+  const draft = "unsent draft\nwith a second line";
+  editor.setText(draft);
+  accept = false;
+  cycle();
+  await delay(0);
+  assert.match(prompts.at(-1)!, /Read Codex models/);
+  assert.equal(launches(), count);
+  assert.equal(sm.getLeafId(), start);
+  assert.equal(editor.getText(), draft);
+  accept = true;
+  const before = requests().length;
+  cycle();
+  for (let i = 0; i < 500 && sm.getLeafId() === start; i++) await delay(10);
+  assert.equal(footer(), "Default (CDX) · medium", notices.at(-1));
+  assert.deepEqual(requests().slice(before).map(p => p.method), ["initialize", "initialized", "model/list", "model/list"]);
+  keys.setUserBindings({ "app.thinking.cycle": ["f6"] });
+  cycle();
+  assert.equal(footer(), "Default (CDX) · medium");
+  editor.handleInput("\x1b[17~"); // F6
+  assert.equal(footer(), "Default (CDX) · high");
+  assert.equal(editor.getText(), draft);
+  assert.equal(launches(), count + 1);
+  assert.equal(prompts.length, dialogs + 2);
+  assert.equal(session.thinkingLevel, "off");
+  assert.equal(settingsManager.getDefaultThinkingLevel(), defaults);
+  await turn("cycled before first turn", "start", undefined, "high");
+  await session.setModel(regular); // drop the picker catalog, but retain this exact thread's validation
+  await session.setModel(session.modelRuntime.getModel("harness", "codex"));
+  editor.handleInput("\x1b[17~");
+  assert.equal(footer(), fast);
+  assert.equal(prompts.length, dialogs + 2);
+  await turn("cycled on resume", "resume", undefined, "persistent");
 }

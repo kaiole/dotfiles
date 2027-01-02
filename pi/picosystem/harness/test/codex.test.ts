@@ -168,7 +168,7 @@ test("Codex: Fast with CLI model before first prompt and exact resume, checked a
     f.send({ id: await f.inputRequest("priority"), result: started });
     await tick();
     const result = await f.success();
-    assert.deepEqual(result.codex, { ...readback, serviceTier: "default" });
+    assert.deepEqual(result.codex, { ...readback, serviceTier: "default", efforts: ["high"] });
     assert.deepEqual(f.sent, []);
   }
 });
@@ -183,7 +183,7 @@ test("Codex: Standard overrides native Fast, each advertised speed uses its own 
     f.send({ id: await f.inputRequest(tier), result: started });
     await tick();
     f.event("thread/settings/updated", { threadSettings: { ...updated, reasoningEffort: "not-the-field", serviceTier: "priority" } });
-    assert.deepEqual((await f.success()).codex, readback);
+    assert.deepEqual((await f.success()).codex, { ...readback, efforts: ["high"] });
     assert.deepEqual(f.sent, []);
   }
 });
@@ -196,7 +196,7 @@ test("Codex: configured effort only on start and resume, not turn/start; clearin
     await f.catalog([{ ...listed, supportedReasoningEfforts: [{ reasoningEffort: effort }] }]);
     f.send({ id: await f.inputRequest(), result: started });
     await tick();
-    assert.deepEqual((await f.success()).codex, { ...readback, effort });
+    assert.deepEqual((await f.success()).codex, { ...readback, effort, efforts: [effort] });
 
     const inherited = fixture({ resume, codex: {} });
     await inherited.open(ready, "codex-cli/0.179.0");

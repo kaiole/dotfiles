@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { admission, api } from "../admission.ts";
 import type { CodexFooter } from "../settings.ts";
 
-function setup(launch = false, list?: Parameters<typeof admission>[4]) {
+function setup(launch = false, list: Parameters<typeof admission>[4] = async () => []) {
   for (const key of ["PI_THREADS_TOKEN", "PI_OFFLINE", "PI_SUBAGENT"]) delete process.env[key];
   if (launch) process.env.PI_THREADS_TOKEN = "fixture";
   const handlers = new Map<string, Function>();
@@ -30,10 +30,23 @@ function setup(launch = false, list?: Parameters<typeof admission>[4]) {
   const model = { provider: "harness", id: "codex", api };
   const run = new AbortController();
   let key!: (data: string) => void;
+  const action = "app.thinking.cycle";
+  const previous = () => "Pi";
+  const editor = {
+    actionHandlers: new Map<string, Function>([[action, previous]]),
+    onAction(action: string, handler: Function) { this.actionHandlers.set(action, handler); },
+    isShowingAutocomplete: () => false,
+  };
+  const tui = { getFocusedComponent: (): unknown => editor, hasOverlay: () => false, requestRender() {} };
+  let widget: any;
   const ctx: any = {
     cwd: process.cwd(), mode: "tui", hasUI: true, isProjectTrusted: () => true,
     ui: {
       notify(text: string) { notices.push(text); },
+      setWidget(_: string, factory?: Function) {
+        widget?.dispose();
+        widget = factory?.(tui, { fg: (_: string, s: string) => s });
+      },
       setStatus(id: string, text?: string) { if (text) statuses.set(id, text); else statuses.delete(id); },
       onTerminalInput(fn: typeof key) { key = fn; }, getEditorText: () => " typed ",
     }, model, modelRegistry: { find() {} },
@@ -71,6 +84,7 @@ function setup(launch = false, list?: Parameters<typeof admission>[4]) {
   }
   return { input, user, options, request, run, ctx, arm, emit, key, disable() { allowed = false; },
     dispatch, entries, commands, notices, statuses, get footer() { return footer; }, busy: () => busy(),
+    tui, editor, previous, cycle: () => editor.actionHandlers.get(action)!(), lookup: () => widget.render(80),
     get confirmations() { return confirmations; }, get aborted() { return aborted; } };
 }
 
@@ -170,12 +184,75 @@ test("no command launches or mutations from startup, busy, untrusted or non-TUI 
     if (issue === "offline") process.env.PI_OFFLINE = "1";
     if (issue === "rpc") h.ctx.mode = "rpc";
     if (issue === "worker") process.env.PI_SUBAGENT = "1";
+    if (issue !== "startup") await h.cycle();
     for (const text of ["/fast on", "/fast off", "/harness settings", "/harness effort high", "/harness model x", "/harness reset"]) {
       await h.dispatch(text, issue !== "startup");
     }
     assert.equal(h.entries.length, 0, issue);
     assert.equal(h.confirmations, 0, issue);
     assert.equal(probes, 0, issue);
+  }
+});
+
+test("only the unobstructed Codex editor cycles; restore Pi's handler unless another extension replaced it", async () => {
+  const h = setup(false, async () => [{ model: "native", efforts: ["high", "persistent"], speeds: [] }]);
+  const action = "app.thinking.cycle";
+  h.tui.hasOverlay = () => true;
+  await h.cycle();
+  h.tui.hasOverlay = () => false;
+  h.tui.getFocusedComponent = () => ({});
+  await h.cycle();
+  h.tui.getFocusedComponent = () => h.editor;
+  h.editor.isShowingAutocomplete = () => true;
+  await h.cycle();
+  assert.equal(h.confirmations, 0);
+  h.editor.isShowingAutocomplete = () => false;
+  await h.cycle();
+  assert.equal(h.footer?.identity, "Default (CDX) · high");
+  h.cycle();
+  h.cycle();
+  assert.equal(h.entries.length, 3);
+  assert.equal(h.confirmations, 1);
+  assert.equal(h.footer?.identity, "Default (CDX) · high");
+  assert.equal((await h.emit("input", { source: "interactive", text: "typed" })).action, "handled");
+  assert.equal(h.confirmations, 1, "cycling doesn't arm a prompt");
+  for (const model of [{ ...h.ctx.model, id: "claude" }, { ...h.ctx.model, provider: "openai-codex" }]) {
+    h.ctx.model = model;
+    assert.equal(h.cycle(), "Pi");
+  }
+  await h.emit("session_shutdown");
+  assert.equal(h.editor.actionHandlers.get(action), h.previous);
+  const replaced = setup();
+  replaced.editor.onAction(action, () => "replacement");
+  await replaced.emit("session_shutdown");
+  assert.equal(replaced.cycle(), "replacement");
+});
+
+test("discovery cannot commit a cycle after cancelled lookup, branch or access changes", async () => {
+  for (const reason of ["esc", "leaf", "access", "model"]) {
+    const started = Promise.withResolvers<AbortSignal>();
+    const done = Promise.withResolvers<void>();
+    const h = setup(false, async (_, signal) => {
+      started.resolve(signal);
+      await done.promise;
+      return [{ model: "native", efforts: ["high"], speeds: [] }];
+    });
+    const work = h.cycle();
+    const signal = await started.promise;
+    assert.ok(h.busy());
+    assert.match(h.lookup()[0], /Esc cancels/);
+    await h.cycle();
+    assert.equal(h.confirmations, 1);
+    if (reason === "esc") assert.deepEqual(h.key("esc"), { consume: true });
+    if (reason === "leaf") h.ctx.sessionManager.getLeafId = () => "other";
+    if (reason === "access") h.disable();
+    if (reason === "model") await h.emit("model_select");
+    if (reason === "esc" || reason === "model") assert.ok(signal.aborted);
+    done.resolve();
+    await work;
+    assert.deepEqual(h.lookup(), []);
+    assert.equal(h.busy(), false);
+    assert.equal(h.entries.length, 0);
   }
 });
 
@@ -206,6 +283,8 @@ test("a buffered prompt cannot overtake an editor speed change awaiting command 
   editor = "";
   await Promise.resolve();
   editor = "prompt";
+  await h.cycle();
+  assert.equal(h.confirmations, 0);
   assert.deepEqual(h.key("\r"), { consume: true });
   assert.ok(h.busy()); // exclude manager work even before command dispatch
   await h.dispatch("/fast off", false);
