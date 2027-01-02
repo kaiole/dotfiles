@@ -75,7 +75,7 @@ const uiContext = {
   async custom(factory: Function) {
     let result: boolean | undefined;
     const box = await factory({ terminal: { columns: 120, rows: 36 }, requestRender() {} },
-      { fg: (_: string, s: string) => s }, { matches: (data: string, name: string) => data === name },
+      { fg: (_: string, s: string) => s, style: (s: string) => s }, { matches: (data: string, name: string) => data === name },
       (answer: boolean) => { result = answer; });
     prompts.push(box.render(120).join("\n"));
     if (accept) {

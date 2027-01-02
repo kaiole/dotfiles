@@ -25,15 +25,16 @@ automatic model substitution or CLI launch on model selection.
   branches keeps the override from the selected branch, not a sibling.
 - `/harness reset` starts fresh next time, keeping model, effort and speed. It doesn't
   delete either transcript or undo changes.
-- First-use and permission dialogs default to **Cancel**. Use PgDn/PgUp
-  to read every page, then ↑/↓ and Enter on the last page to choose.
+- First-use and permission dialogs cover the transcript and default to
+  **Cancel**. Use PgDn/PgUp to read every page, then ↑/↓ and Enter on the
+  last page to choose. Resizing or losing focus restarts the review.
   Esc denies a request; press Esc again after the dialog to interrupt
   the turn. **Allow once** can authorize work outside the default sandbox.
   Verify the full command, directory or patch. Unsupported requests are denied.
 - To go back, select a regular Pi model, for example
   `/model openai-codex/gpt-6.3-astra`. Check your thinking level after switching.
   Native model selection, effort, usage, and limits are independent of Pi's
-  defaults. Pi thinking controls are off. Catalog context/output limits
+  defaults. Native agents don't use Pi thinking levels. Catalog context/output limits
   are placeholders. Where available, native token counts appear as
   separate usage in `/session`, not Pi context size. Totals are partial;
   zero Pi cost does **not** mean the CLI is free.
